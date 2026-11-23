@@ -335,9 +335,75 @@ def _isVisualSpec(name):
     return name.startswith(GLYPH_VISUAL_PREFIXES) or name == "marker"
 
 
+CATEGORICAL_MAP_VALUES = {"CategoricalColorMapper": "palette", "CategoricalMarkerMapper": "markers",
+                          "CategoricalPatternMapper": "patterns"}
+
+
+def _labelLooks(renderer, label_field):
+    """Stage 9 (review LG-B): what each label of a legend on a column is drawn as, from the glyph's categorical maps:
+    {spec: (map type, ((label, value), ...), value of an unknown label)}. A map on the label's column maps the label
+    itself; a map on "weights" with the label on "weights" or "weights_label" maps each weight column to its display
+    name (the profile's weights_labels). None when it cannot be told (another column, two values for one label, a
+    hierarchical map), and the cells are then compared by their maps (stage 8)."""
+    from bokeh.model import Model
+    labels = {}
+    if label_field == "weights_label":
+        source = renderer.data_source
+        while source is not None and not isinstance(source, HistoNdProfile):
+            source = getattr(source, "source", None)
+        labels = dict(getattr(source, "weights_labels", None) or {})
+    looks = {}
+    for name in sorted(renderer.glyph.dataspecs()):
+        if not _isVisualSpec(name):
+            continue
+        spec = getattr(renderer.glyph, name)
+        try:                                                     # a dict or Bokeh's Field
+            field, transform = spec["field"], spec["transform"]
+        except (TypeError, KeyError, IndexError):
+            field, transform = getattr(spec, "field", None), getattr(spec, "transform", None)
+        if field is None or not isinstance(transform, Model):
+            continue
+        kind = type(transform).__name__
+        if kind not in CATEGORICAL_MAP_VALUES or transform.start != 0 or transform.end is not None:
+            return None
+        if field == label_field:
+            name_of = lambda f: f
+        elif field == "weights" and label_field in ("weights", "weights_label"):
+            name_of = lambda f: labels.get(f, f)
+        else:
+            return None
+        values = list(getattr(transform, CATEGORICAL_MAP_VALUES[kind]))
+        unknown = getattr(transform, "nan_color", getattr(transform, "default_value", None))
+        mapping = {}
+        for j, f in enumerate(str(f) for f in transform.factors):
+            value = values[j] if j < len(values) else unknown
+            if mapping.get(name_of(f), value) != value:
+                return None
+            mapping[name_of(f)] = value
+        looks[name] = (kind, tuple(mapping.items()), unknown)
+    return looks or None
+
+
+def _standinGlyph(glyph, label_field, looks):
+    """Stage 9: the glyph of a grid legend entry identified by its labels' looks: a copy of the cell's glyph whose
+    categorical maps map the label itself (so a row of any cell gets its colour and marker, also a weight column the
+    first cell's maps do not know)."""
+    from bokeh.models import CategoricalColorMapper, CategoricalMarkerMapper, CategoricalPatternMapper
+    kinds = {"CategoricalColorMapper": CategoricalColorMapper, "CategoricalMarkerMapper": CategoricalMarkerMapper,
+             "CategoricalPatternMapper": CategoricalPatternMapper}
+    standin = type(glyph)(**glyph.properties_with_values(include_defaults=False))
+    for name, (kind, mapping, unknown) in looks.items():
+        extra = {"nan_color": unknown} if kind == "CategoricalColorMapper" else {}
+        transform = kinds[kind](factors=[k for k, _ in mapping], **{CATEGORICAL_MAP_VALUES[kind]: [v for _, v in mapping]},
+                                **extra)
+        setattr(standin, name, {"field": label_field, "transform": transform})
+    return standin
+
+
 def _gridLegend(figures, sizing_mode):
     """PHASE_5_2 stage 5: one legend for the grid, in a strip of its own above the cells. Its entries are the legend
-    entries of the cells, once per label and look (a colour map is compared by content, stage 8), each drawn
+    entries of the cells, once per label and look (a colour map is compared by content, stage 8; a legend on a column
+    by what each label is drawn as, stage 9: cells mapping their own weight columns to the same groups are one), each drawn
     by a stand-in renderer that shares the first such cell renderer's glyph (so the colours it is given later are the
     same) and draws nothing in the strip: its rows (LegendRows) are one per value of a legend's column in all the
     cells with that entry (a group missing in the first cell is listed too), following them, or one row for a fixed
@@ -355,8 +421,18 @@ def _gridLegend(figures, sizing_mode):
                 # one entry per label and look: entries of differently drawn renderers (curves of other colours) stay
                 # apart (stage 6), those of the same label and look in several cells are one; a colour map is part of
                 # the look, by content (stage 8: two palettes are two entries, two equal maps are one)
-                key = repr(item.label) + repr([sorted((n, v) for n, v in _glyphSpecs(r.glyph).items() if _isVisualSpec(n))
-                                               for r in item.renderers if isinstance(r, GlyphRenderer)])
+                # a legend on a column is identified by what each of its labels is drawn as, when that can be told
+                # (stage 9: the compiler's cells map their own weight columns to the same groups and colours)
+                try:                                             # a dict or Bokeh's Field
+                    label_field = item.label["field"]
+                except (TypeError, KeyError, IndexError):
+                    label_field = None
+                looks = [_labelLooks(r, label_field) if label_field else None
+                         for r in item.renderers if isinstance(r, GlyphRenderer)]
+                key = repr(item.label) + repr([
+                    sorted((n, v) for n, v in _glyphSpecs(r.glyph).items() if _isVisualSpec(n) and n not in (lk or {}))
+                    + sorted((lk or {}).items())
+                    for r, lk in zip([r for r in item.renderers if isinstance(r, GlyphRenderer)], looks)])
                 if key in seen:                                  # the same entry in another cell: its rows count too
                     glyph_renderers = [r for r in item.renderers if isinstance(r, GlyphRenderer)]
                     for rows, r in zip(seen[key], glyph_renderers):
@@ -366,20 +442,15 @@ def _gridLegend(figures, sizing_mode):
                     continue
                 seen[key] = []
                 standins = []
-                for r in item.renderers:
-                    if not isinstance(r, GlyphRenderer):
-                        continue
-                    try:                                         # a dict or Bokeh's Field
-                        label_field = item.label["field"]
-                    except (TypeError, KeyError, IndexError):
-                        label_field = None
-                    fields = [(n, v[1]) for n, v in _glyphSpecs(r.glyph).items() if v[0] == "field" and v[1] != label_field]
+                for r, lk in zip([r for r in item.renderers if isinstance(r, GlyphRenderer)], looks):
+                    glyph = _standinGlyph(r.glyph, label_field, lk) if lk else r.glyph
+                    fields = [(n, v[1]) for n, v in _glyphSpecs(glyph).items() if v[0] == "field" and v[1] != label_field]
                     names = list(dict.fromkeys(c for n, c in fields if not _isVisualSpec(n)))
                     copied = list(dict.fromkeys(c for n, c in fields if _isVisualSpec(n) and c not in names))
                     rows = LegendRows(sources=[r.data_source], field=label_field, names=names, copied=copied,
                                       column_names=([label_field] if label_field else []) + names + copied)
                     seen[key].append(rows)
-                    standin = GlyphRenderer(data_source=rows, glyph=r.glyph)
+                    standin = GlyphRenderer(data_source=rows, glyph=glyph)
                     strip.renderers.append(standin)
                     standins.append(standin)
                 if standins:
@@ -1390,7 +1461,9 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                         paramDict[stack_sources]["subscribed_events"].append(("value", marker["transform"], "factors"))
             elif cds_name in cdsDict and isinstance(cds_used.source.source, HistoNdProfile) and isinstance(cds_used.source.source.weights, list):
                 weights = cdsDict[cds_name]["weights"]
-                marker = factor_mark("weights", markersAll, [str(i) for i in paramDict["weights"]["value"]])
+                # stage 9 (review LG-B): over the figure's own weight parameter, so that the k-th weight of each cell
+                # gets the k-th marker (the page's "weights" may list the weight columns of all cells)
+                marker = factor_mark("weights", markersAll, [str(i) for i in paramDict[weights]["value"]])
                 paramDict[weights]["subscribed_events"].append(("value", marker["transform"], "factors"))            
             else:
                 try:

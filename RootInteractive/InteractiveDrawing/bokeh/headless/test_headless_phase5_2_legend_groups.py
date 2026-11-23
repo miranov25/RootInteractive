@@ -20,8 +20,8 @@ In plain words.
 - Tested together with stage 8: cells drawing a group in different colours stay apart.
 - The compiler cannot run in RootInteractive's tests (it needs the ADF and dfdraw); the page here is built as the
   compiler builds it. Before the fix (commit 1 of stage 9, the tests only): each group listed twice in the grid legend,
-  and the second cell's markers taken from all four columns. Strict expected failures (KnownDefect); since the fix,
-  regressions that name it.
+  and the second cell's markers taken from all four columns: strict expected failures (KnownDefect). Since the fix
+  (commit 2), the same signature is a regression that names it.
 Author: Claude10.RI, 2026-11-23.
 """
 from __future__ import annotations
@@ -49,14 +49,13 @@ def regression(condition: bool, message: str) -> None:
 
 
 STRICT = dict(strict=True, raises=KnownDefect)
-STAGE_9_TODAY = pytest.mark.xfail(**STRICT, reason="LG-B: a group of the compiler's facet cells is listed per cell")
 UNIT = pytest.mark.headless_unit
 GROUPS = ["high", "low"]
 COLOURS = ["#1f77b4", "#aec7e8"]             # Category20's first two, as the compiler's group colours
 GREY = "gray"                                # what a colour map gives a factor it does not know (its nan_color)
 
 
-def _table(n=4000, absent_first=False, labels=True) -> pd.DataFrame:
+def _table(n=4000, absent_first=False, labels=True, names=GROUPS) -> pd.DataFrame:
     """A uniform in [0, 1); H the facet (inner, outer); G the group (high, low); B = 1 + 2 A (+ 0.5 for high) + noise.
     The compiler's weight columns; with labels, each one's display name (AxisTitle) is its group. absent_first: no
     "low" row in the cell inner."""
@@ -73,12 +72,12 @@ def _table(n=4000, absent_first=False, labels=True) -> pd.DataFrame:
     initMetadata(d)
     if labels:
         for fi in range(2):
-            for gi, g in enumerate(GROUPS):
+            for gi, g in enumerate(names):
                 d.meta.metaData[f"__adfri_q0_f{fi}_g{gi}.AxisTitle"] = g
     return d
 
 
-def _page(absent_first=False, labels=True, colours=(COLOURS, COLOURS)):
+def _page(absent_first=False, labels=True, colours=(COLOURS, COLOURS), names=GROUPS):
     """The compiler's arrays for one grouped, faceted profile (adfri_compiler.py 1205-1268), in a facet grid."""
     import RootInteractive.InteractiveDrawing.bokeh.bokehDrawSA as sa
     from bokeh.transform import factor_cmap
@@ -97,7 +96,7 @@ def _page(absent_first=False, labels=True, colours=(COLOURS, COLOURS)):
     before = sa.show
     sa.show = lambda *a, **k: None
     try:
-        return sa.bokehDrawSA.fromArray(_table(absent_first=absent_first, labels=labels), None, figures,
+        return sa.bokehDrawSA.fromArray(_table(absent_first=absent_first, labels=labels, names=names), None, figures,
                                         [["range", ["A"]]], parameterArray=params, histogramArray=histograms,
                                         widgetLayout=[[0]],
                                         layout={"facetGrid": {"cells": [[0, 1]], "columnHeadings": ["H=inner", "H=outer"],
@@ -116,7 +115,6 @@ def _cell_scatters(page):
 # ------------------------------------------------------------------ Python: the cells' markers, the grid's entries
 @UNIT
 @pytest.mark.feature("DISPLAY.facet_grid")
-@STAGE_9_TODAY
 def test_each_cells_markers_follow_its_own_weight_columns():
     """The marker map of each cell lists that cell's own weight columns (its weight parameter), so the k-th group is
     drawn with the k-th marker in every cell; the colour maps are the compiler's."""
@@ -125,7 +123,7 @@ def test_each_cells_markers_follow_its_own_weight_columns():
     for fi, r in enumerate(cells):
         own = [f"__adfri_q0_f{fi}_g{gi}" for gi in range(2)]
         factors = [str(f) for f in r.glyph.marker["transform"].factors]
-        known_defect(len(factors) == 4, "LG-B: a cell's markers are mapped over the weight columns of all cells")
+        regression(len(factors) == 4, "LG-B: a cell's markers are mapped over the weight columns of all cells")
         assert factors == own, (fi, factors)
     assert [list(r.glyph.marker["transform"].markers) for r in cells][0] == \
         [list(r.glyph.marker["transform"].markers) for r in cells][1]
@@ -133,7 +131,6 @@ def test_each_cells_markers_follow_its_own_weight_columns():
 
 @UNIT
 @pytest.mark.feature("DISPLAY.facet_grid")
-@STAGE_9_TODAY
 def test_the_grid_legend_has_one_entry_for_the_groups_of_both_cells():
     """One grid legend entry, on the column weights_label, whose rows come from both cells; each cell's own (hidden)
     legend is on weights_label too (the display names)."""
@@ -143,9 +140,21 @@ def test_the_grid_legend_has_one_entry_for_the_groups_of_both_cells():
     grid = [lg for lg in legends if lg.name == "facet_grid_legend"][0]
     cells = [lg for lg in legends if lg.name != "facet_grid_legend"]
     assert all(it.label["field"] == "weights_label" for lg in cells for it in lg.items), cells
-    known_defect(len(grid.items) == 2, "LG-B: the grid legend has one entry per cell for the same groups")
+    regression(len(grid.items) == 2, "LG-B: the grid legend has one entry per cell for the same groups")
     assert len(grid.items) == 1 and grid.items[0].label["field"] == "weights_label", grid.items
     assert len(grid.items[0].renderers[0].data_source.sources) == 2
+
+
+@UNIT
+@pytest.mark.feature("DISPLAY.facet_grid")
+def test_one_display_name_in_two_colours_keeps_the_cells_apart():
+    """A control (added with the fix: a take-back check showed this rule untested). Both weight columns of each cell
+    have the display name "same" but two colours: what "same" is drawn as cannot be told, so the cells are compared by
+    their colour maps (stage 8) and stay two entries."""
+    from bokeh.models import Legend
+    page = _page(names=["same", "same"])
+    grid = [m for m in page.pAll.references() if isinstance(m, Legend) and m.name == "facet_grid_legend"][0]
+    assert len(grid.items) == 2, grid.items
 
 
 # ------------------------------------------------------------------ Chromium: what the strip draws
@@ -233,7 +242,6 @@ def _twice(rows) -> bool:
 @pytest.mark.browser_display
 @pytest.mark.feature("DISPLAY.facet_grid")
 @pytest.mark.parametrize("absent_first", [False, True], ids=["both_groups_everywhere", "low_missing_in_first_cell"])
-@STAGE_9_TODAY
 def test_browser_one_high_and_one_low_in_their_colours_and_markers(headless_session, tmp_path, absent_first):
     """Chromium, the compiler's page: the grid legend draws exactly "high" and "low", in the group colours and in the
     markers the cells draw them with, also when the first cell has no "low" row (so no swatch is the grey of an
@@ -242,7 +250,7 @@ def test_browser_one_high_and_one_low_in_their_colours_and_markers(headless_sess
     try:
         page.wait_for_timeout(300)
         rows = page.evaluate(ROWS)
-        known_defect(_twice(rows), "LG-B: a group of the compiler's facet cells is listed once per cell")
+        regression(_twice(rows), "LG-B: a group of the compiler's facet cells is listed once per cell")
         markers = page.evaluate(CELL_MARKERS)
         want = [["high", COLOURS[0], markers["__adfri_q0_f1_g0"]], ["low", COLOURS[1], markers["__adfri_q0_f1_g1"]]]
         assert sorted(rows) == sorted(want), (rows, markers)
