@@ -296,15 +296,36 @@ def _facetText(text, vertical=False, size="10pt", bold=False, align="center"):
 GLYPH_VISUAL_PREFIXES = ("line_", "fill_", "hatch_", "text_")
 
 
+TRANSFORM_IDENTITY_PROPERTIES = ("name", "tags", "id", "syncable", "subscribed_events", "js_property_callbacks",
+                                 "js_event_callbacks")
+
+
+def _transformLook(spec):
+    """Stage 8: what a field's transform (a colour or marker map) does, by content: its type and its properties
+    (factors, palette, colour of an unknown factor, ...), not which object it is. None without a transform."""
+    from bokeh.model import Model
+    try:                                                         # a dict or Bokeh's Field
+        transform = spec["transform"]
+    except (TypeError, KeyError, IndexError):
+        transform = getattr(spec, "transform", None)
+    if not isinstance(transform, Model):
+        return None
+    return (type(transform).__name__,
+            tuple(sorted((k, repr(v)) for k, v in transform.properties_with_values(include_defaults=True).items()
+                         if k not in TRANSFORM_IDENTITY_PROPERTIES)))
+
+
 def _glyphSpecs(glyph):
-    """A glyph's data specs as Bokeh sends them: {name: ("field", column) or ("value", its repr)}. Stage 6: Bokeh's own
-    serialisation tells a column from a value (a string like "dash", "square" or "bevel" can be either)."""
+    """A glyph's data specs as Bokeh sends them: {name: ("field", column, look of its transform) or ("value", its
+    repr)}. Stage 6: Bokeh's own serialisation tells a column from a value (a string like "dash", "square" or "bevel"
+    can be either). Stage 8 (review LG-A): a field's transform is part of its look, by content."""
     from bokeh.core.serialization import Serializer
     specs = {}
     for name in sorted(glyph.dataspecs()):
-        encoded = Serializer().encode(glyph.lookup(name).property.to_serializable(glyph, name, getattr(glyph, name)))
+        value = getattr(glyph, name)
+        encoded = Serializer().encode(glyph.lookup(name).property.to_serializable(glyph, name, value))
         if isinstance(encoded, dict) and encoded.get("type") == "field":
-            specs[name] = ("field", encoded["field"])
+            specs[name] = ("field", encoded["field"], _transformLook(value))
         else:
             specs[name] = ("value", repr(encoded))
     return specs
@@ -316,7 +337,7 @@ def _isVisualSpec(name):
 
 def _gridLegend(figures, sizing_mode):
     """PHASE_5_2 stage 5: one legend for the grid, in a strip of its own above the cells. Its entries are the legend
-    entries of the cells, once per label (the first cell's, then those of other cells with another label), each drawn
+    entries of the cells, once per label and look (a colour map is compared by content, stage 8), each drawn
     by a stand-in renderer that shares the first such cell renderer's glyph (so the colours it is given later are the
     same) and draws nothing in the strip: its rows (LegendRows) are one per value of a legend's column in all the
     cells with that entry (a group missing in the first cell is listed too), following them, or one row for a fixed
@@ -332,7 +353,8 @@ def _gridLegend(figures, sizing_mode):
         for legend in fig.legend:
             for item in legend.items:
                 # one entry per label and look: entries of differently drawn renderers (curves of other colours) stay
-                # apart (stage 6), those of the same label and look in several cells are one
+                # apart (stage 6), those of the same label and look in several cells are one; a colour map is part of
+                # the look, by content (stage 8: two palettes are two entries, two equal maps are one)
                 key = repr(item.label) + repr([sorted((n, v) for n, v in _glyphSpecs(r.glyph).items() if _isVisualSpec(n))
                                                for r in item.renderers if isinstance(r, GlyphRenderer)])
                 if key in seen:                                  # the same entry in another cell: its rows count too

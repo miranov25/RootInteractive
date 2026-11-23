@@ -9,8 +9,8 @@ In plain words.
   different palettes became one entry, drawn in the first cell's colours.
 - Now the colour map is compared by its content: different palettes give two entries, each in its own colours; two
   colour maps made separately with the same factors and palette are the same look and give one entry.
-- Before the fix (commit 1 of stage 8, the tests only) the two cells of different palettes gave one entry. Strict
-  expected failures (KnownDefect); since the fix, regressions that name it.
+- Before the fix (commit 1 of stage 8, the tests only) the two cells of different palettes gave one entry: strict
+  expected failures (KnownDefect). Since the fix (commit 2), the same signature is a regression that names it.
 Author: Claude10.RI, 2026-11-23.
 """
 from __future__ import annotations
@@ -38,7 +38,6 @@ def regression(condition: bool, message: str) -> None:
 
 
 STRICT = dict(strict=True, raises=KnownDefect)
-STAGE_8_TODAY = pytest.mark.xfail(**STRICT, reason="LG-A: cells of different colour maps share one grid legend entry")
 UNIT = pytest.mark.headless_unit
 P1 = ["#d62728", "#1f77b4"]                  # cell 1: a red, b blue
 P2 = ["#2ca02c", "#ff7f0e"]                  # cell 2: a green, b orange
@@ -83,12 +82,11 @@ def _grid_items(page):
 # ------------------------------------------------------------------ Python: how many entries
 @UNIT
 @pytest.mark.feature("DISPLAY.facet_grid")
-@STAGE_8_TODAY
 def test_the_same_label_with_different_palettes_gives_two_entries():
     """The label "B vs A" in both cells, coloured by cat with red/blue in one and green/orange in the other: two
     entries, each drawn by a stand-in of its own cell's glyph."""
     items = _grid_items(_page([P1, P2]))
-    known_defect(len(items) == 1, "LG-A: one grid legend entry for two cells of different palettes")
+    regression(len(items) == 1, "LG-A: one grid legend entry for two cells of different palettes")
     assert len(items) == 2, items
     palettes = sorted(list(it.renderers[0].glyph.fill_color["transform"].palette) for it in items)
     assert palettes == sorted([P1, P2]), palettes
@@ -98,13 +96,13 @@ def test_the_same_label_with_different_palettes_gives_two_entries():
 @pytest.mark.feature("DISPLAY.facet_grid")
 @pytest.mark.parametrize("palettes,entries", [
     pytest.param([P1, P1], 1, id="same_palette_separate_maps"),
-    pytest.param([P1, ["#d62728", "#2ca02c"]], 2, id="one_colour_differs", marks=STAGE_8_TODAY)])
+    pytest.param([P1, ["#d62728", "#2ca02c"]], 2, id="one_colour_differs")])
 def test_colour_maps_are_compared_by_content(palettes, entries):
     """Two colour maps made separately with the same factors and palette are one look: one entry. One different
     colour is enough for two entries."""
     items = _grid_items(_page(palettes))
     if entries == 2:
-        known_defect(len(items) == 1, "LG-A: one grid legend entry for two cells of different palettes")
+        regression(len(items) == 1, "LG-A: one grid legend entry for two cells of different palettes")
     assert len(items) == entries, items
 
 
@@ -171,7 +169,6 @@ def _open(headless_session, tmp_path, page_model, tag):
 
 @pytest.mark.browser_display
 @pytest.mark.feature("DISPLAY.facet_grid")
-@STAGE_8_TODAY
 def test_browser_each_cells_colours_are_in_the_grid_legend(headless_session, tmp_path):
     """Chromium, two cells of different palettes, the legend on the column cat: a red, b blue, a green, b orange.
     Each colour is drawn in the legend strip (at least 20 pixels of it); no console error.
@@ -183,7 +180,7 @@ def test_browser_each_cells_colours_are_in_the_grid_legend(headless_session, tmp
         page.wait_for_timeout(300)
         rows = sorted(tuple(r) for r in page.evaluate(ROWS))
         want = sorted([("a", P1[0]), ("b", P1[1]), ("a", P2[0]), ("b", P2[1])])
-        known_defect(set(c for _, c in rows) <= set(P1), "LG-A: the grid legend draws only the first cell's colours")
+        regression(set(c for _, c in rows) <= set(P1), "LG-A: the grid legend draws only the first cell's colours")
         assert rows == want, rows
         drawn = _colours_drawn(page, page.evaluate(STRIP), sorted({c for _, c in want}))
         assert all(n >= 20 for n in drawn.values()), drawn
