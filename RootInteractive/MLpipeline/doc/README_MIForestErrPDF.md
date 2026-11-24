@@ -1,7 +1,7 @@
 # MIForestErrPDF — algorithm and usage guide
 
 **Created:** 2026-11-23T21:06:27+01:00
-**Documentation candidate v0.1 · 23 November 2026 · Author: GPT20.RI (Codex)**  
+**Documentation candidate v0.2 · 24 November 2026 · Author: GPT20.RI (Codex)**
 **Scope:** the Phase 2 implementation identified below. This guide does not certify current master or close Phase 2.
 
 MIForestErrPDF is a general-purpose regression implementation in RootInteractive. It combines trees fitted to disjoint training blocks with statistics of their predictions. Extensions fit a local linear model to tree-selected response representatives and perform deterministic, parent-restricted Gaussian weighting with coordinate-wise polynomial regression. dE/dx calibration is one application.
@@ -15,7 +15,7 @@ The API descriptions and small examples were checked against:
 - Model file: `RootInteractive/MLpipeline/MIForestErrPDF.py`.
 - Reviewed shared-prediction v0.2 SHA256: `190f98d7c0344c64df7edbe172d70d3fd3e52dab797f657a903e5a8e7ad7a57d`.
 - Delivered packet: `PHASE_2_3_CPU_Shared_Prediction_v0_2_20261104(2).zip`, SHA256 `e68025988af3907ec9153583b1652a46daa0dbcdbd0e1d2016fce24b4d46ee75`.
-- User-reported RootInteractive checkpoint: `27b3722`, subsequently reported merged through PR #392. The current Git tree was not provided for this documentation task.
+- Phase 2.4 implementation baseline: clean snapshot at `2ceaf2947f624e20dd84e02b25ea99ef6773786b`, supplied 24 November 2026. The hash above identifies the baseline, not the new candidate. Phase 2.4 adds the public linear-statistics adapter; its complete candidate hashes and validation are in the accompanying review request.
 - Dependencies used by the module: NumPy, SciPy, scikit-learn, pandas and joblib.
 
 The benchmark script belongs to the separate exploration/CodeT repository in this record. It is not an additional public model API. Check the installed revision before relying on this guide for a different version.
@@ -167,6 +167,58 @@ Specify `treeType="all"` to select the full member set. `0` and `1` select alter
 
 The helper uses population standard deviation (ddof=0) and NumPy linear quantiles. A few quantiles do not constitute a continuous probability-density estimate.
 
+### Public local-linear statistics (Phase 2.4 candidate)
+
+```python
+linear_stats = model.predictStat(
+    Q,
+    {"mean": True, "median": True, "std": True,
+     "quantile": [0.1, 0.3, 0.5, 0.7, 0.9]},
+    treeType="all",
+    prediction="linear",
+    ridge=0.0,
+    condition_limit=1e10,
+    return_diagnostics=True,
+)
+mean_linear = linear_stats["mean"]
+median_linear = linear_stats["median"]
+width_linear = linear_stats["std"]
+q10_linear = linear_stats["quantiles"][0.1]
+fallback = linear_stats["diagnostics"]["fallback"]
+gradient = linear_stats["diagnostics"]["gradient"]
+condition = linear_stats["diagnostics"]["condition"]
+```
+
+Fit with `store_leaf_stats=True`. This new mode requires explicit
+`treeType="all"`; `-1`, `0` and `1` are refused with an explanatory error.
+Legacy mean-mode selection and its `-1` warning remain unchanged. This
+explicit-selector choice follows the consolidated review recommendation and
+is exposed for Architect/reviewer acceptance with the candidate.
+
+One fit per query supplies the canonical `predictLinear` intercept and gradient.
+For each tree, form `u = leaf_value - gradient @ (leaf_centroid - query)`.
+Average these corrected values over repetitions **within each block**, then
+calculate median, population std (`ddof=0`), quantiles and optional trimmed means
+across blocks. The returned mean is the fit intercept, preserving its arithmetic.
+Median uses midpoint averaging; quantiles use NumPy's `method="linear"`.
+With one iteration, these statistics match the existing benchmark's Linear
+columns. With multiple iterations, the benchmark's pooled tree-member collection
+is different: do not compare it as though it were the same distribution.
+
+Fallback leaves the block representatives uncorrected and reports NaN gradients.
+`condition_limit` and `ridge` are passed to the same regression owner as
+`predictLinear`. Optional diagnostics are separate from requested statistic arrays.
+Omit `return_diagnostics` for a flat dictionary of requested statistics only.
+Unknown statistics, Boolean quantile probabilities and `std2` are refused;
+no fitted-mean error/SE is introduced. `std` is a descriptive corrected-member
+width, not an automatically calibrated response sigma or mean uncertainty.
+No smearing or convolution is enabled by this switch.
+
+Prediction reuses the existing bounded combined engine with a 64 MiB planning
+budget per serial query-batch request. This is not a total RSS cap. Existing
+tree-selection worker behavior is retained; Phase 2.4 query-batch parallelism
+has not been implemented here.
+
 ## 7. Deterministic parent weighting and coordinate degrees
 
 ```python
@@ -254,7 +306,7 @@ A small existing benchmark setup uses 20000 training / 5000 evaluation rows, `12
 
 ## 11. Performance and memory
 
-The benchmark's combined request can reuse selected leaf IDs for mean, variance, linear arithmetic, member summaries and convolution. Separate public calls still perform separate traversals; no persistent query-result cache is promised.
+The benchmark's combined request can reuse selected leaf IDs for mean, variance, linear arithmetic, member summaries and convolution. The public linear-statistics call now shares one traversal for its requested outputs. Separate public calls still perform separate traversals; no persistent query-result cache is promised.
 
 Batching limits temporary work. `max_working_mb` is **not a total RSS limit**. Model storage, geometry caches, outputs, input conversion, quantile work arrays and worker activity coexist. Geometry caches can also affect serialized model size. Generic `predictStat` uses its own helper chunk limit.
 

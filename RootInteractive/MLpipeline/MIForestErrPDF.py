@@ -166,29 +166,34 @@ def _fill_forest_statistics(trees, X, request, out, chunk, quantile_key, paralle
         last = min(first + chunk, len(X))
         predictions = np.asarray([_stat_tree_prediction(tree, X[first:last]) for tree in trees]
             if parallel is None else parallel(delayed(_stat_tree_prediction)(tree, X[first:last]) for tree in trees))
-        for name in ('mean', 'std'):
-            if name in request:
-                out[name][first:last] = getattr(np, name)(predictions, axis=0)
+        _fill_member_statistics(predictions, request, out, first, last, quantile_key)
         if order is not None:
             half = len(trees) // 2
             out['std2'][first:last] = np.std(predictions[order[:half]] - predictions[order[half:2 * half]], axis=0)
-        probabilities = list(dict.fromkeys(request.get('quantile', [])))
-        if 'median' in request and .5 not in probabilities:
-            probabilities.append(.5)
-        if probabilities:
-            work = predictions.copy()
-            quantiles = np.quantile(work, probabilities, axis=0, method='linear', overwrite_input=True)
-            for index, q in enumerate(probabilities):
-                if q in out.get(quantile_key, {}):
-                    out[quantile_key][q][first:last] = quantiles[index]
-            if 'median' in request:
-                # Q50 partitions both middle ranks. Preserve np.median's mean
-                # reduction (including its rounding), not quantile's lerp.
-                middle = len(work) // 2
-                out['median'][first:last] = np.mean(work[(len(work)-1)//2:middle+1], axis=0)
-        for q in request.get('trim_mean', []):
-            out['trim_mean'][q][first:last] = stats.trim_mean(predictions, q, axis=0)
     return out
+
+
+def _fill_member_statistics(predictions, request, out, first, last, quantile_key):
+    """Reduce a (members, queries) batch with the historical median convention."""
+    for name in ('mean', 'std'):
+        if name in request:
+            out[name][first:last] = getattr(np, name)(predictions, axis=0)
+    probabilities = list(dict.fromkeys(request.get('quantile', [])))
+    if 'median' in request and .5 not in probabilities:
+        probabilities.append(.5)
+    if probabilities:
+        work = predictions.copy()
+        quantiles = np.quantile(work, probabilities, axis=0, method='linear', overwrite_input=True)
+        for index, q in enumerate(probabilities):
+            if q in out.get(quantile_key, {}):
+                out[quantile_key][q][first:last] = quantiles[index]
+        if 'median' in request:
+            # Q50 partitions both middle ranks. Preserve np.median's mean
+            # reduction (including its rounding), not quantile's lerp.
+            middle = len(work) // 2
+            out['median'][first:last] = np.mean(work[(len(work)-1)//2:middle+1], axis=0)
+    for q in request.get('trim_mean', []):
+        out['trim_mean'][q][first:last] = stats.trim_mean(predictions, q, axis=0)
 
 
 def predictRFStatChunk(rf, X, statDictionary, parallel, n_jobs):
@@ -976,7 +981,7 @@ class MIForestErrPDF:
 
     def _combined_prediction_chunks(self, data, *, linear=False, variance=False,
             members=False, augment=False, random_state=None, ridge=0.,
-            chunk_rows=None, max_working_mb=64., local_options=None):
+            chunk_rows=None, max_working_mb=64., local_options=None, condition_limit=1e10):
         """Private request engine: one traversal, scoped to bounded query batches."""
         values = self._prediction_input(data)
         if linear or local_options is not None:
@@ -1023,7 +1028,7 @@ class MIForestErrPDF:
                     v = np.var(block_means[1::2]-block_means[::2],axis=0,ddof=1)/(4*self.n_pairs_)
                 result['variance'] = v
             if linear:
-                result['linear'] = self._linear_from_selected(q, selected, ridge)
+                result['linear'] = self._linear_from_selected(q, selected, ridge, condition_limit)
             if members:
                 result['members'] = dict(Mean=raw)
                 if linear:
@@ -1141,15 +1146,33 @@ class MIForestErrPDF:
         frame.attrs['feature_names'] = list(getattr(self, 'feature_names_in_', range(self.n_features_in_)))
         return frame
 
-    def predictStat(self, data, statDictionary=None, treeType=-1, *legacy):
-        """Statistics of block averages; -1 warns and retains group-0 fallback.
+    def predictStat(self, data, statDictionary=None, treeType=-1, *legacy,
+                    prediction="mean", ridge=0., condition_limit=1e10,
+                    return_diagnostics=False):
+        """Requested statistics of uncorrected or local-linear block members.
 
-        Historical four-argument residual-tree calls are unsupported. Quantiles
-        describe block-member predictions, not response distributions.
+        prediction="mean" preserves the legacy schema and group-0 warning for
+        treeType=-1. prediction="linear" requires explicit treeType="all" and
+        store_leaf_stats=True at fit time. Its mean is the predictLinear
+        intercept. Width (ddof=0), median and linear-interpolated quantiles use
+        centroid-gradient-corrected responses, averaged within each block over
+        repetitions before reduction across blocks. These are descriptive
+        member statistics, not calibrated response intervals or mean errors.
+
+        Linear-only options: ridge, condition_limit, return_diagnostics. The
+        last adds a separate 'diagnostics' dict with gradient/fallback/condition.
+        No smoothing or prediction augmentation is enabled by this switch.
         """
         import warnings
         if legacy or (statDictionary is not None and not isinstance(statDictionary, dict)):
             raise TypeError("historical predictStat(data, treeType, statDictionary, treeSlice) is unsupported; use predictStat(data, statDictionary, treeType=0/1/'all')")
+        if not isinstance(prediction, str) or prediction not in ('mean', 'linear'):
+            raise ValueError("prediction must be 'mean' or 'linear'")
+        if prediction == 'linear':
+            return self._predict_linear_statistics(data, statDictionary, treeType,
+                ridge, condition_limit, return_diagnostics)
+        if ridge != 0. or condition_limit != 1e10 or return_diagnostics is not False:
+            raise ValueError('ridge, condition_limit and return_diagnostics require prediction="linear"')
         values = self._prediction_input(data)
         if isinstance(treeType, (bool, np.bool_)):
             raise ValueError('Boolean treeType selectors are unsupported')
@@ -1177,6 +1200,51 @@ class MIForestErrPDF:
                 members = np.asarray([member.predict(values[first:first + _STAT_CHUNK_ROWS]) for member in selected])
                 result['std2'][first:first + members.shape[1]] = np.std(
                     members[order[:half]] - members[order[half:2*half]], axis=0)
+        return result
+
+    def _predict_linear_statistics(self, data, statDictionary, treeType,
+                                   ridge, condition_limit, return_diagnostics):
+        """Public linear-statistics adapter over the shared bounded request engine."""
+        if not isinstance(treeType, str) or treeType != 'all':
+            raise ValueError('prediction="linear" requires explicit treeType="all"')
+        for value, name, minimum in [(ridge, 'ridge', 0.), (condition_limit, 'condition_limit', 1.)]:
+            if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, float, np.integer, np.floating)) or not np.isfinite(value) or value < minimum:
+                raise ValueError(name+' must be finite and >= '+str(minimum))
+        if not isinstance(return_diagnostics, (bool, np.bool_)):
+            raise ValueError('return_diagnostics must be Boolean')
+        request = _stat_requests({'mean': True, 'std': True} if statDictionary is None else statDictionary)
+        if 'std2' in request:
+            raise ValueError('std2 is undefined for prediction="linear"; use std for descriptive member width')
+        values = self._prediction_input(data)
+        self._require_leaf_stats()
+        n, d = values.shape
+        result = {}
+        for name, fractions in request.items():
+            if name in ('quantile', 'trim_mean'):
+                result['quantiles' if name == 'quantile' else name] = {q: np.empty(n) for q in fractions}
+            else:
+                result[name] = np.empty(n)
+        if return_diagnostics:
+            result['diagnostics'] = dict(gradient=np.empty((n,d)),
+                fallback=np.empty(n,dtype=bool), condition=np.empty(n))
+        if not request and not return_diagnostics:
+            return result
+        need_members = bool(set(request)-{'mean'})
+        L = len(self.block_trees_[0])
+        for first, last, batch in self._combined_prediction_chunks(values,
+                linear=True, members=need_members, ridge=ridge, condition_limit=condition_limit):
+            if need_members:
+                adjusted = batch['members']['Linear']
+                # Match public block-member order: average repetitions first.
+                representatives = np.asarray([np.mean([adjusted[:,b*L+l] for l in range(L)],axis=0)
+                    for b in range(len(self.block_trees_))])
+                _fill_member_statistics(representatives, request, result, first, last, 'quantiles')
+            if 'mean' in request:
+                # Canonical fit intercept, not a separately rounded reduction.
+                result['mean'][first:last] = batch['linear']['mean']
+            if return_diagnostics:
+                for key, out in result['diagnostics'].items():
+                    out[first:last] = batch['linear'][key]
         return result
 
     def predictReducibleStd(self, data, *, experimental=False, augment=False, random_state=None):

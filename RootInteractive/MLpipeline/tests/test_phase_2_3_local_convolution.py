@@ -348,6 +348,163 @@ class LocalConvolutionContracts(unittest.TestCase):
         # D is retained only if requested; no hardwired removal in model API.
         self.assertEqual(degenerate['gradient'].shape,(len(self.Q),4))
 
+    def _public_model(self, layout='fixed', repeats=1, chunk=7, y=None, **options):
+        settings=dict(block_sampling=layout,n_blocks=16,niter_max=repeats,
+            n_jobs=1,random_state=37,store_leaf_stats=True,fit_noise=False,
+            prediction_chunk_rows=chunk,verbose=0)
+        settings.update(options)
+        if y is None:
+            y=self.X[:,0].astype(float)+2*self.X[:,1]+3*self.X[:,2]+np.random.default_rng(43).normal(size=len(self.X))
+        return mod.MIForestErrPDF('Regressor',settings,min_samples_leaf=1).fit(self.X,y)
+
+    def _public_oracle(self, model, queries, ridge=0.):
+        # Independent direct tree inspection and augmented least squares; no
+        # production selection, regression, corrected-member or statistic helper.
+        B=len(model.block_trees_);L=len(model.block_trees_[0]);d=queries.shape[1]
+        raw=[];centroids=[]
+        for block in model.block_trees_:
+            for tree in block:
+                ids=tree.apply(queries)
+                raw.append(tree.tree_.value[ids,0,0])
+                centroids.append(tree._ri_leaf_stats['centroid'][ids])
+        raw=np.asarray(raw).T
+        delta=np.stack(centroids,axis=1)-queries[:,None,:]
+        means=[];gradients=[];corrected=[]
+        for q,z,y in zip(queries,delta,raw):
+            scale=np.std(z,axis=0)
+            design=np.column_stack([np.ones(len(z)),z/scale])
+            if ridge:
+                penalty=np.zeros((d,d+1));penalty[:,1:]=np.sqrt(len(z)*ridge)*np.eye(d)
+                design=np.vstack([design,penalty]);yfit=np.r_[y,np.zeros(d)]
+            else:yfit=y
+            coefficients=np.linalg.lstsq(design,yfit,rcond=None)[0]
+            g=coefficients[1:]/scale
+            means.append(coefficients[0]);gradients.append(g)
+            corrected.append((y-z@g).reshape(B,L).mean(axis=1))
+        return np.asarray(means),np.asarray(gradients),np.asarray(corrected)
+
+    def test_public_linear_independent_statistics_and_ridge(self):
+        request={'mean':True,'std':True,'median':True,'quantile':[.9,.1,.5,.3,.7,.1], 'trim_mean':[0.,.2]}
+        import copy
+        from scipy.stats import trim_mean
+        saved=copy.deepcopy(request)
+        for layout in ('fixed','historical'):
+            for repeats in (1,2):
+                m=self._public_model(layout,repeats)
+                for ridge in (0.,.03):
+                    mean,gradient,u=self._public_oracle(m,self.Q,ridge)
+                    out=m.predictStat(self.Q,request,treeType='all',prediction='linear',ridge=ridge,return_diagnostics=True)
+                    np.testing.assert_allclose(out['mean'],mean,rtol=1e-10,atol=1e-11)
+                    np.testing.assert_allclose(out['diagnostics']['gradient'],gradient,rtol=1e-10,atol=1e-11)
+                    np.testing.assert_allclose(out['std'],u.std(axis=1),rtol=1e-10,atol=1e-11)
+                    np.testing.assert_allclose(out['median'],np.median(u,axis=1),rtol=1e-10,atol=1e-11)
+                    for p in set(request['quantile']):
+                        np.testing.assert_allclose(out['quantiles'][p],np.quantile(u,p,axis=1,method='linear'),rtol=1e-10,atol=1e-11)
+                    for p in request['trim_mean']:
+                        np.testing.assert_allclose(out['trim_mean'][p],trim_mean(u,p,axis=1),rtol=1e-10,atol=1e-11)
+        self.assertEqual(request,saved)
+
+    def test_public_linear_affine_width_and_gradients(self):
+        y=self.X.astype(float)@np.array([1.,2.,3.,0.])+7.
+        m=self._public_model(y=y)
+        out=m.predictStat(self.Q,{'mean':True,'std':True,'median':True,'quantile':[0.,.1,.5,.9,1.]},treeType='all',prediction='linear',return_diagnostics=True)
+        truth=self.Q.astype(float)@np.array([1.,2.,3.,0.])+7.
+        self.assertFalse(out['diagnostics']['fallback'].any())
+        np.testing.assert_allclose(out['mean'],truth,rtol=0,atol=2e-12)
+        np.testing.assert_allclose(out['median'],truth,rtol=0,atol=2e-12)
+        np.testing.assert_allclose(out['std'],0.,rtol=0,atol=2e-12)
+        np.testing.assert_allclose(out['diagnostics']['gradient'],np.tile([1.,2.,3.,0.],(len(self.Q),1)),rtol=0,atol=3e-12)
+
+    def test_public_linear_condition_forwarding_and_fallback(self):
+        m=self._public_model()
+        for limit in (1.,1e10):
+            ref=m.predictLinear(self.Q,condition_limit=limit,return_diagnostics=True)
+            out=m.predictStat(self.Q,{'mean':True,'std':True,'median':True,'quantile':[.1,.9]},treeType='all',prediction='linear',condition_limit=limit,return_diagnostics=True)
+            np.testing.assert_array_equal(out['mean'],ref['mean'])
+            for key in ('gradient','fallback','condition'):
+                np.testing.assert_allclose(out['diagnostics'][key],ref[key],rtol=1e-13,atol=1e-13,equal_nan=True)
+            if limit==1.:
+                self.assertTrue(ref['fallback'].all())
+                raw=m.predictStat(self.Q,{'std':True,'median':True,'quantile':[.1,.9]},treeType='all')
+                for key in ('std','median'):np.testing.assert_array_equal(out[key],raw[key])
+                for p in (.1,.9):np.testing.assert_array_equal(out['quantiles'][p],raw['quantiles'][p])
+
+    def test_public_linear_collinear_fallback(self):
+        X=self.X.copy();X[:,3]=X[:,0]
+        Q=self.Q.copy();Q[:,3]=Q[:,0]
+        options=dict(n_blocks=16,niter_max=1,n_jobs=1,store_leaf_stats=True,random_state=17,verbose=0)
+        m=mod.MIForestErrPDF('Regressor',options).fit(X,X[:,0]+X[:,1])
+        out=m.predictStat(Q,{'mean':True,'std':True},treeType='all',prediction='linear',return_diagnostics=True)
+        self.assertTrue(out['diagnostics']['fallback'].all())
+        self.assertTrue(np.isnan(out['diagnostics']['gradient']).all())
+        raw=m.predictStat(Q,{'mean':True,'std':True},treeType='all')
+        np.testing.assert_allclose(out['mean'],raw['mean'],rtol=0,atol=2e-15)
+        np.testing.assert_array_equal(out['std'],raw['std'])
+
+    def test_public_linear_empty_requests_batches_and_positions(self):
+        import pandas as pd
+        m=self._public_model()
+        request={'mean':True,'std':True,'median':True,'quantile':[.1,.5,.9]}
+        q=pd.DataFrame(self.Q,index=[4]*len(self.Q))
+        out=m.predictStat(q,request,treeType='all',prediction='linear',return_diagnostics=True)
+        for chunk in (1,5,100):
+            m.optionsErrPDF['prediction_chunk_rows']=chunk
+            other=m.predictStat(self.Q,request,treeType='all',prediction='linear',return_diagnostics=True)
+            for name in ('mean','std','median'):np.testing.assert_allclose(out[name],other[name],rtol=1e-12,atol=1e-13)
+        empty=m.predictStat(self.Q[:0],request,treeType='all',prediction='linear',return_diagnostics=True)
+        self.assertEqual(empty['diagnostics']['gradient'].shape,(0,4))
+        for name in ('mean','std','median'):self.assertEqual(empty[name].shape,(0,))
+        with patch.object(m,'_linear_selections',side_effect=AssertionError('no work requested')):
+            self.assertEqual(m.predictStat(self.Q,{},treeType='all',prediction='linear'),{})
+        only=m.predictStat(self.Q,{'median':True},treeType='all',prediction='linear')
+        self.assertEqual(set(only),{'median'})
+        diagnostics=m.predictStat(self.Q,{},treeType='all',prediction='linear',return_diagnostics=True)
+        self.assertEqual(set(diagnostics),{'diagnostics'})
+
+    def test_public_linear_named_columns_and_request_shapes(self):
+        import pandas as pd
+        names=list('ABCD')
+        X=pd.DataFrame(self.X,columns=names)
+        Q=pd.DataFrame(self.Q,columns=names,index=[8]*len(self.Q))
+        m=mod.MIForestErrPDF('Regressor',dict(n_blocks=16,niter_max=1,n_jobs=1,
+            random_state=11,store_leaf_stats=True,verbose=0)).fit(X,self.X[:,0]+self.X[:,1])
+        out=m.predictStat(Q,treeType='all',prediction='linear')
+        self.assertEqual(set(out),{'mean','std'})
+        np.testing.assert_array_equal(out['mean'],m.predictLinear(Q))
+        with self.assertRaisesRegex(ValueError,'feature'):
+            m.predictStat(Q[names[::-1]],treeType='all',prediction='linear')
+        out=m.predictStat(Q,{'quantile':[]},treeType='all',prediction='linear')
+        self.assertEqual(out,{'quantiles':{}})
+        scalar=m.predictStat(Q,{'quantile':.5},treeType='all',prediction='linear')
+        self.assertEqual(set(scalar['quantiles']),{.5})
+
+    def test_public_linear_validation_and_single_traversal(self):
+        m=self._public_model()
+        for selector in (-1,0,1,True,None):
+            with self.assertRaisesRegex(ValueError,'treeType'):
+                m.predictStat(self.Q,treeType=selector,prediction='linear')
+        for kw in (dict(ridge=-1),dict(ridge=True),dict(condition_limit=.9),dict(condition_limit=np.inf),dict(return_diagnostics=1)):
+            with self.assertRaises(ValueError):m.predictStat(self.Q,treeType='all',prediction='linear',**kw)
+        for request in ({'std2':True},{'quantile':True},{'quantile':[.1,False]},{'quantile':[-.1]},{'error':True}):
+            with self.assertRaises(ValueError):m.predictStat(self.Q,request,treeType='all',prediction='linear')
+        with self.assertRaises(ValueError):m.predictStat(self.Q,prediction='unknown')
+        with self.assertRaises(TypeError):m.predictStat(self.Q,0,{},prediction='linear')
+        no_stats=self._public_model(store_leaf_stats=False)
+        with self.assertRaisesRegex(RuntimeError,'store_leaf_stats'):no_stats.predictStat(self.Q,treeType='all',prediction='linear')
+        with ExitStack() as stack:
+            calls=[stack.enter_context(patch.object(t,'apply',wraps=t.apply)) for t in m.estimators_]
+            m.predictStat(self.Q,{'mean':True,'std':True,'median':True,'quantile':[.1,.5,.9]},treeType='all',prediction='linear')
+            self.assertTrue(all(c.call_count==3 for c in calls))
+
+    def test_public_linear_median_ties_and_quantile_batching(self):
+        m=self._public_model(y=np.full(len(self.X),3.))
+        with patch.object(np,'quantile',wraps=np.quantile) as calls:
+            out=m.predictStat(self.Q,{'median':True,'quantile':[.1,.3,.5,.7,.9]},treeType='all',prediction='linear',condition_limit=1.)
+        self.assertEqual(calls.call_count,3)
+        np.testing.assert_array_equal(out['median'],np.full(len(self.Q),3.))
+        for v in out['quantiles'].values():np.testing.assert_array_equal(v,out['median'])
+
+
 
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--source',type=Path,default=_source)
