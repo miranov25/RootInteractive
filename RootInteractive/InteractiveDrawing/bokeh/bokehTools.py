@@ -276,7 +276,8 @@ def processBokehLayoutArrayRenderers(widgetLayoutDesc, widgetArray: list, widget
 
 
 FACET_GRID_KEYS = ("cells", "title", "xTitle", "yTitle", "columnHeadings", "rowHeadings", "cellTitles", "legend",
-                   "commonX", "commonY", "footer", "plot_height", "sizing_mode", "min_border_left", "min_border_bottom")
+                   "commonX", "commonY", "footer", "plot_height", "sizing_mode", "min_border_left", "min_border_bottom",
+                   "cellTexts")
 
 
 def _facetText(text, vertical=False, size="10pt", bold=False, align="center"):
@@ -304,7 +305,8 @@ def _transformLook(spec):
     """Stage 8: what a field's transform (a colour or marker map) does, by content: its type and its properties
     (factors, palette, colour of an unknown factor, ...), not which object it is. None without a transform.
     Stage 10 (review G7-R1-P2): a categorical map is described by what it gives each factor, in any order: the factors
-    (b, a) with the palette (blue, red) are the same look as (a, b) with (red, blue)."""
+    (b, a) with the palette (blue, red) are the same look as (a, b) with (red, blue).
+    Stage 11 (review S10-F1, decision D1 b): a factor listed twice counts with its first listing, as Bokeh draws it."""
     from bokeh.model import Model
     try:                                                         # a dict or Bokeh's Field
         transform = spec["transform"]
@@ -318,8 +320,10 @@ def _transformLook(spec):
     if kind in CATEGORICAL_MAP_VALUES and transform.start == 0 and transform.end is None:
         values = list(properties.pop(CATEGORICAL_MAP_VALUES[kind]))
         unknown = getattr(transform, "nan_color", getattr(transform, "default_value", None))
-        properties["factors"] = sorted((repr(f), repr(values[j] if j < len(values) else unknown))
-                                       for j, f in enumerate(properties["factors"]))
+        first = {}
+        for j, f in enumerate(properties["factors"]):
+            first.setdefault(repr(f), repr(values[j] if j < len(values) else unknown))
+        properties["factors"] = sorted(first.items())
     return kind, tuple(sorted((k, repr(v)) for k, v in properties.items()))
 
 
@@ -352,7 +356,9 @@ def _labelLooks(renderer, label_field):
     {spec: (map type, ((label, value), ...), value of an unknown label)}. A map on the label's column maps the label
     itself; a map on "weights" with the label on "weights" or "weights_label" maps each weight column to its display
     name (the profile's weights_labels). None when it cannot be told (another column, two values for one label, a
-    hierarchical map), and the cells are then compared by their maps (stage 8)."""
+    hierarchical map), and the cells are then compared by their maps (stage 8).
+    Stage 11: the labels in the order of the map's factors; a factor listed twice counts with its first listing, as
+    Bokeh draws it (review S10-F1, decision D1 b). Two factors with one display name and two values still give None."""
     from bokeh.model import Model
     labels = {}
     if label_field == "weights_label":
@@ -382,14 +388,17 @@ def _labelLooks(renderer, label_field):
             return None
         values = list(getattr(transform, CATEGORICAL_MAP_VALUES[kind]))
         unknown = getattr(transform, "nan_color", getattr(transform, "default_value", None))
-        mapping = {}
+        mapping, listed = {}, set()
         for j, f in enumerate(str(f) for f in transform.factors):
+            if f in listed:                                     # Bokeh draws a factor with its first listing
+                continue
+            listed.add(f)
             value = values[j] if j < len(values) else unknown
             if mapping.get(name_of(f), value) != value:
                 return None
             mapping[name_of(f)] = value
-        # stage 10 (review G7-R1-P2): in a fixed order, so that maps listing the labels in another order are one look
-        looks[name] = (kind, tuple(sorted(mapping.items(), key=repr)), unknown)
+        # stage 10 (review G7-R1-P2): compared as a mapping, in any order (stage 11: _gridLegend compares the labels)
+        looks[name] = (kind, tuple(mapping.items()), unknown)
     return looks or None
 
 
@@ -436,13 +445,17 @@ def _gridLegend(figures, sizing_mode):
     same) and draws nothing in the strip: its rows (LegendRows) are one per value of a legend's column in all the
     cells with that entry (a group missing in the first cell is listed too), following them, or one row for a fixed
     text, with NaN positions. An entry follows the visibility of its cell entry (a weight series
-    hidden in the cells is hidden here). The cells' own legends are hidden."""
+    hidden in the cells is hidden here). The cells' own legends are hidden.
+    Stage 11 (request PH3-1): an entry identified by its labels' looks joins the first earlier such entry that agrees
+    on everything but the labels and draws every label both have the same way (cells taken row by row); the labels
+    only it has are added to that entry's stand-in, in the order first seen. Cells {high, low} and {high, low, mid} are
+    one entry; a cell drawing a shared label differently stays apart (stage 8's protection, finding LG-A)."""
     from bokeh.models import GlyphRenderer, LegendItem, Range1d
     strip = figure(height=40, sizing_mode=sizing_mode, toolbar_location=None, x_range=Range1d(0, 1),
                    y_range=Range1d(0, 1), outline_line_color=None, min_border=0, name="facet_grid_legend")
     strip.axis.visible = False
     strip.grid.visible = False
-    items, seen = [], {}                                         # entry -> the LegendRows of its stand-ins
+    items, seen, joinable = [], {}, []           # entries by exact key; entries identified by their labels' looks
     for fig in figures:
         for legend in fig.legend:
             for item in legend.items:
@@ -455,30 +468,55 @@ def _gridLegend(figures, sizing_mode):
                     label_field = item.label["field"]
                 except (TypeError, KeyError, IndexError):
                     label_field = None
-                looks = [_labelLooks(r, label_field) if label_field else None
-                         for r in item.renderers if isinstance(r, GlyphRenderer)]
-                key = repr(item.label) + repr([
-                    sorted((n, v) for n, v in _glyphSpecs(r.glyph).items() if _isVisualSpec(n) and n not in (lk or {}))
-                    + sorted((lk or {}).items())
-                    for r, lk in zip([r for r in item.renderers if isinstance(r, GlyphRenderer)], looks)])
-                if key in seen:                                  # the same entry in another cell: its rows count too
-                    glyph_renderers = [r for r in item.renderers if isinstance(r, GlyphRenderer)]
-                    for rows, r in zip(seen[key], glyph_renderers):
-                        rows.sources = rows.sources + [r.data_source]
-                    continue
+                glyph_renderers = [r for r in item.renderers if isinstance(r, GlyphRenderer)]
+                looks = [_labelLooks(r, label_field) if label_field else None for r in glyph_renderers]
                 if not item.renderers:
                     continue
-                seen[key] = []
+                if glyph_renderers and all(looks):
+                    # stage 11 (request PH3-1): the entry joins the first earlier entry that draws every label both
+                    # have the same way and agrees on everything else; its labels are added (in the order first seen)
+                    base = repr(item.label) + repr([
+                        sorted((n, v) for n, v in _glyphSpecs(r.glyph).items() if _isVisualSpec(n) and n not in lk)
+                        + sorted((n, (kind, repr(unknown))) for n, (kind, _, unknown) in lk.items())
+                        for r, lk in zip(glyph_renderers, looks)])
+                    mappings = [{n: dict(mapping) for n, (_, mapping, _) in lk.items()} for lk in looks]
+                    # the same base means the same mapped properties; a label both have must have the same value
+                    entry = next((e for e in joinable if e["base"] == base and all(
+                        old[n].get(label, value) == value for old, new in zip(e["mappings"], mappings)
+                        for n in new for label, value in new[n].items())), None)
+                    if entry is not None:
+                        for i, (old, new) in enumerate(zip(entry["mappings"], mappings)):
+                            entry["rows"][i].sources = entry["rows"][i].sources + [glyph_renderers[i].data_source]
+                            for n, mapping in new.items():          # the union, in the order first seen
+                                for label, value in mapping.items():
+                                    old[n].setdefault(label, value)
+                                transform = getattr(entry["standins"][i].glyph, n)["transform"]
+                                transform.factors = list(old[n])
+                                setattr(transform, CATEGORICAL_MAP_VALUES[type(transform).__name__], list(old[n].values()))
+                        continue
+                    entry = {"base": base, "mappings": mappings, "rows": [], "standins": []}
+                    joinable.append(entry)
+                else:
+                    key = repr(item.label) + repr([
+                        sorted((n, v) for n, v in _glyphSpecs(r.glyph).items() if _isVisualSpec(n) and n not in (lk or {}))
+                        + sorted((lk or {}).items())
+                        for r, lk in zip(glyph_renderers, looks)])
+                    if key in seen:                              # the same entry in another cell: its rows count too
+                        for rows, r in zip(seen[key]["rows"], glyph_renderers):
+                            rows.sources = rows.sources + [r.data_source]
+                        continue
+                    entry = seen[key] = {"rows": [], "standins": []}
                 standins = []
-                for r, lk in zip([r for r in item.renderers if isinstance(r, GlyphRenderer)], looks):
+                for r, lk in zip(glyph_renderers, looks):
                     glyph = _standinGlyph(r.glyph, label_field, lk) if lk else r.glyph
                     fields = [(n, v[1]) for n, v in _glyphSpecs(glyph).items() if v[0] == "field" and v[1] != label_field]
                     names = list(dict.fromkeys(c for n, c in fields if not _isVisualSpec(n)))
                     copied = list(dict.fromkeys(c for n, c in fields if _isVisualSpec(n) and c not in names))
                     rows = LegendRows(sources=[r.data_source], field=label_field, names=names, copied=copied,
                                       column_names=([label_field] if label_field else []) + names + copied)
-                    seen[key].append(rows)
                     standin = GlyphRenderer(data_source=rows, glyph=glyph)
+                    entry["rows"].append(rows)
+                    entry["standins"].append(standin)
                     strip.renderers.append(standin)
                     standins.append(standin)
                 if standins:
@@ -490,6 +528,21 @@ def _gridLegend(figures, sizing_mode):
                     background_fill_alpha=0, click_policy="none", name="facet_grid_legend")
     strip.add_layout(legend, "center")
     return strip, len(items)
+
+
+def _cellText(fig, text):
+    """Stage 11 (request PH3-5): a text in the middle of a cell's plot area. A Label in screen units (relative to the
+    plot area), set to the middle of the plot area when the cell's size changes (inner_width, inner_height): the
+    middle of the data range is not the middle on a log axis, and a zoom or pan must not move it (finding S11-F1)."""
+    from bokeh.models import CustomJS, Label
+    label = Label(x=0, y=0, x_units="screen", y_units="screen", text=text, text_align="center", text_baseline="middle",
+                  text_color="gray", text_font_size="11pt", name="facet_cell_text")
+    fig.add_layout(label)
+    centre = CustomJS(args={"label": label, "fig": fig},
+                      code="label.x = fig.inner_width / 2; label.y = fig.inner_height / 2;")
+    fig.js_on_change("inner_width", centre)
+    fig.js_on_change("inner_height", centre)
+    return label
 
 
 def _replaceRange(fig, old, new):
@@ -517,7 +570,12 @@ def buildFacetGrid(description, widgetArray, widgetDict):
       a title per cell ("cellTitles"); otherwise the cells have no title;
     - one X title under the grid and one Y title left of it, vertical ("xTitle", "yTitle"); the cells show none;
     - the same ranges in every cell ("commonX", "commonY", both on by default); tick labels only on the outer cells;
-    - an optional footer under the grid ("footer": a text or a list of lines, e.g. the meaning of each variable).
+    - an optional footer under the grid ("footer": a text or a list of lines, e.g. the meaning of each variable);
+    - stage 11 (request PH3-5): a text inside a cell ("cellTexts", rows of texts in the shape of "cells"; None or ""
+      for none), e.g. "(no data)" where a facet value has no rows, as dfdraw writes it. It is given, not computed from
+      the selection. It is drawn in grey in the middle of the cell's plot area, in screen units, and moved there when
+      the cell's size changes: on a log axis the middle of the data range is not the middle of the plot area, and a
+      zoom or pan does not move it (review of the proposal, finding S11-F1).
     "cells" is the list of rows of figure indices (or names). Every key and count is checked; a wrong one is refused
     by name. Returns the GridBox and its figures."""
     d = description["facetGrid"]
@@ -547,6 +605,17 @@ def buildFacetGrid(description, widgetArray, widgetDict):
     if cell_titles is not None and (not isinstance(cell_titles, list) or len(cell_titles) != nrows
                                     or any(not isinstance(t, list) or len(t) != len(r) for t, r in zip(cell_titles, cells))):
         raise ValueError(f"facetGrid: cellTitles must have the shape of cells; got {cell_titles!r}")
+    cell_texts = d.get("cellTexts")
+    if cell_texts is not None:
+        if (not isinstance(cell_texts, list) or len(cell_texts) != nrows
+                or any(not isinstance(t, list) or len(t) != len(r) for t, r in zip(cell_texts, cells))):
+            raise ValueError(f"facetGrid: cellTexts must have the shape of cells (one text or None per cell); "
+                             f"got {cell_texts!r}")
+        for i, row_texts in enumerate(cell_texts):
+            for j, text in enumerate(row_texts):
+                if text is not None and not isinstance(text, str):
+                    raise ValueError(f"facetGrid: cellTexts: the cell in row {i}, column {j} must be given a text or "
+                                     f"None; got {text!r}")
     legend_mode = d.get("legend", "top")
     if legend_mode not in ("top", "none"):
         raise ValueError(f"facetGrid: unknown legend {legend_mode!r}; the accepted values are 'top', 'none'")
@@ -574,6 +643,8 @@ def buildFacetGrid(description, widgetArray, widgetDict):
                 f.yaxis.major_label_text_font_size = "0px"
             f.min_border_left = d.get("min_border_left", 60)
             f.min_border_bottom = d.get("min_border_bottom", 40)
+            if cell_texts is not None and cell_texts[i][j]:
+                _cellText(f, cell_texts[i][j])
             if cell_titles is not None:
                 f.title.text = str(cell_titles[i][j]) or " "
             elif d.get("columnHeadings") is not None and i == 0:

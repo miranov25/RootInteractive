@@ -115,7 +115,6 @@ KIND_VALUES = {"colour": ([RED, BLUE, GREEN, PURPLE], "fill_color"),
 @pytest.mark.feature("DISPLAY.facet_grid")
 @pytest.mark.parametrize("kind", ["colour", "marker", "pattern"])
 @pytest.mark.parametrize("legend_field", [None, "cat"], ids=["text_label", "label_on_the_mapped_column"])
-@pytest.mark.xfail(**STRICT)
 def test_a_value_listed_twice_draws_as_its_first_listing(kind, legend_field):
     """Cell 1 lists (a, b, a) with the looks (v0, v1, v2), cell 2 the same values with (v2, v1, v0): Bokeh draws a as
     v0 in cell 1 and as v2 in cell 2, so the grid legend has two entries."""
@@ -123,7 +122,7 @@ def test_a_value_listed_twice_draws_as_its_first_listing(kind, legend_field):
     f1 = _figure({kind: (["a", "b", "a"], [v[0], v[1], v[2]])}, legend_field, ["a", "b"])
     f2 = _figure({kind: (["a", "b", "a"], [v[2], v[1], v[0]])}, legend_field, ["a", "b"])
     entries = _entries([f1, f2])
-    known_defect(len(entries) == 1, f"S10-F1: two {kind} maps that Bokeh draws differently (a listed twice) are one "
+    regression(len(entries) == 1, f"S10-F1: two {kind} maps that Bokeh draws differently (a listed twice) are one "
                                     "grid legend entry")
     assert len(entries) == 2, entries
 
@@ -132,7 +131,6 @@ def test_a_value_listed_twice_draws_as_its_first_listing(kind, legend_field):
 @pytest.mark.feature("DISPLAY.facet_grid")
 @pytest.mark.parametrize("kind", ["colour", "marker", "pattern"])
 @pytest.mark.parametrize("legend_field", [None, "cat"], ids=["text_label", "label_on_the_mapped_column"])
-@pytest.mark.xfail(**STRICT)
 def test_maps_that_differ_only_after_the_first_listing_are_one_entry(kind, legend_field):
     """Cell 1 lists (a, b, a) with (v0, v1, v2), cell 2 with (v0, v1, v3): Bokeh draws a as v0 and b as v1 in both,
     so the grid legend has one entry."""
@@ -140,7 +138,7 @@ def test_maps_that_differ_only_after_the_first_listing_are_one_entry(kind, legen
     f1 = _figure({kind: (["a", "b", "a"], [v[0], v[1], v[2]])}, legend_field, ["a", "b"])
     f2 = _figure({kind: (["a", "b", "a"], [v[0], v[1], v[3]])}, legend_field, ["a", "b"])
     entries = _entries([f1, f2])
-    known_defect(len(entries) == 2, f"S10-F1: two {kind} maps that Bokeh draws alike (a listed twice) are two grid "
+    regression(len(entries) == 2, f"S10-F1: two {kind} maps that Bokeh draws alike (a listed twice) are two grid "
                                     "legend entries")
     assert len(entries) == 1, entries
 
@@ -152,13 +150,12 @@ def _groups(colours):
 
 @UNIT
 @pytest.mark.feature("DISPLAY.facet_grid")
-@pytest.mark.xfail(**STRICT)
 def test_cells_that_share_some_groups_are_one_entry():
     """Cells {high, low} and {high, low, mid} in the same colours: one entry listing high, low, mid (in the order
     first seen), with the rows of both cells."""
     entries = _entries([_figure(_groups({"high": BLUE, "low": ORANGE})),
                         _figure(_groups({"high": BLUE, "low": ORANGE, "mid": GREEN}))])
-    known_defect(len(entries) == 2, "PH3-1: cells that share some of their groups give an entry each")
+    regression(len(entries) == 2, "PH3-1: cells that share some of their groups give an entry each")
     assert len(entries) == 1, entries
     maps, sources = entries[0]
     assert list(maps["fill_color"].items()) == [("high", BLUE), ("low", ORANGE), ("mid", GREEN)] and sources == 2, entries
@@ -166,37 +163,34 @@ def test_cells_that_share_some_groups_are_one_entry():
 
 @UNIT
 @pytest.mark.feature("DISPLAY.facet_grid")
-@pytest.mark.xfail(**STRICT)
 def test_cells_with_no_group_in_common_are_one_entry():
     """Decision D2 a: cells {high} and {low}, drawn alike otherwise: one entry listing high and low."""
     entries = _entries([_figure(_groups({"high": BLUE})), _figure(_groups({"low": ORANGE}))])
-    known_defect(len(entries) == 2, "PH3-1: cells with no group in common give an entry each")
+    regression(len(entries) == 2, "PH3-1: cells with no group in common give an entry each")
     assert len(entries) == 1 and list(entries[0][0]["fill_color"].items()) == [("high", BLUE), ("low", ORANGE)], entries
 
 
 @UNIT
 @pytest.mark.feature("DISPLAY.facet_grid")
-@pytest.mark.xfail(**STRICT)
 def test_an_entry_joins_the_first_earlier_entry_it_agrees_with():
     """Cells A {high: blue}, B {low: orange}, C {high: blue, low: red}, D {low: red, mid: green}, in that order. A and
     B are one entry; C draws low in red, so it is a second one; D agrees with the second, not with the first: it joins
     the second. Two entries: (high blue, low orange) from A, B and (high blue, low red, mid green) from C, D."""
     entries = _entries([_figure(_groups({"high": BLUE})), _figure(_groups({"low": ORANGE})),
                         _figure(_groups({"high": BLUE, "low": RED})), _figure(_groups({"low": RED, "mid": GREEN}))])
-    known_defect(len(entries) == 4, "PH3-1: each cell's mapping gives an entry of its own")
+    regression(len(entries) == 4, "PH3-1: each cell's mapping gives an entry of its own")
     assert [(list(m["fill_color"].items()), n) for m, n in entries] == [
         ([("high", BLUE), ("low", ORANGE)], 2), ([("high", BLUE), ("low", RED), ("mid", GREEN)], 2)], entries
 
 
 @UNIT
 @pytest.mark.feature("DISPLAY.facet_grid")
-@pytest.mark.xfail(**STRICT)
 def test_a_cell_whose_map_lists_a_group_twice_joins_by_its_first_listing():
     """Cell 1 lists (high, low, high) with (blue, orange, red): Bokeh draws high blue. Cell 2 draws high blue, low
     orange, mid green: one entry listing high, low, mid, high in blue (the first listing; decision D1 b)."""
     entries = _entries([_figure({"colour": (["high", "low", "high"], [BLUE, ORANGE, RED])}, values=["high", "low"]),
                         _figure(_groups({"high": BLUE, "low": ORANGE, "mid": GREEN}))])
-    known_defect(len(entries) == 2, "PH3-1 / S10-F1: a map listing a group twice keeps its cell out of the shared entry")
+    regression(len(entries) == 2, "PH3-1 / S10-F1: a map listing a group twice keeps its cell out of the shared entry")
     assert len(entries) == 1 and list(entries[0][0]["fill_color"].items()) == [
         ("high", BLUE), ("low", ORANGE), ("mid", GREEN)], entries
 
@@ -318,22 +312,20 @@ UNKNOWN_KEY = "facetGrid: unknown key 'cellTexts'"
     pytest.param([[""], [""]], ["cellTexts", "shape of cells"], id="too_many_rows"),
     pytest.param("(no data)", ["cellTexts", "shape of cells"], id="not_a_list"),
     pytest.param([["", 3]], ["cellTexts", "text", "3"], id="not_a_text")])
-@pytest.mark.xfail(**STRICT)
 def test_a_wrong_cell_text_is_refused_by_name(texts, named):
     error = _build_error(lambda: _compiler_page(cell_groups=((0, 1), (0, 1)), extra_layout={"cellTexts": texts}))
-    known_defect(error is not None and error[1].startswith(UNKNOWN_KEY), "PH3-5: facetGrid has no key cellTexts")
+    regression(error is not None and error[1].startswith(UNKNOWN_KEY), "PH3-5: facetGrid has no key cellTexts")
     assert error is not None and error[0] == "ValueError" and all(n in error[1] for n in named), error
 
 
 @UNIT
 @pytest.mark.feature("DISPLAY.facet_grid")
-@pytest.mark.xfail(**STRICT)
 def test_a_cell_text_is_in_the_cell_asked_for_only():
     """cellTexts [["", "(no data)"]]: one text, "(no data)", in the second cell; None and "" give none."""
     from bokeh.models import Label, Plot
     error = _build_error(lambda: _compiler_page(cell_groups=((0, 1), (0, 1)),
                                                 extra_layout={"cellTexts": [[None, "(no data)"]]}))
-    known_defect(error is not None and error[1].startswith(UNKNOWN_KEY), "PH3-5: facetGrid has no key cellTexts")
+    regression(error is not None and error[1].startswith(UNKNOWN_KEY), "PH3-5: facetGrid has no key cellTexts")
     page = _compiler_page(cell_groups=((0, 1), (0, 1)), extra_layout={"cellTexts": [["", "(no data)"]]})
     plots = [m for m in page.pAll.references() if isinstance(m, Plot) and m.name != "facet_grid_legend"]
     texts = {p.title.text: [a.text for a in p.center if isinstance(a, Label) and a.name == "facet_cell_text"]
@@ -467,7 +459,6 @@ def _text_box(page, frame):
 
 @pytest.mark.browser_display
 @pytest.mark.feature("DISPLAY.facet_grid")
-@pytest.mark.xfail(**STRICT)
 def test_browser_cells_that_share_some_groups_list_each_group_once(headless_session, tmp_path):
     """Chromium, the compiler's page with the groups {high, low} in one cell and {high, low, mid} in the other (a group
     missing in a cell, as dfdraw's grids are): the grid legend lists high, low and mid once each, each row drawn as the
@@ -477,7 +468,7 @@ def test_browser_cells_that_share_some_groups_list_each_group_once(headless_sess
         page.wait_for_timeout(300)
         state = page.evaluate(LOOKS)
         labels = [r[0] for r in state["legend"]]
-        known_defect(sorted(labels) == ["high", "high", "low", "low", "mid"],
+        regression(sorted(labels) == ["high", "high", "low", "low", "mid"],
                      f"PH3-1: the groups both cells have are listed twice in the grid legend: {labels}")
         assert labels == ["high", "low", "mid"], labels
         assert all(len(v) == 1 for v in state["cells"].values()), state["cells"]
@@ -493,7 +484,6 @@ def test_browser_cells_that_share_some_groups_list_each_group_once(headless_sess
 @pytest.mark.browser_display
 @pytest.mark.feature("DISPLAY.facet_grid")
 @pytest.mark.parametrize("y_axis_type", ["linear", "log"])
-@pytest.mark.xfail(**STRICT)
 def test_browser_a_cell_text_stays_in_the_middle_of_its_cell(headless_session, tmp_path, y_axis_type):
     """Chromium: "(no data)" in the second cell only. Its pixels are centred in the cell's plot area (within 4 pixels)
     when the page opens, after a zoom and after a pan of the shared Y range, and after the page is made wider; the
@@ -501,7 +491,7 @@ def test_browser_a_cell_text_stays_in_the_middle_of_its_cell(headless_session, t
     of the plot area (the proposal's review, finding S11-F1)."""
     error = _build_error(lambda: _compiler_page(cell_groups=((0, 1), (0, 1)),
                                                 extra_layout={"cellTexts": [["", "(no data)"]]}, y_axis_type=y_axis_type))
-    known_defect(error is not None and error[1].startswith(UNKNOWN_KEY), "PH3-5: facetGrid has no key cellTexts")
+    regression(error is not None and error[1].startswith(UNKNOWN_KEY), "PH3-5: facetGrid has no key cellTexts")
     page_model = _compiler_page(cell_groups=((0, 1), (0, 1)), extra_layout={"cellTexts": [["", "(no data)"]]},
                                 y_axis_type=y_axis_type)
     ctx, page, errors = _open(headless_session, tmp_path, page_model, f"text_{y_axis_type}")
