@@ -9,7 +9,9 @@
 Negative controls of the v0.3 fixes (each must FAIL or ERROR; the healthy controls are the scenarios of the suite):
 4. A probed model that is not on the page is an error, never a stable page (GPT24 P1-3, Claude3 C-2).
 5. `responds` on a value that does not change on the "move" FAILs (a frozen probe cannot pass).
-6. A page that the builder rejects leaves a report with ERROR (Claude3 C-2).
+6. A page that the builder rejects leaves a report with ERROR (Claude3 C-2). Since PHASE_5_2 stage 10 the page is one
+   with an alias that is not a valid expression (before, a weight parameter not named "weights", defect WT-D5, which
+   stage 10 fixed).
 7. The load check reads the page: on a page with known defect B1 the page selects more rows than are finite in
    the widget columns, and the check FAILs (Claude10 P1-1; in v0.2 it said PASS there).
 
@@ -30,7 +32,7 @@ from pathlib import Path
 from RootInteractive.InteractiveDrawing.bokeh.headless.engine.expect import Mismatch, expected_failure
 from RootInteractive.InteractiveDrawing.bokeh.headless.engine.runner import HELPER_JS, run
 from RootInteractive.InteractiveDrawing.bokeh.headless.engine.scenario import (
-    LOAD_CHECK, Labels, Page, Parameter, Scenario, TableSpec, Tables, auto, hist, js_action, js_value, load, range_,
+    LOAD_CHECK, Labels, Page, Scenario, TableSpec, Tables, auto, hist, js_action, js_value, load, range_,
     responds, set_)
 
 pytestmark = [pytest.mark.backend("browser"), pytest.mark.layer("integration"), pytest.mark.browser_harness]   # target (4.2c-2c)
@@ -164,18 +166,18 @@ def test_frozen_probe_fails_responds(headless_session, headless_out):
 
 
 def test_page_build_failure_writes_a_report(headless_session, headless_out):
-    """A weights parameter not named literally `weights`, with a profile of that histogram shown, makes
-    RootInteractive's builder fail (bokehTools.py 960 looks up paramDict["weights"])."""
+    """An alias that is not a valid expression ("x +* a") makes RootInteractive's builder fail with a SyntaxError.
+    Until PHASE_5_2 stage 10 this page was a weights parameter not named literally `weights` (defect WT-D5, fixed
+    there: such a page is built now)."""
     sc = Scenario(id="harness/page_build_failure",
-                  data=Tables(TableSpec(500, 5, {"x": "uniform(0,1)", "a": "normal(0,1)", "w1": "uniform(0,1)"})),
-                  page=Page(histograms=(hist("h", ["x", "a"], [5, 4], [[0, 1], [-3, 3]], weights="wsel"),),
-                            widgets=(range_("a"),), parameters=(Parameter("wsel", ("w1",), ("w1",)),),
-                            profiles=("h_1",)),
+                  data=Tables(TableSpec(500, 5, {"x": "uniform(0,1)", "a": "normal(0,1)"})),
+                  page=Page(histograms=(hist("h", ["x", "a"], [5, 4], [[0, 1], [-3, 3]]),),
+                            widgets=(range_("a"),), aliases=(("bad", "x +* a"),), profiles=("h_1",)),
                   steps=(load(),), checks=(auto(),), labels=Labels(family="harness", technique="negative control"))
     res = run(headless_session, sc, headless_out, test_ref=__file__)
     report = json.loads((Path(res.outdir) / "report.json").read_text())
     assert not res.ok and report["outcomes"][0]["outcome"] == "ERROR"
-    assert report["outcomes"][0]["detail"].startswith("page build failed")
+    assert report["outcomes"][0]["detail"].startswith("page build failed: SyntaxError")
 
 
 def test_load_check_reads_the_page_b1(headless_session, headless_out):

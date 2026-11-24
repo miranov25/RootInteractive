@@ -87,12 +87,12 @@ def _cat_page(maps, legend_field=None):
                                               layout={"facetGrid": {"cells": [[0, 1]], "xTitle": "A", "yTitle": "B"}}))
 
 
-def _compiler_page(global_weights=True, reversed_second=False):
+def _compiler_page(global_weights=True, reversed_second=False, labels=True):
     """The compiler's grouped, faceted profile (adfri_compiler.py, the weighted profile), as stage 9 builds it, but
     with RootInteractive's default colours and markers (no colour given): weight columns __adfri_q0_f{cell}_g{group}
     with the display names high and low, one weight parameter per cell. global_weights: the page also has the
     compiler's parameter "weights" listing the columns of all cells. reversed_second: the second cell lists its
-    columns in the other order (low, high)."""
+    columns in the other order (low, high). labels: the display names are given."""
     from RootInteractive.InteractiveDrawing.bokeh.headless.test_headless_phase5_2_legend_groups import _table
     params, histograms, figures, everything = [], [], [], []
     for fi in range(2):
@@ -109,7 +109,7 @@ def _compiler_page(global_weights=True, reversed_second=False):
     if global_weights:
         params.append({"name": "weights", "value": list(everything), "options": list(everything)})
     return _quiet(lambda fromArray: fromArray(
-        _table(), None, figures, [["range", ["A"]]], parameterArray=params, histogramArray=histograms,
+        _table(labels=labels), None, figures, [["range", ["A"]]], parameterArray=params, histogramArray=histograms,
         widgetLayout=[[0]], layout={"facetGrid": {"cells": [[0, 1]], "columnHeadings": ["H=inner", "H=outer"],
                                                   "xTitle": "A", "yTitle": "mean(B)"}}))
 
@@ -160,13 +160,12 @@ def _by_group(page):
 @UNIT
 @pytest.mark.feature("DISPLAY.facet_grid")
 @pytest.mark.parametrize("legend_field", [None, "cat"], ids=["text_label", "label_on_the_mapped_column"])
-@pytest.mark.xfail(**STRICT)
 def test_equal_colour_maps_listed_in_another_order_are_one_entry(legend_field):
     """Cell 1 maps a -> red, b -> blue with the factors (a, b); cell 2 gives the same colours with the factors (b, a)
     and the palette reversed: one look, one grid legend entry; with a text label (compared by the colour map, stage 8)
     and with the legend on the mapped column (compared label by label, stage 9)."""
     items = _grid_items(_cat_page([(["a", "b"], [RED, BLUE]), (["b", "a"], [BLUE, RED])], legend_field))
-    known_defect(len(items) == 2, "G7-R1-P2: equal colour maps listed in another order give two grid legend entries")
+    regression(len(items) == 2, "G7-R1-P2: equal colour maps listed in another order give two grid legend entries")
     assert len(items) == 1, items
 
 
@@ -182,12 +181,11 @@ def test_reversed_factors_with_the_same_palette_stay_two_entries(legend_field):
 
 @UNIT
 @pytest.mark.feature("DISPLAY.facet_grid")
-@pytest.mark.xfail(**STRICT)
 def test_a_weighted_profile_takes_its_default_colours_from_its_own_weight_parameter():
     """The compiler's page without the page parameter "weights" and without a colour given: the page is built, and
     each cell's colour map lists the cell's own weight columns."""
     error = _build_error(lambda: _compiler_page(global_weights=False))
-    known_defect(error is not None and error[0] == "KeyError" and error[1] == "'weights'"
+    regression(error is not None and error[0] == "KeyError" and error[1] == "'weights'"
                  and error[2].startswith("bokehTools.py:"),
                  f"G7-R1-P2: the default colours of a weighted profile need the page parameter 'weights' ({error})")
     assert error is None, error
@@ -199,14 +197,13 @@ def test_a_weighted_profile_takes_its_default_colours_from_its_own_weight_parame
 @UNIT
 @pytest.mark.feature("DISPLAY.facet_grid")
 @pytest.mark.parametrize("reversed_second", [False, True], ids=["same_order", "other_order_in_second_cell"])
-@pytest.mark.xfail(**STRICT)
 def test_a_group_is_drawn_alike_in_every_cell(reversed_second):
     """The compiler's page with RootInteractive's default colours and markers: each group (display name) has one
     colour and one marker in both cells, also when the second cell lists its columns in the other order; high and low
     look different; one grid legend entry."""
     page = _compiler_page(reversed_second=reversed_second)
     looks = _by_group(page)
-    known_defect(any(len(v) > 1 for v in looks.values()),
+    regression(any(len(v) > 1 for v in looks.values()),
                  f"G7-R1-P2 / PH3-2: a group has another colour or marker in each cell: {looks}")
     assert all(len(v) == 1 for v in looks.values()) and looks["high"] != looks["low"], looks
     assert len(_grid_items(page)) == 1
@@ -214,14 +211,24 @@ def test_a_group_is_drawn_alike_in_every_cell(reversed_second):
 
 @UNIT
 @pytest.mark.feature("DISPLAY.facet_grid")
-@pytest.mark.xfail(**STRICT)
+def test_without_display_names_the_kth_weight_of_each_cell_looks_alike():
+    """A control (added with the fix: a take-back check showed this rule untested). The compiler's page without
+    display names, without a page parameter "weights" and without a colour given: the k-th weight column of each cell
+    has one colour and one marker in both cells (its position in the cell, as since stage 9 for the markers); the
+    first and the second look different."""
+    looks = _by_group(_compiler_page(global_weights=False, labels=False))
+    assert all(len(v) == 1 for v in looks.values()) and looks["high"] != looks["low"], looks
+
+
+@UNIT
+@pytest.mark.feature("DISPLAY.facet_grid")
 def test_a_weights_look_does_not_depend_on_the_selection():
     """Stage 5's weighted page (w0, w1 selected of w0, w1, w2): the colour and marker maps of the cells list all three
     weights, and no callback of the weight parameter sets their factors when the selection changes."""
     page = _weighted_page()
     cells = _cell_scatters(page)
     factors = [[str(f) for f in r.glyph.fill_color["transform"].factors] for r in cells]
-    known_defect(factors == [["w0", "w1"]] * 2,
+    regression(factors == [["w0", "w1"]] * 2,
                  "G7-R1-P1: a weighted profile's colour map lists the selected weights only, in the order selected")
     assert factors == [["w0", "w1", "w2"]] * 2, factors
     assert [[str(f) for f in r.glyph.marker["transform"].factors] for r in cells] == [["w0", "w1", "w2"]] * 2
@@ -322,7 +329,6 @@ def _differences(state):
 
 @pytest.mark.browser_display
 @pytest.mark.feature("DISPLAY.facet_grid")
-@pytest.mark.xfail(**STRICT)
 def test_browser_the_grid_legend_draws_the_cells_looks_after_the_weights_selection_changes(headless_session, tmp_path):
     """Chromium, stage 5's weighted page with markers and lines. For the selections (w0, w1), (w1, w2), (w2) and back
     to (w0, w1): the grid legend lists exactly the selected weights, each row in the colour and marker the cells draw
@@ -341,7 +347,7 @@ def test_browser_the_grid_legend_draws_the_cells_looks_after_the_weights_selecti
                 page.wait_for_timeout(300)
             state = page.evaluate(LOOKS)
             wrong = _differences(state)
-            known_defect(bool(wrong) and selection != ["w0", "w1"],
+            regression(bool(wrong) and selection != ["w0", "w1"],
                          f"G7-R1-P1: after the weights selection changes to {selection}, the grid legend draws "
                          f"other looks than the cells: {wrong}")
             assert not wrong, (selection, wrong)
@@ -353,7 +359,7 @@ def test_browser_the_grid_legend_draws_the_cells_looks_after_the_weights_selecti
             drawn = _pixels(page, sorted({c for c, _ in cells.values()}))
             assert all(n >= 10 for n in drawn.values()), (selection, drawn)
             for w, look in cells.items():
-                known_defect(seen.setdefault(w, look) != look,
+                regression(seen.setdefault(w, look) != look,
                              f"G7-R1-P1: the weight {w} changes its look with the selection: {seen[w]} -> {look}")
         assert len({tuple(v) for v in seen.values()}) == 3, seen
         (tmp_path / "legend_live_weights.png").write_bytes(page.screenshot(full_page=True))
@@ -364,13 +370,12 @@ def test_browser_the_grid_legend_draws_the_cells_looks_after_the_weights_selecti
 
 @pytest.mark.browser_display
 @pytest.mark.feature("DISPLAY.facet_grid")
-@pytest.mark.xfail(**STRICT)
 def test_browser_the_compilers_page_without_a_page_weights_parameter(headless_session, tmp_path):
     """Chromium, the compiler's page with one weight parameter per cell, no page parameter "weights", RootInteractive's
     default colours and markers, and the second cell listing its columns in the other order: the grid legend draws
     exactly high and low, each in the one look the cells draw it with; no console error."""
     error = _build_error(lambda: _compiler_page(global_weights=False, reversed_second=True))
-    known_defect(error is not None and error[0] == "KeyError" and error[1] == "'weights'",
+    regression(error is not None and error[0] == "KeyError" and error[1] == "'weights'",
                  f"G7-R1-P2: the default colours of a weighted profile need the page parameter 'weights' ({error})")
     ctx, page, errors = _open(headless_session, tmp_path, _compiler_page(global_weights=False, reversed_second=True),
                               "compiler")

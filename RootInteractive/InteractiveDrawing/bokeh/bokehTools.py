@@ -302,7 +302,9 @@ TRANSFORM_IDENTITY_PROPERTIES = ("name", "tags", "id", "syncable", "subscribed_e
 
 def _transformLook(spec):
     """Stage 8: what a field's transform (a colour or marker map) does, by content: its type and its properties
-    (factors, palette, colour of an unknown factor, ...), not which object it is. None without a transform."""
+    (factors, palette, colour of an unknown factor, ...), not which object it is. None without a transform.
+    Stage 10 (review G7-R1-P2): a categorical map is described by what it gives each factor, in any order: the factors
+    (b, a) with the palette (blue, red) are the same look as (a, b) with (red, blue)."""
     from bokeh.model import Model
     try:                                                         # a dict or Bokeh's Field
         transform = spec["transform"]
@@ -310,9 +312,15 @@ def _transformLook(spec):
         transform = getattr(spec, "transform", None)
     if not isinstance(transform, Model):
         return None
-    return (type(transform).__name__,
-            tuple(sorted((k, repr(v)) for k, v in transform.properties_with_values(include_defaults=True).items()
-                         if k not in TRANSFORM_IDENTITY_PROPERTIES)))
+    properties = {k: v for k, v in transform.properties_with_values(include_defaults=True).items()
+                  if k not in TRANSFORM_IDENTITY_PROPERTIES}
+    kind = type(transform).__name__
+    if kind in CATEGORICAL_MAP_VALUES and transform.start == 0 and transform.end is None:
+        values = list(properties.pop(CATEGORICAL_MAP_VALUES[kind]))
+        unknown = getattr(transform, "nan_color", getattr(transform, "default_value", None))
+        properties["factors"] = sorted((repr(f), repr(values[j] if j < len(values) else unknown))
+                                       for j, f in enumerate(properties["factors"]))
+    return kind, tuple(sorted((k, repr(v)) for k, v in properties.items()))
 
 
 def _glyphSpecs(glyph):
@@ -380,7 +388,8 @@ def _labelLooks(renderer, label_field):
             if mapping.get(name_of(f), value) != value:
                 return None
             mapping[name_of(f)] = value
-        looks[name] = (kind, tuple(mapping.items()), unknown)
+        # stage 10 (review G7-R1-P2): in a fixed order, so that maps listing the labels in another order are one look
+        looks[name] = (kind, tuple(sorted(mapping.items(), key=repr)), unknown)
     return looks or None
 
 
@@ -398,6 +407,25 @@ def _standinGlyph(glyph, label_field, looks):
                                 **extra)
         setattr(standin, name, {"field": label_field, "transform": transform})
     return standin
+
+
+def _weightLooks(param, labels, lookIndex, values, unknown):
+    """Stage 10 (review G7-R1-P1, G7-R1-P2; PHASE_3 request PH3-2): the default look (a colour or a marker) of each
+    weight column a weighted profile can show, the same whatever is selected: (columns, their values).
+    - The columns are all the options of the figure's own weight parameter (its value when it has no options), so a
+      map built from them is not rebuilt when the selection changes, and the grid legend's swatches stay right.
+    - A column with a display name (labels: <column>.AxisTitle, the profile's weights_labels) takes the look of that
+      name, from one list for the whole page (lookIndex: the k-th name met gets the k-th value), so a group looks the
+      same in every figure, in whatever order a figure lists it. A column without one takes the look of its position in
+      the figure's list (as since stage 9: the k-th weight of each figure gets the k-th value).
+    - Beyond the given values, the look of an unknown value (a colour map's grey), as before."""
+    columns = [str(w) for w in param.get("options", param["value"])]
+    values = [values] if isinstance(values, str) else list(values)        # one marker given for all
+    looks = []
+    for k, w in enumerate(columns):
+        index = lookIndex.setdefault(("name", labels[w]) if w in labels else ("position", k), len(lookIndex))
+        looks.append(values[index] if index < len(values) else unknown)
+    return columns, looks
 
 
 def _gridLegend(figures, sizing_mode):
@@ -967,6 +995,7 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
     plotArray = []
     colorAll = all_palettes[options['colors']] if isinstance(options['colors'], str) else options['colors']
     colorMapperDict = {}
+    weightLookIndex = {}                     # stage 10: the default look of each weight's display name on this page
     cdsHistoSummary = None
 
     memoized_columns = {}
@@ -1382,6 +1411,7 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
             if cds_name != "$IGNORE":
                 cds_used = makeCdsSel(cdsDict, paramDict, cds_name, varNameFilter)
             varColor = variables_dict["colorZvar"]
+            weightsColour = None                 # stage 10: a weighted profile's default colour map, for its lines too
             if varColor is not None:
                 if mapperC is not None:
                     color = mapperC
@@ -1431,8 +1461,12 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                         paramDict[stack_sources]["subscribed_events"].append(("value", color["transform"], "factors"))
             elif cds_name in cdsDict and isinstance(cds_used.source.source, HistoNdProfile) and isinstance(cds_used.source.source.weights, list):
                 weights = cdsDict[cds_name]["weights"]
-                color = factor_cmap("weights", colorAll[10], [str(i) for i in paramDict["weights"]["value"]])
-                paramDict[weights]["subscribed_events"].append(("value", color["transform"], "factors"))    
+                # stage 10 (review G7-R1-P1, G7-R1-P2): over the figure's own weight parameter, all its options, each
+                # weight in the colour of its display name, not rebuilt when the selection changes (_weightLooks)
+                columns, colours = _weightLooks(paramDict[weights], cdsDict[cds_name]["cdsOrig"].weights_labels or {},
+                                                weightLookIndex, colorAll[10], "gray")
+                color = factor_cmap("weights", colours, columns)
+                weightsColour = color
             else:
                 color = colorAll[max(length, 4)][i]
             markerSize = optionLocal['size']
@@ -1461,10 +1495,12 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                         paramDict[stack_sources]["subscribed_events"].append(("value", marker["transform"], "factors"))
             elif cds_name in cdsDict and isinstance(cds_used.source.source, HistoNdProfile) and isinstance(cds_used.source.source.weights, list):
                 weights = cdsDict[cds_name]["weights"]
-                # stage 9 (review LG-B): over the figure's own weight parameter, so that the k-th weight of each cell
-                # gets the k-th marker (the page's "weights" may list the weight columns of all cells)
-                marker = factor_mark("weights", markersAll, [str(i) for i in paramDict[weights]["value"]])
-                paramDict[weights]["subscribed_events"].append(("value", marker["transform"], "factors"))            
+                # stage 9 (review LG-B): over the figure's own weight parameter (the page's "weights" may list the
+                # weight columns of all cells); stage 10: all its options, each weight in the marker of its display
+                # name, not rebuilt when the selection changes (_weightLooks)
+                columns, markers = _weightLooks(paramDict[weights], cdsDict[cds_name]["cdsOrig"].weights_labels or {},
+                                                weightLookIndex, markersAll, "circle")
+                marker = factor_mark("weights", markers, columns)
             else:
                 try:
                     marker = optionLocal['markers'][i]
@@ -1631,7 +1667,7 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                     lineRenderers = addBands(figureI, cdsDict, paramDict, cds_name, cds_used, varNameX, varNameY,
                                              variables_dict["upper"]["name"], bandStyleChecked,
                                              color if isinstance(color, str) else colorAll[max(length, 4)][i],
-                                             list(colorAll[10]), optionLocal.get("color"))
+                                             list(colorAll[10]), optionLocal.get("color", weightsColour))
                     drawnGlyph = lineRenderers[0]
                 if visualization_type in LINE_TYPES:
                     lineLegend = None
@@ -1643,7 +1679,7 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                         lineLegend = lineStyleChecked["legend_label"]
                     lineRenderers = addLines(figureI, cdsDict, paramDict, cds_name, cds_used, dataSpecX, dataSpecY,
                                              lineStyleChecked, color if isinstance(color, str) else colorAll[max(length, 4)][i],
-                                             list(colorAll[10]), lineLegend, optionLocal.get("color"))
+                                             list(colorAll[10]), lineLegend, optionLocal.get("color", weightsColour))
                     if drawnGlyph is None:
                         drawnGlyph = lineRenderers[0]
                 if varColor is not None and varColor["name"] in paramDict:
@@ -3316,8 +3352,9 @@ def addSeriesGlyphs(fig, method, colour_props, specs, kw, fixed, cdsDict, paramD
     DownsamplerCDS that keeps all rows of `cds_used` (already filtered by the figure's filter) whose "weights" column
     is that option (ColumnFilter with a value). The glyphs follow the weight selection: shown while their weight is
     selected, in the colour its markers get, unless the style gives a colour (`fixed`):
-    - with the figure option color given as a colour mapper on "weights" (the compiler's fixed factor_cmap), the
-      weight's colour in that mapper, the same whatever is selected (stage 1b);
+    - with the figure option color given as a colour mapper on "weights" (the compiler's fixed factor_cmap), or
+      without it the profile's default colour map (stage 10, one colour per weight, see _weightLooks), the weight's
+      colour in that mapper, the same whatever is selected (stage 1b);
     - otherwise RootInteractive's own order: the k-th selected weight takes the k-th colour of the palette.
     Without weight series there is one glyph, in `fixed` or `color`. With a `legend_label`, a single glyph gets that
     legend entry and each series its weight's label; the entries of hidden series are hidden."""

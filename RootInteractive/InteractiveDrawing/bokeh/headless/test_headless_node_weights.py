@@ -8,7 +8,9 @@ in Node and compare every number with numpy. Each defect has:
 - an exact signature (what the page computes today, predicted from the data, never a loose "something is wrong");
 - a strict expected failure (the test of the desired behaviour; it turns into a pass when PHASE_5 fixes the defect);
   PHASE_5 Batches 2A and 2B fixed WT-D1, WT-D2, WT-D3 and WT-D4: those tests are now ordinary tests, and the exact
-  signature of each is a REGRESSION check (an ordinary failure that names the defect). WT-D5 is still a known defect;
+  signature of each is a REGRESSION check (an ordinary failure that names the defect). PHASE_5_2 stage 10 fixed
+  WT-D5 (a weighted profile's default colours now come from its own weight parameter): its test is an ordinary test
+  too, and its signature a REGRESSION check;
 - a healthy control (the same feature where it works today, so the test is not vacuous).
 
 The defects, all in production code that this phase does not change (DEC-01):
@@ -415,12 +417,11 @@ def test_wt_weight_parameter_named_weights_builds(node_session, tmp_path):
     _equal(_series(_profile(node_session), "w")["entries"], _weighted_ref(d, "w")["entries"], "entries")
 
 
-@_marks(pytest.mark.feature("HIST.stack"),
-        pytest.mark.xfail(**STRICT, reason="WT-D5: a weight parameter not called 'weights' fails the build"))
+@_marks(pytest.mark.feature("HIST.stack"))
 def test_wt_weight_parameter_may_have_any_name(node_session, tmp_path):
     d = _zero_rows(first_zero=False)
     err = _build_error(tmp_path, d, ["w"], [None, "w"], param="cut", suffix="cut")
-    known_defect(_is_wt_d5(err), "WT-D5: KeyError 'weights' in bokehTools.py bokehDrawArray")
+    regression(_is_wt_d5(err), "WT-D5: KeyError 'weights' in bokehTools.py bokehDrawArray")
     assert err is None, err
     _open(node_session, _page(tmp_path, d, ["w"], [None, "w"], param="cut", suffix="cut"))
     _equal(_series(_profile(node_session), "w")["entries"], _weighted_ref(d, "w")["entries"], "entries")
