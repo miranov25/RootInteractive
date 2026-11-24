@@ -973,9 +973,23 @@ class MIForestErrPDF:
         good = np.flatnonzero(usable)
         slopes = np.full_like(zbar, np.nan)
         if len(good):
-            solved = np.linalg.solve(matrix[good]+ridge*np.eye(d),
-                                     (cross/safe_scales)[good, :, None])[:, :, 0]
-            slopes[good] = solved/safe_scales[good]
+            system = matrix[good]+ridge*np.eye(d)
+            rhs = (cross/safe_scales)[good, :, None]
+            try:
+                solved = np.linalg.solve(system, rhs)[:, :, 0]
+            except np.linalg.LinAlgError:
+                # A permissive condition limit may admit numerically singular
+                # rows. Isolate failures so healthy queries keep their fits.
+                solved = np.full((len(good), d), np.nan)
+                for row in range(len(good)):
+                    try:
+                        solved[row] = np.linalg.solve(system[row], rhs[row])[:, 0]
+                    except np.linalg.LinAlgError:
+                        pass
+            finite = np.isfinite(solved).all(axis=1)
+            usable[good[~finite]] = False
+            good = good[finite]
+            slopes[good] = solved[finite]/safe_scales[good]
             result[good] -= np.sum(zbar[good]*slopes[good], axis=1)
         return dict(mean=result, gradient=slopes, tree_mean=ybar, fallback=~usable, condition=cond)
 
@@ -1001,8 +1015,15 @@ class MIForestErrPDF:
         if any(len(block) != L for block in self.block_trees_):
             raise ValueError('combined predictions require rectangular iterations')
         requested = self._chunk_rows() if chunk_rows is None else self._positive_int(chunk_rows, 'chunk_rows')
-        # Member values, optional offsets, adjusted values and IDs are bounded.
-        per_row = 8 * B * L * (values.shape[1] + 5)
+        # Planning ledger includes selected IDs, raw/corrected tree values,
+        # block representatives and their statistic work copy, plus fit arrays.
+        # It is a transient-array estimate, not a process RSS guarantee.
+        d = values.shape[1]
+        tree_arrays = 3 if linear and members else 2
+        block_arrays = 3 if members else 1
+        per_row = 8 * (B*L*tree_arrays + B*block_arrays + 3*d*d + 8*d + 16)
+        if augment:
+            per_row += 4 * B * L * d
         size = min(requested, self._chunk_rows(), max(1, int(max_working_mb*1024**2/per_row)))
         for first in range(0, len(values), size):
             q = values[first:first+size]; n = len(q)
@@ -1033,8 +1054,11 @@ class MIForestErrPDF:
                 result['members'] = dict(Mean=raw)
                 if linear:
                     gradient = np.where(result['linear']['fallback'][:,None],0.,result['linear']['gradient'])
-                    delta = np.stack([stat['centroid'][ids]-q for _,_,_,ids,stat,_ in selected],axis=1)
-                    result['members']['Linear'] = raw-np.einsum('ntd,nd->nt',delta,gradient)
+                    adjusted = np.empty_like(raw)
+                    for column, (_,_,_,ids,stat,_) in enumerate(selected):
+                        delta = stat['centroid'][ids]-q
+                        adjusted[:,column] = raw[:,column]-np.einsum('nd,nd->n',delta,gradient)
+                    result['members']['Linear'] = adjusted
                     del delta
             if local_options is not None:
                 options = dict(local_options)
@@ -1219,6 +1243,20 @@ class MIForestErrPDF:
         self._require_leaf_stats()
         n, d = values.shape
         result = {}
+        if not request and not return_diagnostics:
+            return result
+        need_members = bool(set(request)-{'mean'})
+        if not need_members:
+            # Reuse the mean-only public path and its fit-sized batches;
+            # avoid both member work and duplicate destination allocation.
+            fitted = self.predictLinear(values, ridge=ridge,
+                condition_limit=condition_limit, return_diagnostics=return_diagnostics)
+            if return_diagnostics:
+                result['diagnostics'] = {key:fitted[key] for key in ('gradient','fallback','condition')}
+                if 'mean' in request:result['mean'] = fitted['mean']
+            elif 'mean' in request:
+                result['mean'] = fitted
+            return result
         for name, fractions in request.items():
             if name in ('quantile', 'trim_mean'):
                 result['quantiles' if name == 'quantile' else name] = {q: np.empty(n) for q in fractions}
@@ -1227,9 +1265,6 @@ class MIForestErrPDF:
         if return_diagnostics:
             result['diagnostics'] = dict(gradient=np.empty((n,d)),
                 fallback=np.empty(n,dtype=bool), condition=np.empty(n))
-        if not request and not return_diagnostics:
-            return result
-        need_members = bool(set(request)-{'mean'})
         L = len(self.block_trees_[0])
         for first, last, batch in self._combined_prediction_chunks(values,
                 linear=True, members=need_members, ridge=ridge, condition_limit=condition_limit):

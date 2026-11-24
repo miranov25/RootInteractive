@@ -1,12 +1,12 @@
 # MIForestErrPDF — algorithm and usage guide
 
 **Created:** 2026-11-23T21:06:27+01:00
-**Documentation candidate v0.2 · 24 November 2026 · Author: GPT20.RI (Codex)**
-**Scope:** the Phase 2 implementation identified below. This guide does not certify current master or close Phase 2.
+**Usage guide · updated 24 November 2026 · Author: GPT20.RI (Codex)**
+**Scope:** the disjoint-block forest API described below. Statistical calibration remains use-case dependent.
 
 MIForestErrPDF is a general-purpose regression implementation in RootInteractive. It combines trees fitted to disjoint training blocks with statistics of their predictions. Extensions fit a local linear model to tree-selected response representatives and perform deterministic, parent-restricted Gaussian weighting with coordinate-wise polynomial regression. dE/dx calibration is one application.
 
-Start here for usage. Read [PHASE_2_SUMMARY.md](PHASE_2_SUMMARY.md) for decisions, development history, evidence and unresolved work. Presentations illustrate the method; they do not replace this guide or the source contracts.
+Start here for usage, statistical definitions and limitations. Presentations illustrate the method; they do not replace this guide or the source contracts.
 
 ## 1. Version and prerequisites
 
@@ -14,11 +14,10 @@ The API descriptions and small examples were checked against:
 
 - Model file: `RootInteractive/MLpipeline/MIForestErrPDF.py`.
 - Reviewed shared-prediction v0.2 SHA256: `190f98d7c0344c64df7edbe172d70d3fd3e52dab797f657a903e5a8e7ad7a57d`.
-- Delivered packet: `PHASE_2_3_CPU_Shared_Prediction_v0_2_20261104(2).zip`, SHA256 `e68025988af3907ec9153583b1652a46daa0dbcdbd0e1d2016fce24b4d46ee75`.
-- Phase 2.4 implementation baseline: clean snapshot at `2ceaf2947f624e20dd84e02b25ea99ef6773786b`, supplied 24 November 2026. The hash above identifies the baseline, not the new candidate. Phase 2.4 adds the public linear-statistics adapter; its complete candidate hashes and validation are in the accompanying review request.
+- Public linear-statistics development baseline: commit `2ceaf2947f624e20dd84e02b25ea99ef6773786b`. The source hash above identifies the earlier shared-prediction implementation; later changes add the public adapter, per-tree member correction and solver fallback.
 - Dependencies used by the module: NumPy, SciPy, scikit-learn, pandas and joblib.
 
-The benchmark script belongs to the separate exploration/CodeT repository in this record. It is not an additional public model API. Check the installed revision before relying on this guide for a different version.
+Exploration scripts are separate from the public model API. Check the installed revision before relying on this guide for a different version.
 
 ## 2. Four different statistical quantities
 
@@ -49,7 +48,7 @@ The prediction is a, evaluated at delta=0. The gradient is g. Corrected represen
 
 The method is **local regression on a tree-selected, query-adaptive neighborhood**. The number of representatives is controlled, but the neighborhood is not a fixed-radius ball. The partitions are fixed after training; the selected leaves change with the query.
 
-For a noiseless affine response, a full-rank unregularized fit with no fallback reproduces the response to numerical precision. This is not a claim of exactness for noisy data, curved functions, singular designs or all boundary conditions. All representatives sharing an estimated slope also share its statistical error.
+For a noiseless affine response, a full-rank unregularized fit with no fallback reproduces the response to numerical precision. This is not a claim of exactness for noisy data, curved functions, singular designs or all boundary conditions. All representatives sharing an estimated slope also share its statistical error. If a linear solve still fails numerically after passing the condition gate, the affected query falls back to its selected-tree mean with NaN gradients; other queries keep their fits. A permissive condition limit does not guarantee an identifiable gradient.
 
 ## 4. Sampling, fraction and repetitions
 
@@ -143,7 +142,7 @@ Set `store_leaf_stats=True` before fitting if local fits or leaf diagnostics are
 | `store_leaf_stats` | Retain centroids/regions for local methods; default False |
 | `smear_sigma` | One finite nonnegative Gaussian width per input coordinate |
 
-Tree constructor arguments are passed separately as keyword arguments. The Architect requires unrestricted mean-tree growth for the response-representative workflow. The convolution path enforces the corresponding tree settings; the general constructor still forwards tree options and does not globally enforce this decision.
+Tree constructor arguments are passed separately as keyword arguments. Use unrestricted mean-tree growth for the response-representative workflow. The convolution path enforces the corresponding tree settings; the general constructor still forwards tree options and does not globally enforce this decision.
 
 ## 6. Public member statistics and quantiles
 
@@ -165,9 +164,11 @@ These are **uncorrected block-member** statistics. They are not the Linear-corre
 
 Specify `treeType="all"` to select the full member set. `0` and `1` select alternating groups; the default `-1` warns and selects group 0 for legacy compatibility.
 
+Statistics are requested by **key presence**: for compatibility, `{"std": False}` still requests `std`. Omit a key to omit that statistic.
+
 The helper uses population standard deviation (ddof=0) and NumPy linear quantiles. A few quantiles do not constitute a continuous probability-density estimate.
 
-### Public local-linear statistics (Phase 2.4 candidate)
+### Public local-linear statistics
 
 ```python
 linear_stats = model.predictStat(
@@ -191,9 +192,7 @@ condition = linear_stats["diagnostics"]["condition"]
 
 Fit with `store_leaf_stats=True`. This new mode requires explicit
 `treeType="all"`; `-1`, `0` and `1` are refused with an explanatory error.
-Legacy mean-mode selection and its `-1` warning remain unchanged. This
-explicit-selector choice follows the consolidated review recommendation and
-is exposed for Architect/reviewer acceptance with the candidate.
+Legacy mean-mode selection and its `-1` warning remain unchanged. The explicit selector avoids silently using a half forest in one mode and a full forest in the other.
 
 One fit per query supplies the canonical `predictLinear` intercept and gradient.
 For each tree, form `u = leaf_value - gradient @ (leaf_centroid - query)`.
@@ -214,10 +213,7 @@ no fitted-mean error/SE is introduced. `std` is a descriptive corrected-member
 width, not an automatically calibrated response sigma or mean uncertainty.
 No smearing or convolution is enabled by this switch.
 
-Prediction reuses the existing bounded combined engine with a 64 MiB planning
-budget per serial query-batch request. This is not a total RSS cap. Existing
-tree-selection worker behavior is retained; Phase 2.4 query-batch parallelism
-has not been implemented here.
+Requests for member statistics reuse the bounded combined engine with a 64 MiB transient-array planning budget per query batch. Corrected values are formed tree by tree, without a query-by-tree-by-feature offset tensor. The estimate includes tree IDs/values, block representatives and statistic work copies, but is not a hard allocation or total RSS cap. Mean-only and diagnostic-only requests reuse `predictLinear` and its configured fit batches. Existing tree-selection workers remain; there is no outer query-batch parallel scheduler.
 
 ## 7. Deterministic parent weighting and coordinate degrees
 
@@ -285,7 +281,7 @@ This can be expensive. Raw signed noise targets can contain squared model bias. 
 
 ## 10. Benchmark/export workflow and established column names
 
-Use the existing `benchmarks/benchmark_forest_raw.py` in the exploration/CodeT checkout. Its options select the requested statistics; the private fused engine is an implementation detail, not a user API to copy.
+Use the existing `benchmarks/benchmark_forest_raw.py` from the exploration tools when available. Its options select the requested statistics; the private fused engine is an implementation detail, not a user API to copy.
 
 | CSV family | Interpretation |
 | --- | --- |

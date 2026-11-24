@@ -505,6 +505,62 @@ class LocalConvolutionContracts(unittest.TestCase):
         for v in out['quantiles'].values():np.testing.assert_array_equal(v,out['median'])
 
 
+    def test_public_mean_only_reuses_fit_batches(self):
+        m=self._public_model(chunk=10000)
+        expected=m.predictLinear(self.Q,return_diagnostics=True)
+        with patch.object(m,'_combined_prediction_chunks',side_effect=AssertionError('member engine for mean-only request')):
+            actual=m.predictStat(self.Q,{'mean':True},treeType='all',prediction='linear',return_diagnostics=True)
+        np.testing.assert_array_equal(actual['mean'],expected['mean'])
+        for key in ('gradient','fallback','condition'):
+            np.testing.assert_array_equal(actual['diagnostics'][key],expected[key])
+
+    def test_corrected_members_do_not_stack_offsets(self):
+        m=self._public_model(repeats=2)
+        expected=[]
+        with patch.object(np,'stack',side_effect=AssertionError('full offset tensor')):
+            for first,last,batch in m._combined_prediction_chunks(self.Q,linear=True,members=True,chunk_rows=7):
+                q=self.Q[first:last]
+                g=np.where(batch['linear']['fallback'][:,None],0.,batch['linear']['gradient'])
+                oracle=[]
+                for block in m.block_trees_:
+                    for tree in block:
+                        ids=tree.apply(q)
+                        delta=tree._ri_leaf_stats['centroid'][ids]-q
+                        oracle.append(tree.tree_.value[ids,0,0]-np.sum(delta*g,axis=1))
+                np.testing.assert_allclose(batch['members']['Linear'],np.asarray(oracle).T,rtol=1e-12,atol=1e-13)
+                expected.append((first,last))
+        self.assertEqual(expected,[(0,7),(7,14),(14,21)])
+
+    def test_solver_failure_isolated_to_affected_query(self):
+        m=self._public_model(chunk=10000)
+        expected=m.predictLinear(self.Q,return_diagnostics=True)
+        solve=np.linalg.solve
+        calls=[0]
+        def intermittent(system,rhs):
+            calls[0]+=1
+            if system.ndim==3 or calls[0]==2:
+                raise np.linalg.LinAlgError('singular fixture')
+            return solve(system,rhs)
+        with patch.object(np.linalg,'solve',side_effect=intermittent):
+            actual=m.predictStat(self.Q,{'mean':True,'std':True},treeType='all',prediction='linear',return_diagnostics=True)
+        self.assertTrue(actual['diagnostics']['fallback'][0])
+        self.assertTrue(np.isnan(actual['diagnostics']['gradient'][0]).all())
+        self.assertEqual(actual['mean'][0],expected['tree_mean'][0])
+        np.testing.assert_allclose(actual['mean'][1:],expected['mean'][1:],rtol=1e-12,atol=1e-13)
+        self.assertFalse(actual['diagnostics']['fallback'][1:].any())
+
+    def test_permissive_condition_limit_collinear_does_not_crash(self):
+        X=self.X.copy();X[:,3]=X[:,0]+X[:,1]
+        Q=self.Q.copy();Q[:,3]=Q[:,0]+Q[:,1]
+        m=mod.MIForestErrPDF('Regressor',dict(n_blocks=16,niter_max=1,n_jobs=1,
+            random_state=19,store_leaf_stats=True,verbose=0)).fit(X,X[:,0]+2*X[:,1])
+        for limit in (1e16,1e18):
+            expected=m.predictLinear(Q,condition_limit=limit,return_diagnostics=True)
+            actual=m.predictStat(Q,{'mean':True,'std':True},treeType='all',prediction='linear',condition_limit=limit,return_diagnostics=True)
+            self.assertTrue(np.isfinite(actual['mean']).all())
+            np.testing.assert_allclose(actual['mean'],expected['mean'],rtol=1e-10,atol=1e-11)
+
+
 
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--source',type=Path,default=_source)
