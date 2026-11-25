@@ -802,12 +802,79 @@ def test_t19_every_figure_counts_the_same_selected_rows(d1):
                 drv.same_values(c, ref, f"{where}: {h} per X bin against {first}")
 
 
+# ------------------------------------------------------------------ group 8: the end of a test on the live page
+HARNESS_H1 = ("HARNESS-H1 (group 8, audit finding C2): a test that met its registered defect is still reported as "
+              "that expected failure when the end of the test finds a second, unrelated problem")
+HARNESS_H2 = ("HARNESS-H2 (group 8, audit finding C4): the end of a test does not read the controls back; a control "
+              "left at another value passes when the arrays are the same")
+
+
+@contextmanager
+def _own_notes(page: drv.Page):
+    """The problems these two checks provoke on purpose are not left for T20 (`notes`)."""
+    n, m = len(page.notes), len(page.expected_notes)
+    try:
+        yield
+    finally:
+        del page.notes[n:], page.expected_notes[m:]
+
+
+@browser
+@pytest.mark.xfail(strict=True, raises=drv.KnownDefect, reason=HARNESS_H1)
+def test_h1_on_the_page_a_registered_defect_and_a_new_page_error_is_an_ordinary_failure(d1):
+    """H1 on the live page (the negative control of audit finding C2): a test meets a registered defect, and the page
+    throws a new, unrelated error. The test must be an ordinary failure that names the error, not the expected one."""
+    p = d1.page
+    with _own_notes(p):
+        try:
+            with d1.case("H1"):
+                p.pg.evaluate("() => setTimeout(() => { throw new Error('H1: an unrelated page error') }, 0)")
+                p.waited("H1 an unrelated page error")
+                raise drv.KnownDefect("XX-D1 (a registered defect, for this check)")
+        except drv.KnownDefect as exc:
+            out = exc
+        except AssertionError as exc:
+            out = exc
+    drv.known_defect(type(out) is drv.KnownDefect, HARNESS_H1 + "; here on the D1 page, with a new page error")
+    assert "H1: an unrelated page error" in str(out), str(out)
+
+
+@browser
+@pytest.mark.xfail(strict=True, raises=drv.KnownDefect, reason=HARNESS_H2)
+def test_h2_on_the_page_a_tab_that_does_not_come_back_fails_the_test(d1):
+    """H2 on the live page (the negative control of audit finding C4): the figure tabs are set to their third tab, and
+    a broken restore (here: one that skips the tabs) leaves them there; the arrays are those at load. The test must
+    fail and name the tabs. The tabs are set back afterwards in any case."""
+    p = d1.page
+    real = p.apply
+
+    def broken(label, changes):
+        return real(label, [c for c in changes if not (label == "restore" and c[0] == "tabs")])
+    p.apply = broken
+    out = None
+    with _own_notes(p):
+        try:
+            with d1.case("H2"):
+                p.apply("H2 the third figure tab", [["tabs", "Invariances", 2]])
+        except AssertionError as exc:
+            out = exc
+        finally:
+            del p.apply
+            if p.values()[("tabs", "Invariances")] != 0:
+                left_at = p.values()[("tabs", "Invariances")]
+                p.apply("H2 clean-up", [["tabs", "Invariances", 0]])
+            else:
+                left_at = 0
+    drv.known_defect(out is None and left_at == 2, HARNESS_H2 + "; here on the D1 page, the figure tabs left at 2")
+    assert out is not None and "Invariances" in str(out), repr(out)
+
+
 @browser
 @pytest.mark.feature("FILTER.intersection")
 @pytest.mark.feature("HIST.histogram_nd")
 @pytest.mark.feature("HIST.profile_unbinned")
 def test_t20_the_whole_sequence_leaves_no_trace(d1):
-    """T20. After T01 to T19 the page gives exactly the arrays it gave at load (every histogram, profile, alias and the
+    """T20. After all the tests before it the page gives exactly the arrays it gave at load (every histogram, profile, alias and the
     selection), and these equal numpy at the baseline: all rows, every histogram bin by bin, the four invariance
     columns exactly 0, 0, 0 and 2, diffY and diffZ exactly 0."""
     with d1.case("T20"):
