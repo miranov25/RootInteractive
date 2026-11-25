@@ -2996,14 +2996,24 @@ def make_transform(transform, paramDict, aliasDict, cdsDict, jsFunctionDict, par
         transform_parameters = {i:paramDict[i]["value"] for i in evaluator.paramDependencies}
         transform_parsed["parameters"] = transform_parameters
         if transform_parsed["type"] == "js_lambda":
+            # PHASE_5 group 8 (TF-D1): make_scalar_func gives the statements of a function body ending with
+            # "return <the function>;" - run once to get the function, then map it over the values (before, the
+            # statements were put inside xs.map(...): a syntax error on the page for every choice)
+            make_function = f"""const $transform = (() => {{
+                    {evaluator.make_scalar_func(transform_parsed["implementation"])}
+                    }})();"""
             if transform_parsed["n_args"] == 1:
                 transform_customjs = CustomJSTransform(args=transform_parameters, v_func=f"""
-                    return xs.map({evaluator.make_scalar_func(transform_parsed["implementation"])});
+                    {make_function}
+                    return xs.map((x) => $transform(x));
                 """)
             elif transform_parsed["n_args"] == 2:
+                # a function of the point's two coordinates (x, y): the values transformed are X (orientation 0) or
+                # Y (orientation 1); ys is the other axis's column
                 transform_customjs = CustomJSTransform(args=transform_parameters, v_func=f"""
+                    {make_function}
                     const ys = data_source.get_column(varY);
-                    return xs.map((x, i) => ({evaluator.make_scalar_func(transform_parsed["implementation"])}{"(x, ys[i])" if orientation==1 else "(ys[i],x)"}));
+                    return xs.map((x, i) => $transform{"(ys[i], x)" if orientation==1 else "(x, ys[i])"});
                 """)
         elif transform_parsed["type"] == "parameter":
             if "options" not in paramDict[transform_parsed["name"]]:

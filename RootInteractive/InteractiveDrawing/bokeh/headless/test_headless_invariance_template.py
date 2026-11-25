@@ -25,9 +25,10 @@ In plain words:
   log-ratio of A+A against A, whose histogram the page refuses; T09, on a page just opened, the first text query
   switched on after other cuts drops those cuts (the table has a multiple of 32 rows).
 
-- **Group 8 (PHASE_5 closure audit):** T21, the tab Transform (each choice for X and Y against numpy, today a strict
-  expected failure, TF_D1 below); T22, the Z maps (the median and the mean of Z per cell); H1 and H2, the end of a
-  test on this live page (a second failure next to a registered defect, a control that does not come back).
+- **Group 8 (PHASE_5 closure audit):** T21, the tab Transform (each choice for X and Y against numpy; it found TF_D1
+  below); T22, the Z maps (the median and the mean of Z per cell); H1 and H2, the end of a
+  test on this live page (a second failure next to a registered defect, a control that does not come back). TF-D1 is
+  fixed in group 8.
 
 Words used: a **state** is one setting of the controls; the **baseline** is the state at load; a **precondition** is a
 property of the data a test relies on, checked first so that a data change can never make a test pass for nothing; a
@@ -812,6 +813,7 @@ def test_t19_every_figure_counts_the_same_selected_rows(d1):
 
 
 # ------------------------------------------------------------------ group 8: the tab Transform
+# fixed in PHASE_5 group 8 (bokehTools.py make_transform); its exact result is now a regression check
 TF_D1 = ("TF-D1 (new, group 8, audit finding C1): every choice of the tab Transform other than none stops with the "
          "page error \"SyntaxError: Unexpected token 'return'\", and no plot is drawn transformed. The page builder "
          "(make_transform in bokehTools.py) puts the statements of a function body (make_scalar_func in "
@@ -861,15 +863,14 @@ def _same_transformed(page, expected, where: str) -> None:
 
 
 @browser
-@pytest.mark.xfail(strict=True, raises=drv.KnownDefect, reason=TF_D1)
 @pytest.mark.feature("DISPLAY.axis_transform")
 def test_t21_the_tab_transform_draws_numpys_function_of_the_values(d1):
     """T21 (group 8, audit finding C1). The tab Transform: each choice for Y (square root, log, log(1+y), the
     log(1+epsilon y)/epsilon, 1/square root, y to the power exponentX, and y/x), then for X (square root, log and
     x/y), then one for both; exponentX changed to 0.5 and 2, epsilonLog to 2. After each choice, on the tab shown at
     load and on the tab histoXY, every plot whose X or Y is transformed draws numpy's function of the plotted column,
-    point by point (for y/x and x/y, of the point's two coordinates); no page error. Today a strict expected failure,
-    TF-D1: the first choice stops with a syntax error."""
+    point by point (for y/x and x/y, of the point's two coordinates: x is the point's X and y its Y); no page error.
+    TF-D1 (every choice stopped with a syntax error) was fixed in group 8 and is now a regression check."""
     p = d1.page
     none = d1.cur["yAxisTransform"]                   # the choice "none", as the page's list shows it (at load)
     assert none == d1.cur["xAxisTransform"] and none not in TRANSFORM_FUNCTIONS, ("precondition: X and Y at none", none)
@@ -885,11 +886,9 @@ def test_t21_the_tab_transform_draws_numpys_function_of_the_values(d1):
             where = "T21 " + ", ".join(f"{a} {v!r}" for a, v in state.items())
             n_errors = len(p.errors)
             d1.set(where, **state)
-            if k == 0:
-                new = p.errors[n_errors:]
-                drv.known_defect(len(new) > 0 and all("Unexpected token 'return'" in e for e in new), TF_D1
-                                 + f"; here {len(new)} page errors after {where}",
-                                 explains=[r"^page error: pageerror: Unexpected token 'return'"])
+            new = p.errors[n_errors:]
+            drv.regression(len(new) > 0 and all("Unexpected token 'return'" in e for e in new), TF_D1
+                           + f"; here {len(new)} page errors after {where}")
             chosen = {a: d1.cur[a + "AxisTransform"] for a in "xy"}
             chosen = {a: (None if v == none else v) for a, v in chosen.items()}
             eps, e = float(d1.cur["epsilonLog"]), float(d1.cur["exponentX"])
