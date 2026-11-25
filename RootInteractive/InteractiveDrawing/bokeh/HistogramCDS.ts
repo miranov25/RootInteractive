@@ -135,8 +135,9 @@ export class HistogramCDS extends ColumnarDataSource {
         }
       }
       // PHASE_5 group 6 (answer G3 a): a range with two equal ends, from a slider or from a column with one value,
-      // becomes NumPy's [v - 0.5, v + 0.5]; before, an explicit one made every read throw, an automatic one was [v - 1, v + 1]
-      ;[this._range_min, this._range_max] = numpyRange(this._range_min, this._range_max)
+      // becomes NumPy's [v - 0.5, v + 0.5]; before, an explicit one made every read throw, an automatic one was [v - 1, v + 1].
+      // Group 8 (H-BE2): so does a range too narrow for strictly increasing edges, around its middle
+      ;[this._range_min, this._range_max] = numpyRange(this._range_min, this._range_max, this.nbins)
       this._nbins = this.nbins
       this._transform_scale = this._nbins/(this._range_max-this._range_min)
       this._transform_origin = -this._range_min*this._transform_scale

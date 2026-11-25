@@ -74,20 +74,28 @@ def selection(t, ranges: Dict[str, Sequence[float]], lists: Dict[str, Sequence],
     return keep
 
 
-def axis_range(values, mask) -> tuple:
+def axis_range(values, mask, nbins: int = None) -> tuple:
+    """The automatic range of the selected rows: [min, max]; [0, 1] without a finite value; equal ends give NumPy's
+    [v - 0.5, v + 0.5] (L-46); with `nbins`, a range so narrow that numpy.linspace's nbins + 1 edges are not strictly
+    increasing is treated like two equal ends, around its middle (PHASE_5 group 8, H-BE2, decision AD-G7-2)."""
     v = np.asarray(values, np.float64)[np.asarray(mask, bool)]
     v = v[np.isfinite(v)]
     if v.size == 0:
         return 0.0, 1.0
     lo, hi = float(v.min()), float(v.max())
-    return (lo - 0.5, hi + 0.5) if lo == hi else (lo, hi)
+    if lo == hi:
+        return lo - 0.5, hi + 0.5
+    if nbins is not None and not np.all(np.diff(np.linspace(lo, hi, int(nbins) + 1)) > 0):
+        middle = lo + (hi - lo) / 2
+        return middle - 0.5, middle + 0.5
+    return lo, hi
 
 
 def histogram(columns: Sequence, nbins: Sequence[int], mask, weights=None, ranges=None) -> dict:
     """Edges and counts (first axis fastest) of the page's histogram of `columns` on the selected rows; with
     `weights`, the sums of the weights (the range does not depend on the weights). `ranges`: the fixed range of each
     axis, as the page declares it (the ToyMC page); without it, the automatic range of the selected rows."""
-    ranges = [tuple(r) for r in ranges] if ranges is not None else [axis_range(c, mask) for c in columns]
+    ranges = [tuple(r) for r in ranges] if ranges is not None else [axis_range(c, mask, nb) for c, nb in zip(columns, nbins)]
     edges = [H.canonical_edges(int(nb), lo, hi) for nb, (lo, hi) in zip(nbins, ranges)]
     count = H.counts([np.asarray(c, np.float64) for c in columns], [int(x) for x in nbins], ranges, mask=mask,
                      weights=weights)
@@ -110,7 +118,7 @@ def profile(columns: Sequence, nbins: Sequence[int], mask, axis: int, quantiles:
     are not computed (their weighted rule is left to compilation time, decision DEC-30): NaN. `ranges`: fixed ranges,
     as in `histogram`."""
     nbins = [int(x) for x in nbins]
-    ranges = [tuple(r) for r in ranges] if ranges is not None else [axis_range(c, mask) for c in columns]
+    ranges = [tuple(r) for r in ranges] if ranges is not None else [axis_range(c, mask, nb) for c, nb in zip(columns, nbins)]
     idx = _bins(columns, nbins, ranges)
     inside = np.asarray(mask, bool).copy()
     for b in idx:

@@ -83,6 +83,8 @@ NBINS = {"varX": "nbinsX", "varY": "nbinsY", "diffY": "nbinsY", "varZ": "nbinsZ"
 
 
 # Defects found by these tests (new in Group 7); each is a strict expected failure until it is fixed:
+# fixed in PHASE_5 group 8 (HistogramBinEdges.ts numpyRange, decision AD-G7-2); its exact result is now a regression
+# check in T04
 H_BE2 = ("H-BE2 (new, Group 7; decision needed): the live log-ratio of A+A against A gives values that are equal up to "
          "the last float steps (Math.log), so the normalized histogram's automatic range is a few float steps wide but "
          "not empty; the page refuses it (RangeError: its bin edges are not strictly increasing in binary64) and the "
@@ -318,15 +320,15 @@ def test_t03_a_plus_b_minus_b_normalized_to_a_is_exactly_0_or_1(d1):
 
 
 @browser
-@pytest.mark.xfail(strict=True, raises=drv.KnownDefect, reason=H_BE2)
 @pytest.mark.feature("ALIAS.cdsalias")
 @pytest.mark.feature("HIST.histogram_nd")
 def test_t04_a_variable_against_itself_and_against_its_double(d1):
     """T04. C normalized to C: exactly 0, 1, 0. A+A normalized to A (review correction C1, a value that is not 0 or 1,
     so a transform that returns a constant cannot pass): the difference equals A row by row and the ratio is exactly 2
     in every row, with histograms and profiles equal to numpy; the log-ratio column equals numpy's log(2A) - log(A)
-    within 2e-15, and then its histogram is read: today a strict expected failure, H-BE2 (the page refuses the range
-    a few float steps wide, with the exact message; the oracle's own edge rule refuses it too)."""
+    within 2e-15, and then its histogram is read: its automatic range is a few float steps wide, so it is treated like
+    two equal ends, [middle - 0.5, middle + 0.5] (decision AD-G7-2), and the histogram and the profile equal numpy's
+    with the same rule. H-BE2 (the page refused that range) was fixed in group 8 and is now a regression check."""
     from playwright.sync_api import Error as PlaywrightError
     from .oracles import histograms as H
     with d1.case("T04"):
@@ -351,19 +353,19 @@ def test_t04_a_variable_against_itself_and_against_its_double(d1):
         v = d1.page.read(mask=False, alias=["diffY"])["alias:diffY"]
         drv.same_values(v, np.log(a + a) - np.log(a), where + ", diffY", atol=LOG_ATOL)
         lo, hi, nb = float(v.min()), float(v.max()), int(d1.cur["nbinsY"])
+        with pytest.raises(ValueError):                        # precondition: a range a few float steps wide
+            H.canonical_edges(nb, lo, hi)
+        assert lo < hi, "precondition: the log-ratio is not one value"
         try:
             r = d1.page.read(hist=["histoXYNormData"], prof=[("histoXYNormData_1", PROF2)], alias=["diffY"])
         except PlaywrightError as exc:
             message = (f'RangeError: Histogram "histoXYNormData", axis 1: the bin edges of the range [{lo!r}, {hi!r}] '
                        f'with {nb} bins are not strictly increasing in binary64')
-            try:
-                H.canonical_edges(nb, lo, hi)
-                refused_by_the_rule = False
-            except ValueError:
-                refused_by_the_rule = True
-            drv.known_defect(lo < hi and refused_by_the_rule and message in str(exc),
-                             H_BE2 + f"; here the range [{lo!r}, {hi!r}], {nb} bins")
+            drv.regression(message in str(exc), H_BE2 + f"; here the range [{lo!r}, {hi!r}], {nb} bins")
             raise
+        middle = lo + (hi - lo) / 2
+        e = r["hist:histoXYNormData"]["edges"][1]
+        assert (e[0], e[-1]) == (middle - 0.5, middle + 0.5), ("the range around the middle", e[0], e[-1], middle)
         d1.check(r, where, hists=["histoXYNormData"], profs=["histoXYNormData_1"])
 
 

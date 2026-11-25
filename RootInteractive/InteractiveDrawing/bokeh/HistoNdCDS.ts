@@ -169,8 +169,9 @@ export class HistoNdCDS extends ColumnarDataSource {
       this._strides[0] = 1
       for(let i=0; i<dim; i++){
         this._nbins[i] = this.nbins[i]
-        // PHASE_5 group 6 (answer G3 a): a range with two equal ends becomes NumPy's [v - 0.5, v + 0.5]
-        ;[this._range_min[i], this._range_max[i]] = numpyRange(this._range_min[i], this._range_max[i])
+        // PHASE_5 group 6 (answer G3 a): a range with two equal ends becomes NumPy's [v - 0.5, v + 0.5]; group 8
+        // (H-BE2): so does a range too narrow for strictly increasing edges, around its middle
+        ;[this._range_min[i], this._range_max[i]] = numpyRange(this._range_min[i], this._range_max[i], this._nbins[i])
         this._transform_scale[i] = this._nbins[i]/(this._range_max[i]-this._range_min[i])
         this._transform_origin[i] = this._range_min[i]*this._transform_scale[i]
         this._bin_edges[i] = uniformBinEdges(this._range_min[i], this._range_max[i], this._nbins[i],

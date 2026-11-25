@@ -35,13 +35,38 @@ export function uniformBinEdges(xmin: number, xmax: number, nbins: number, what:
   return edges
 }
 
-/** NumPy's rule for a range with two equal ends (numpy.histogram, L-46): [v - 0.5, v + 0.5]. Other ranges, also
- * ranges that are not finite or not ordered (uniformBinEdges refuses them by name), are returned unchanged.
- * PHASE_5 group 6 (answer G3 a).
+/** NumPy's rule for a range with two equal ends (numpy.histogram, L-46): [v - 0.5, v + 0.5]. PHASE_5 group 6
+ * (answer G3 a).
+ *
+ * PHASE_5 group 8 (H-BE2, the Architect's decision AD-G7-2): a finite, ordered range so narrow that its `nbins` + 1
+ * edges are not strictly increasing in binary64 (a few float steps wide) is treated like two equal ends: [m - 0.5,
+ * m + 0.5], m = xmin + (xmax - xmin) / 2. Before, the histogram refused it (RangeError) and was not drawn.
+ *
+ * Other ranges, also ranges that are not finite or not ordered (uniformBinEdges refuses them by name), are returned
+ * unchanged.
  */
-export function numpyRange(xmin: number, xmax: number): [number, number] {
+export function numpyRange(xmin: number, xmax: number, nbins?: number): [number, number] {
   if (xmin === xmax && Number.isFinite(xmin)) return [xmin - 0.5, xmax + 0.5]
+  if (nbins !== undefined && Number.isSafeInteger(nbins) && nbins >= 1 && Number.isFinite(xmin) &&
+      Number.isFinite(xmax) && xmin < xmax && Number.isFinite(xmax - xmin) && !edgesIncrease(xmin, xmax, nbins)) {
+    const middle = xmin + (xmax - xmin) / 2
+    return [middle - 0.5, middle + 0.5]
+  }
   return [xmin, xmax]
+}
+
+/** Whether the edges uniformBinEdges builds for this finite, ordered range are strictly increasing (PHASE_5 group
+ * 8): the same arithmetic, without building the array. */
+function edgesIncrease(xmin: number, xmax: number, nbins: number): boolean {
+  const step = (xmax - xmin) / nbins
+  if (!(step > 0)) return false
+  let previous = xmin
+  for (let i = 1; i <= nbins; i++) {
+    const edge = i === nbins ? xmax : xmin + i * step
+    if (!(edge > previous)) return false
+    previous = edge
+  }
+  return true
 }
 
 /** The centre of each bin: the middle of its two edges (L-46). PHASE_5 group 6. */
