@@ -17,9 +17,11 @@ In plain words:
   not compared: their rule between rows is left to compilation time (decision DEC-30); the unweighted series' are.
 - **Real mouse and keys:** W02 and W09 (the list of weights), W15 (slider keys and the list cat), W16 (tab clicks),
   W17 (the list varXMulti).
-- **A defect found, a strict expected failure with its exact result (WT_D15 below), in W11 and W17:** a plot in a hidden
-  tab whose table changed length throws "Size mismatch" page errors at the next change of its table (choosing a
-  weight after the number of bins changed; fewer, then more variables in a list). The arrays are right.
+- **A defect found (WT_D15 below), a strict expected failure with its exact result in W11 and W17 until its fix in
+  group 8:** a plot in a hidden tab whose table changed length threw "Size mismatch" page errors at the next change of
+  its table (choosing a weight after the number of bins changed; fewer, then more variables in a list).
+- **Group 8 (PHASE_5 closure audit):** W21, a weight and a variable of a list left out while the cuts, the bins and the
+  weights change, then chosen again, show the current state.
 
 Words used: a **series** is the part of a histogram or profile for one chosen weight (or one chosen variable of a
 multi-list); the **baseline** is the state at load; a **precondition** is a property of the data a test relies on,
@@ -70,6 +72,7 @@ WEIGHTED = {"histoXYData", "histoXYZData", "histoXYNormData", "histoXYNormZData"
 
 
 # A defect found by these tests (new in Group 7), a strict expected failure until it is fixed:
+# fixed in PHASE_5 group 8 (DownsamplerCDS.ts); its exact result is now a regression check in W11 and W17
 WT_D15 = ("WT-D15 (new, Group 7): on a page with a list of several variables (or weights) whose plots sit in a hidden "
           "tab, choosing fewer series and then more again (here varXMulti: A and B, then B, then B and C) throws page "
           "errors 'Size mismatch' (Bokeh's BitSet) from every hidden plot of that list: the plot's selection of rows "
@@ -473,16 +476,15 @@ def test_w10_a_plus_b_against_b_plus_a_with_weights(d2):
 
 
 @browser
-@pytest.mark.xfail(strict=True, raises=drv.KnownDefect, reason=WT_D15)
 @pytest.mark.feature("HIST.histogram_nd")
 @pytest.mark.feature("DISPLAY.lazy_tabs")
 def test_w11_bins_and_weight_changed_together_and_back(d2):
     """W11. The sequence of the WeightsRef page test, on this page, one control at a time as a user changes them:
     nbinsX 50, then the weight W2; nbinsY 60, then W; then nbinsX 100, nbinsY 120 and no weight (the state at load):
-    each state equals numpy, and the end of the test checks that every array is exactly as at load. Today a strict
-    expected failure, WT-D15: the weight chosen after the number of bins changed throws "Size mismatch" page errors from
-    the hidden plots (the arrays are right)."""
-    with d2.case("W11", allowed_errors=[r"^pageerror: Size mismatch$"]):
+    each state equals numpy, and the end of the test checks that every array is exactly as at load, and that no page
+    error appeared. WT-D15 (the weight chosen after the number of bins changed threw "Size mismatch" page errors from
+    the hidden plots) was fixed in group 8 and is now a regression check."""
+    with d2.case("W11"):
         n0 = len(d2.page.errors)
         steps = (("nbinsX 50", dict(nbinsX=50)), ("weight W2", dict(weights=["W2"])), ("nbinsY 60", dict(nbinsY=60)),
                  ("weight W", dict(weights=["W"])), ("nbinsX 100", dict(nbinsX=100)), ("nbinsY 120", dict(nbinsY=120)),
@@ -493,8 +495,8 @@ def test_w11_bins_and_weight_changed_together_and_back(d2):
             r = d2.page.read(hist=[f"histoXYData[{w}]", f"histoXYZData[{w}]"], prof=[("histoXYData_1", PROF)])
             d2.check(r, "W11 " + label, hists=[f"histoXYData[{w}]", f"histoXYZData[{w}]"], profs=["histoXYData_1"])
         errors = d2.page.errors[n0:]
-        drv.known_defect(len(errors) > 0 and all(e == "pageerror: Size mismatch" for e in errors),
-                         WT_D15 + f"; here {len(errors)} page errors, every array right")
+        drv.regression(len(errors) > 0 and all(e == "pageerror: Size mismatch" for e in errors),
+                       WT_D15 + f"; here {len(errors)} page errors, every array right")
         assert not errors, f"W11: page errors: {errors[:3]}"
 
 
@@ -615,7 +617,6 @@ def test_w16_a_hidden_tab_shows_the_current_weights_when_opened(d2):
 
 
 @browser
-@pytest.mark.xfail(strict=True, raises=drv.KnownDefect, reason=WT_D15)
 @pytest.mark.feature("HIST.histogram_1d")
 @pytest.mark.feature("HIST.histogram_nd")
 @pytest.mark.feature("DISPLAY.lazy_tabs")
@@ -623,9 +624,10 @@ def test_w17_the_histograms_of_a_variable_list(d2):
     """W17. histo1D (varX) and the stacked histo1DMulti (the list varXMulti, at load A and B): each series equals numpy,
     and histo1DMulti's series A equals histo1D bin by bin. Then, with the real list in the tab Histograms (the plots'
     tabs hidden), varXMulti becomes B alone, then B and C: each state equals numpy, and no page error may appear.
-    Today a strict expected failure, WT-D15: choosing two variables after one throws "Size mismatch" page errors from
-    the hidden plots of the list (the arrays are right)."""
-    with d2.case("W17", allowed_errors=[r"^pageerror: Size mismatch$"]):
+    WT-D15 (choosing two variables after one threw "Size mismatch" page errors from the hidden plots of the list) was
+    fixed in group 8 and is now a regression check; the plots of the list are then shown, and draw the current
+    series."""
+    with d2.case("W17"):
         p = d2.page
         r = p.read(hist1=[("histo1D", []), ("histo1DMulti_A", []), ("histo1DMulti_B", [])], stack=["histo1DMulti"])
         d2.check(r, "W17 at load", hist1=[("histo1D", []), ("histo1DMulti_A", []), ("histo1DMulti_B", [])])
@@ -646,11 +648,19 @@ def test_w17_the_histograms_of_a_variable_list(d2):
             s = r["stack:histo1DMulti"]
             assert s["active"] == chosen and s["length"] == len(chosen) * int(d2.cur["nbinsX"]), s
             errors[len(chosen)] = p.errors[n0:]
+        # group 8: the hidden plot of the list, shown now, draws the current series (B and C), not what it held
+        p.click_tab("Histo1D", which="first")
+        p.waited("W17 the tab Histo1D shown")
+        r = p.read(drawn=[("histo1DMulti", ["bin_count"])], hist1=[(f"histo1DMulti_{v}", []) for v in ("B", "C")])
+        shown = r["drawn:histo1DMulti"]
+        assert shown["__watched"] and not shown["__needs_update"], "W17: the plot of the list is not up to date when shown"
+        drv.same_values(shown["bin_count"], np.concatenate([r[f"hist:histo1DMulti_{v}"]["count"] for v in ("B", "C")]),
+                        "W17 the plot of the list, shown, draws the series B and C")
         p.click_tab("Select")
         new = errors[1] + errors[2]
-        drv.known_defect(len(new) > 0 and all(e == "pageerror: Size mismatch" for e in new),
-                         WT_D15 + f"; here {len(errors[1])} page errors when B alone was chosen, {len(errors[2])} when B "
-                         f"and C, every array right")
+        drv.regression(len(new) > 0 and all(e == "pageerror: Size mismatch" for e in new),
+                       WT_D15 + f"; here {len(errors[1])} page errors when B alone was chosen, {len(errors[2])} when B "
+                       f"and C, every array right")
         assert not new, f"W17: page errors: {new[:3]}"
 
 
