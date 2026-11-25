@@ -728,19 +728,26 @@ def test_j18_a_text_query_on_a_join_selects_its_rows(d3_query):
     expected = H.counts([pt], [nbins], [(lo, hi)], mask=keep)
     with page.case("J18", allowed_errors=[r"ReferenceError: \w+ is not defined"]):
         field = page.pg.locator("textarea").first
-        field.click()
-        field.fill("return trk_pt > 1 && coll_vz > 0")
-        field.press("Enter")
-        page.waited("J18 the query typed (real keys)")
-        got = page.read(mask=False, hist1=[("hTrkPt", [])])["hist:hTrkPt"]["count"]
-        fields = page.pg.evaluate("() => window.__g7.all().filter(m => m.type === 'TextAreaInput').map(m => "
-                                  "[m.value, m.title, [...m.css_classes]])")
-        mine = [f for f in fields if f[0].startswith("return trk_pt")]
-        assert len(mine) == 1, fields
-        drv.known_defect("ReferenceError: trk_pt is not defined" in mine[0][1] and "ri-problem" in mine[0][2]
-                         and got.sum() == len(t), TQ_D7 + f" (seen: field title {mine[0][1]!r}, {int(got.sum())} tracks counted)")
-        assert "ri-problem" not in mine[0][2], f"J18: the field is red: {mine[0][1]!r}"
-        drv.same_values(got, expected, "J18 hTrkPt under the query on TrkJ")
+        try:
+            field.click()
+            field.fill("return trk_pt > 1 && coll_vz > 0")
+            field.press("Enter")
+            page.waited("J18 the query typed (real keys)")
+            got = page.read(mask=False, hist1=[("hTrkPt", [])])["hist:hTrkPt"]["count"]
+            fields = page.pg.evaluate("() => window.__g7.all().filter(m => m.type === 'TextAreaInput').map(m => "
+                                      "[m.value, m.title, [...m.css_classes]])")
+            mine = [f for f in fields if f[0].startswith("return trk_pt")]
+            assert len(mine) == 1, fields
+            drv.known_defect("ReferenceError: trk_pt is not defined" in mine[0][1] and "ri-problem" in mine[0][2]
+                             and got.sum() == len(t), TQ_D7 + f" (seen: field title {mine[0][1]!r}, {int(got.sum())} tracks counted)")
+            assert "ri-problem" not in mine[0][2], f"J18: the field is red: {mine[0][1]!r}"
+            drv.same_values(got, expected, "J18 hTrkPt under the query on TrkJ")
+        finally:
+            # the field is not a control of the module's list: emptied again with the real keys, as at load, so that
+            # the end of the test, which reads every control back (group 8), finds the page as it was
+            field.fill("")
+            field.press("Enter")
+            page.waited("J18 the field emptied again")
 
 
 @browser

@@ -66,6 +66,21 @@ window.__g7 = {
   values(list) {
     return list.map(([kind, key]) => { const v = this.widget(kind, key)[this.prop(kind)];
                                         return Array.isArray(v) ? Array.from(v) : v }) },
+  // group 8 (audit finding C4): every control of the page, listed by a test module or not, hidden tabs included:
+  // its model id -> [its kind and title or name, its value (or its active tab or state)]; compared by the id, since a
+  // title may change (a text query shows its error there)
+  widgets() {
+    const prop = {RangeSlider: 'value', Slider: 'value', Select: 'value', MultiSelect: 'value', MultiChoice: 'value',
+                  Spinner: 'value', TextInput: 'value', TextAreaInput: 'value', AutocompleteInput: 'value',
+                  Toggle: 'active', CheckboxGroup: 'active', RadioGroup: 'active', RadioButtonGroup: 'active',
+                  CheckboxButtonGroup: 'active', Tabs: 'active', LazyTabs: 'active'};
+    const out = {};
+    for (const m of this.all()) {
+      const p = prop[m.type];
+      if (p === undefined) continue;
+      const v = m[p];
+      out[m.id] = [m.type + ' ' + (m.title || m.name || m.label || '(no title)'), Array.isArray(v) ? Array.from(v) : v] }
+    return out },
   async frames() { await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r()))) },
   async wait(probes) {
     const t0 = performance.now();
@@ -193,12 +208,30 @@ def decode(raw: dict) -> dict:
 class KnownDefect(AssertionError):
     """Raised only when the page shows the exact signature of a registered defect: the test is then a strict expected
     failure (pytest.mark.xfail(strict=True, raises=KnownDefect)); any other wrong result is an ordinary failure, and a
-    page without the defect makes the strict mark fail, so the mark is removed with the fix."""
+    page without the defect makes the strict mark fail, so the mark is removed with the fix.
+
+    Group 8 (audit finding C2): `explains` lists what the defect itself leaves at the end of the test, as regular
+    expressions on the problems found then (an array that differs: "array <name>"; a control: "control <kind> <name>";
+    a page error: "page error: <text>"). Any other problem found at the end makes the test an ordinary failure: a new
+    defect cannot hide behind a registered one."""
+
+    def __init__(self, message: str, explains: Sequence[str] = ()):
+        super().__init__(message)
+        self.explains = tuple(explains)
+
+    def explained(self, problem: str) -> bool:
+        return any(re.search(p, problem) for p in self.explains)
 
 
-def known_defect(condition: bool, message: str) -> None:
+def known_defect(condition: bool, message: str, explains: Sequence[str] = ()) -> None:
     if condition:
-        raise KnownDefect(message)
+        raise KnownDefect(message, explains)
+
+
+def regression(condition: bool, message: str) -> None:
+    """After the fix, the exact signature of a fixed defect is a regression: an ordinary failure that names it."""
+    if condition:
+        raise AssertionError("REGRESSION, a fixed defect is back: " + message)
 
 
 # ------------------------------------------------------------------ exact comparisons (plain messages)
@@ -264,6 +297,7 @@ class Page:
         self.test = "load"
         self._open()
         self.at_load = self.values()
+        self.widgets_at_load = self.widget_state()
         self.fingerprint_at_load = self.fingerprint()
 
     # -- opening
@@ -303,6 +337,10 @@ class Page:
         if again != self.fingerprint_at_load:
             self.notes.append("the page opened again does not give the arrays of the first load: "
                               + ", ".join(k for k in again if again[k] != self.fingerprint_at_load.get(k)))
+        widgets = self.widget_state()
+        changed = [f"{what} ({w})" for w, (what, v) in self.widgets_at_load.items() if widgets.get(w, [None, object()])[1] != v]
+        if changed:
+            self.notes.append("the page opened again does not show the controls of the first load: " + ", ".join(changed))
 
     def close(self):
         self.ctx.close()
@@ -311,6 +349,11 @@ class Page:
     def values(self) -> Dict[tuple, object]:
         got = self.pg.evaluate("l => window.__g7.values(l)", [list(c) for c in self.controls])
         return {tuple(c): v for c, v in zip(self.controls, got)}
+
+    def widget_state(self) -> Dict[str, list]:
+        """Every control of the page, listed or not, hidden tabs included: model id -> [what it is, its value] (group
+        8, audit finding C4)."""
+        return self.pg.evaluate("() => window.__g7.widgets()")
 
     def changes(self, **kw) -> list:
         """Control changes from keywords: a range (lo, hi), a list [...], a select or spinner value, a text, a query
@@ -371,7 +414,10 @@ class Page:
 
     # -- the end of a test
     def restore(self) -> List[str]:
-        """Every control back to its value at load; returns the arrays that then differ from those at load."""
+        """Every control back to its value at load; returns what then differs from the load, one item each: "array
+        <name>" (an array of the page), "control <kind> <name>: <value> (at load <value>)" (a control of the module's
+        list, read back), "control <page control>: ..." (any other control of the page, read back; group 8, audit
+        finding C4)."""
         now = self.values()
         changes = []
         for (kind, key), v in self.at_load.items():
@@ -384,13 +430,25 @@ class Page:
         if changes:
             self.apply("restore", changes)
         fp = self.fingerprint()
-        return [k for k in self.fingerprint_at_load if fp.get(k) != self.fingerprint_at_load[k]]
+        dirty = ["array " + k for k in self.fingerprint_at_load if fp.get(k) != self.fingerprint_at_load[k]]
+        back = self.values()
+        dirty += [f"control {kind} {key}: {str(back[(kind, key)])[:60]} (at load {str(v)[:60]})"
+                  for (kind, key), v in self.at_load.items() if back[(kind, key)] != v]
+        widgets = self.widget_state()
+        dirty += [f"control {what} ({w}): {str(widgets.get(w, [None, 'gone'])[1])[:60]} (at load {str(v)[:60]})"
+                  for w, (what, v) in self.widgets_at_load.items() if widgets.get(w, [None, object()])[1] != v]
+        return dirty
 
     @contextmanager
     def case(self, name: str, allowed_errors: Sequence[str] = ()):
-        """One test on the shared page: at its end every control goes back to its load value and the page must give
-        exactly its arrays at load; new page or console errors fail the test unless `allowed_errors` (regular
-        expressions) names them. A page left different is opened again for the next test."""
+        """One test on the shared page: at its end every control goes back to its load value; the page must give
+        exactly its arrays at load and every control must read back its load value; new page or console errors fail
+        the test unless `allowed_errors` (regular expressions) names them. A page left different is opened again for
+        the next test.
+
+        A test that met its registered defect (KnownDefect) stays the expected failure only if every problem found at
+        its end is one the defect explains (`KnownDefect.explains`); otherwise it is an ordinary failure that names
+        the other problems (group 8, audit finding C2)."""
         self.test = name
         n_errors = len(self.errors)
         t0 = time.perf_counter()
@@ -399,27 +457,43 @@ class Page:
             yield self
         except BaseException as exc:                                # noqa: B902 - re-raised below
             failed = exc
-        problems = []
         try:
             dirty = self.restore()
         except Exception as exc:                                    # the restore itself failed
             dirty = [f"the restore failed: {exc}"]
-        if dirty:
-            problems.append("the page did not return to its state at load; these arrays differ: " + ", ".join(dirty)
-                            + f" (the controls set back: {getattr(self, 'last_restore', None)})")
         if dirty or os.environ.get("RI_INVARIANCE_FRESH_PAGE") == "1":
             self.reopen()                       # RI_INVARIANCE_FRESH_PAGE=1: every test on a page opened again
-        new = [e for e in self.errors[n_errors:] if not any(re.search(p, e) for p in allowed_errors)]
-        if new:
-            problems.append(f"{len(new)} new page or console errors: {new[:3]}")
+        new = ["page error: " + e for e in self.errors[n_errors:] if not any(re.search(p, e) for p in allowed_errors)]
         self.timings.append({"test": name, "state": "(whole test)", "wall_s": round(time.perf_counter() - t0, 3)})
         self.test = "between tests"
+        problems = dirty + new
+
+        def told(items):
+            parts = []
+            if any(not i.startswith("page error: ") for i in items):
+                parts.append("the page did not return to its state at load: "
+                             + "; ".join(i for i in items if not i.startswith("page error: "))
+                             + f" (the controls set back: {getattr(self, 'last_restore', None)})")
+            errors = [i for i in items if i.startswith("page error: ")]
+            if errors:
+                parts.append(f"{len(errors)} new page or console errors: {[e[len('page error: '):] for e in errors[:3]]}")
+            return "; ".join(parts)
+
+        if isinstance(failed, KnownDefect):
+            other = [p for p in problems if not failed.explained(p)]
+            if problems and not other:
+                self.expected_notes.append(f"{name}: also, explained by the registered defect: " + told(problems))
+            if other:
+                self.notes.append(f"{name}: after its registered defect, also: " + told(other))
+                raise AssertionError(f"{name}: the test met its registered defect, but the end of the test also found "
+                                     f"what that defect does not explain (an ordinary failure): {told(other)}. "
+                                     f"The registered defect: {str(failed)[:300]}") from failed
+            raise failed
         if failed is not None:
             if problems:
-                (self.expected_notes if isinstance(failed, KnownDefect) else self.notes).append(
-                    f"{name}: also: " + "; ".join(problems))
+                self.notes.append(f"{name}: also: " + told(problems))
             raise failed
-        assert not problems, f"{name}: " + "; ".join(problems)
+        assert not problems, f"{name}: " + told(problems)
 
     # -- real mouse and keys (shadow-aware: the element is taken from the widget's own view)
     def element(self, kind: str, key, part: str):

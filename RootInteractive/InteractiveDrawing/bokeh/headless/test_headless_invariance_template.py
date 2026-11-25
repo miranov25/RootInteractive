@@ -507,7 +507,10 @@ def test_t09_the_order_of_cuts_and_their_removal(d1):
                     drv.known_defect(d1.n % 32 == 0 and np.array_equal(r["mask"], alone)
                                      and not np.array_equal(alone, d1.mask()),
                                      WG_D3 + f"; here {int(r['mask'].sum())} rows selected = the query alone, pandas "
-                                     f"{int(d1.mask().sum())} with the three cuts")
+                                     f"{int(d1.mask().sum())} with the three cuts",
+                                     # what WG-D3 leaves at the end of the test: with the cuts removed, rows are lost,
+                                     # so the selection and what is computed from it differ from the load (group 8)
+                                     explains=[r"^array (mask|hist:|prof:)"])
                 d1.check(r, f"T09 order {order}, after adding {k}", hists=["histoXYData"])
             final[tuple(order)] = r["mask"]
             for k in removal:
@@ -803,6 +806,7 @@ def test_t19_every_figure_counts_the_same_selected_rows(d1):
 
 
 # ------------------------------------------------------------------ group 8: the end of a test on the live page
+# fixed in PHASE_5 group 8 (dashboards/invariance_driver.py, Page.case and Page.restore); now regression checks
 HARNESS_H1 = ("HARNESS-H1 (group 8, audit finding C2): a test that met its registered defect is still reported as "
               "that expected failure when the end of the test finds a second, unrelated problem")
 HARNESS_H2 = ("HARNESS-H2 (group 8, audit finding C4): the end of a test does not read the controls back; a control "
@@ -820,7 +824,6 @@ def _own_notes(page: drv.Page):
 
 
 @browser
-@pytest.mark.xfail(strict=True, raises=drv.KnownDefect, reason=HARNESS_H1)
 def test_h1_on_the_page_a_registered_defect_and_a_new_page_error_is_an_ordinary_failure(d1):
     """H1 on the live page (the negative control of audit finding C2): a test meets a registered defect, and the page
     throws a new, unrelated error. The test must be an ordinary failure that names the error, not the expected one."""
@@ -835,12 +838,11 @@ def test_h1_on_the_page_a_registered_defect_and_a_new_page_error_is_an_ordinary_
             out = exc
         except AssertionError as exc:
             out = exc
-    drv.known_defect(type(out) is drv.KnownDefect, HARNESS_H1 + "; here on the D1 page, with a new page error")
+    drv.regression(type(out) is drv.KnownDefect, HARNESS_H1 + "; here on the D1 page, with a new page error")
     assert "H1: an unrelated page error" in str(out), str(out)
 
 
 @browser
-@pytest.mark.xfail(strict=True, raises=drv.KnownDefect, reason=HARNESS_H2)
 def test_h2_on_the_page_a_tab_that_does_not_come_back_fails_the_test(d1):
     """H2 on the live page (the negative control of audit finding C4): the figure tabs are set to their third tab, and
     a broken restore (here: one that skips the tabs) leaves them there; the arrays are those at load. The test must
@@ -865,7 +867,7 @@ def test_h2_on_the_page_a_tab_that_does_not_come_back_fails_the_test(d1):
                 p.apply("H2 clean-up", [["tabs", "Invariances", 0]])
             else:
                 left_at = 0
-    drv.known_defect(out is None and left_at == 2, HARNESS_H2 + "; here on the D1 page, the figure tabs left at 2")
+    drv.regression(out is None and left_at == 2, HARNESS_H2 + "; here on the D1 page, the figure tabs left at 2")
     assert out is not None and "Invariances" in str(out), repr(out)
 
 

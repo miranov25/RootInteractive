@@ -9,6 +9,10 @@ closure audit (its findings C2 and C4):
 - **H2:** the end of a test compared the page's arrays only, not its controls: a control left at another value (a
   tab, a list) went unnoticed as long as the arrays were the same.
 
+Both are fixed in group 8: a problem at the end of a test that met its registered defect makes it an ordinary failure
+unless the defect explains it (`KnownDefect.explains`, exact patterns), and the end of a test reads back every control
+of the page, listed or not, hidden tabs included.
+
 These tests run the real `Page.case` and `Page.restore` on a page without a browser: a small stand-in keeps the
 controls, the arrays and the errors, and can be told to keep one control from going back (as a broken restore
 would). The same two checks run on the live D1 page in test_headless_invariance_template.py (tests H1 and H2).
@@ -22,6 +26,7 @@ import pytest
 
 from .dashboards import invariance_driver as drv
 
+# fixed in PHASE_5 group 8 (Page.case and Page.restore); the exact results of the two holes are now regression checks
 HARNESS_H1 = ("HARNESS-H1 (group 8, audit finding C2): a test that met its registered defect is still reported as "
               "that expected failure when the end of the test finds a second, unrelated problem")
 HARNESS_H2 = ("HARNESS-H2 (group 8, audit finding C4): the end of a test does not read the controls back; a control "
@@ -38,7 +43,7 @@ class StandIn(drv.Page):
     def __init__(self, sticky=()):
         self.kinds, self.controls = {}, list(LOAD)
         self.state = {k: (list(v) if isinstance(v, list) else v) for k, v in LOAD.items()}
-        self.unlisted = {"Select yAxisTransform": None}            # a control of the page no test lists
+        self.unlisted = {"p1": ["Select yAxisTransform", None]}    # a control of the page no test lists
         self.sticky = set(sticky)                                  # controls a broken restore does not set back
         self.errors, self.notes, self.expected_notes, self.timings = [], [], [], []
         self.test, self.reopened = "load", 0
@@ -52,8 +57,8 @@ class StandIn(drv.Page):
         return {k: (list(v) if isinstance(v, list) else v) for k, v in self.state.items()}
 
     def widget_state(self):
-        out = {f"{kind} {key}": (list(v) if isinstance(v, list) else v) for (kind, key), v in self.state.items()}
-        out.update(self.unlisted)
+        out = {f"{kind} {key}": [f"{kind} {key}", list(v) if isinstance(v, list) else v] for (kind, key), v in self.state.items()}
+        out.update({k: list(v) for k, v in self.unlisted.items()})
         return out
 
     def fingerprint(self):
@@ -70,7 +75,7 @@ class StandIn(drv.Page):
     def reopen(self):
         self.reopened += 1
         self.state = {k: (list(v) if isinstance(v, list) else v) for k, v in LOAD.items()}
-        self.unlisted = {"Select yAxisTransform": None}
+        self.unlisted = {"p1": ["Select yAxisTransform", None]}
 
 
 def _outcome(page, body):
@@ -89,7 +94,6 @@ def _registered(page):
 
 # ------------------------------------------------------------------ H1: a registered defect and a second problem
 @pytest.mark.headless_unit
-@pytest.mark.xfail(strict=True, raises=drv.KnownDefect, reason=HARNESS_H1)
 def test_h1_a_registered_defect_and_a_new_page_error_is_an_ordinary_failure():
     """The test meets its registered defect, and the page also logged a new, unrelated error: an ordinary failure,
     which names the error."""
@@ -97,13 +101,12 @@ def test_h1_a_registered_defect_and_a_new_page_error_is_an_ordinary_failure():
         p.errors.append("pageerror: TypeError: an unrelated new error")
         _registered(p)
     out = _outcome(StandIn(), body)
-    drv.known_defect(isinstance(out, drv.KnownDefect), HARNESS_H1 + "; here the new page error")
+    drv.regression(isinstance(out, drv.KnownDefect), HARNESS_H1 + "; here the new page error")
     assert isinstance(out, AssertionError), f"the case gave {out!r}, an ordinary failure was expected"
     assert "an unrelated new error" in str(out), str(out)
 
 
 @pytest.mark.headless_unit
-@pytest.mark.xfail(strict=True, raises=drv.KnownDefect, reason=HARNESS_H1)
 def test_h1_a_registered_defect_and_an_array_that_does_not_come_back_is_an_ordinary_failure():
     """The test meets its registered defect, and a cut does not go back at the end (a broken restore): the arrays
     differ from those at load. An ordinary failure, which names the array."""
@@ -111,7 +114,7 @@ def test_h1_a_registered_defect_and_an_array_that_does_not_come_back_is_an_ordin
         p.apply("cut", [["range", "A", [3.0, 9.0]]])
         _registered(p)
     out = _outcome(StandIn(sticky={("range", "A")}), body)
-    drv.known_defect(isinstance(out, drv.KnownDefect), HARNESS_H1 + "; here the array mask")
+    drv.regression(isinstance(out, drv.KnownDefect), HARNESS_H1 + "; here the array mask")
     assert isinstance(out, AssertionError), f"the case gave {out!r}, an ordinary failure was expected"
     assert "mask" in str(out), str(out)
 
@@ -141,7 +144,6 @@ def test_control_h1_an_ordinary_failure_with_a_second_problem_stays_that_failure
 
 # ------------------------------------------------------------------ H2: the controls read back at the end
 @pytest.mark.headless_unit
-@pytest.mark.xfail(strict=True, raises=drv.KnownDefect, reason=HARNESS_H2)
 def test_h2_a_tab_that_does_not_come_back_fails_the_test():
     """A tab is clicked (index 2) and a broken restore leaves it there; the arrays are those at load (a tab changes no
     array). The test fails and names the tab."""
@@ -149,20 +151,19 @@ def test_h2_a_tab_that_does_not_come_back_fails_the_test():
         p.apply("tab", [["tabs", "Invariances", 2]])
     page = StandIn(sticky={("tabs", "Invariances")})
     out = _outcome(page, body)
-    drv.known_defect(out is None and page.values()[("tabs", "Invariances")] == 2, HARNESS_H2 + "; here a tab at 2")
+    drv.regression(out is None and page.values()[("tabs", "Invariances")] == 2, HARNESS_H2 + "; here a tab at 2")
     assert isinstance(out, AssertionError) and "Invariances" in str(out), repr(out)
 
 
 @pytest.mark.headless_unit
-@pytest.mark.xfail(strict=True, raises=drv.KnownDefect, reason=HARNESS_H2)
 def test_h2_a_control_no_test_lists_that_changed_fails_the_test():
     """A test changes a control of the page that the module does not list (so the restore cannot set it back): the
     test fails and names the control, instead of leaving it changed for the next tests."""
     def body(p):
-        p.unlisted["Select yAxisTransform"] = "log"
+        p.unlisted["p1"][1] = "log"
     page = StandIn()
     out = _outcome(page, body)
-    drv.known_defect(out is None, HARNESS_H2 + "; here a control no test lists")
+    drv.regression(out is None, HARNESS_H2 + "; here a control no test lists")
     assert isinstance(out, AssertionError) and "yAxisTransform" in str(out), repr(out)
 
 
@@ -175,3 +176,25 @@ def test_control_h2_controls_that_come_back_pass():
     page = StandIn()
     assert _outcome(page, body) is None
     assert page.values() == page.at_load and page.reopened == 0
+
+
+@pytest.mark.headless_unit
+def test_h1_a_problem_the_registered_defect_explains_keeps_the_expected_failure():
+    """A registered defect may name what it leaves itself at the end of the test (`explains`, regular expressions):
+    an array that does not come back because of that defect keeps the expected failure; any other problem next to
+    it still makes an ordinary failure."""
+    def body(p):
+        p.apply("cut", [["range", "A", [3.0, 9.0]]])
+        p.fingerprint = lambda: {"mask": "the selection the defect left"}    # every control comes back, not the rows
+        raise drv.KnownDefect("XX-D1 (a registered defect that leaves the selection wrong)", explains=[r"^array mask$"])
+    page = StandIn()
+    out = _outcome(page, body)
+    assert type(out) is drv.KnownDefect, repr(out)
+    assert any("explained by the registered defect" in n for n in page.expected_notes), page.expected_notes
+
+    def body2(p):
+        p.errors.append("pageerror: TypeError: an unrelated new error")
+        body(p)
+    out = _outcome(StandIn(), body2)
+    assert type(out) is AssertionError and "an unrelated new error" in str(out) and "mask" not in str(out).split(
+        "also found")[1].split("The registered defect")[0], str(out)
