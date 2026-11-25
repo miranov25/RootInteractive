@@ -100,6 +100,14 @@ def open_ended(cuts: dict) -> dict:
             for name, (lo, hi) in cuts.items()}
 
 
+def noise_expected(values: np.ndarray, name: str, mask: np.ndarray) -> dict:
+    """A noise histogram (NOISE_HISTOGRAMS) as numpy bins the given values on the selected rows: the expected edges of
+    its fixed range, and every bin's count (group 8, audit finding C5)."""
+    column, source, nbins, lo, hi = dash.HISTOGRAMS[name][:5]
+    return {"edges": [H.canonical_edges(nbins, lo, hi)],
+            "count": H.counts([np.asarray(values, float)], [nbins], [(lo, hi)], mask=np.asarray(mask, bool))}
+
+
 class D3:
     """The shared page with the current state of its controls, and what the page must show in that state."""
 
@@ -194,11 +202,17 @@ class D3:
                                                                         f"{[int(want[t].sum()) for t in TARGETS]}")
         for name in hists:
             got, exp = r["hist:" + name], self.hist(name, want)
-            if name in NOISE_HISTOGRAMS:              # rounding noise around 0: compared by the entries in the two middle bins
-                n = len(exp["count"]) // 2
-                drv.same_values(got["edges"][0], exp["edges"][0], f"{where}, histogram {name}, the bin edges")
-                assert got["count"].sum() == got["count"][n - 1:n + 1].sum() == exp["count"].sum(), \
-                    f"{where}, histogram {name}: {got['count'].sum()} entries, {exp['count'].sum()} expected, all in the two middle bins"
+            if name in NOISE_HISTOGRAMS:
+                # rounding noise around 0 (a mass from the joined tracks minus the stored mass): the values cannot be
+                # predicted to the last bit, so every bin is compared with numpy's histogram of the page's own values
+                # on the selected rows, with the expected edges (group 8, audit finding C5: before, only the entries
+                # of the two middle bins together); the values themselves are compared with the stored masses where
+                # they are read (J09: within 1e-9 GeV/c2), and the entries with the independent rows here
+                column, source = dash.HISTOGRAMS[name][:2]
+                own = self.page_column(r, source, column)
+                drv.same_histogram(got, noise_expected(own, name, want[source]), f"{where}, histogram {name} (bin by bin)")
+                assert got["count"].sum() == exp["count"].sum(), \
+                    f"{where}, histogram {name}: {got['count'].sum()} entries, {exp['count'].sum()} expected"
             else:
                 drv.same_histogram(got, exp, f"{where}, histogram {name}")
         if prof:
@@ -209,6 +223,14 @@ class D3:
                 drv.scaled_close(got[c], p[e], f"{where}, the profile, {c}", REL)
             drv.same_histogram(r["hist:" + PROFILE["name"]], h, f"{where}, the 3D histogram of the profile")
         return want
+
+    def page_column(self, r: dict, target: str, column: str) -> np.ndarray:
+        """A column of a target's table as the page holds it: from the read `r` if it has it, else read now."""
+        table = TARGETS[target]
+        got = (r.get("col:" + table) or {}).get(column)
+        if got is None:
+            got = self.page.read(mask=False, columns=[(table, [column])])["col:" + table][column]
+        return got
 
     def check_columns(self, r: dict, where: str, rows=None):
         """The joined columns read from the page against plain numpy indexing; `rows`: {join: rows to compare}."""
@@ -805,3 +827,24 @@ def test_the_toymc_tables_and_the_fixed_range_oracle():
     p = O.profile([np.zeros(3), np.array([1.0, 2.0, 10.0])], [1, 1], np.ones(3, bool), 1, [0.5], ranges=[(0, 1), (0, 20)])
     assert p["entries"].tolist() == [3.0] and p["quantile_0"][0] == 2.0
     assert open_ended({"selection_coll_vz": (-30.0, 5.0)}) == {"selection_coll_vz": (-np.inf, 5.0)}
+
+
+@pytest.mark.headless_unit
+def test_the_noise_histograms_are_compared_bin_by_bin():
+    """Group 8 (audit finding C5): the mass-difference histograms are compared bin by bin with numpy's histogram of
+    the page's own values. A page that moves entries between the two middle bins (here 7 and 13 swapped to 13 and 7,
+    the same total, which the old check of the two middle bins together accepted) fails; the right page passes."""
+    for name in NOISE_HISTOGRAMS:
+        nbins, lo, hi = dash.HISTOGRAMS[name][2:5]
+        edges = H.canonical_edges(nbins, lo, hi)
+        n = nbins // 2
+        left, right = (edges[n - 1] + edges[n]) / 2, (edges[n] + edges[n + 1]) / 2
+        values = np.array([left] * 7 + [right] * 13 + [hi * 10])           # the last one outside the range
+        exp = noise_expected(values, name, np.ones(values.size, bool))
+        assert exp["count"][n - 1] == 7 and exp["count"][n] == 13 and exp["count"].sum() == 20
+        moved = {"edges": exp["edges"], "count": exp["count"].copy()}
+        moved["count"][[n - 1, n]] = moved["count"][[n, n - 1]]
+        assert moved["count"].sum() == exp["count"].sum() == moved["count"][n - 1:n + 1].sum()
+        with pytest.raises(AssertionError, match="counts"):
+            drv.same_histogram(moved, exp, name + ": 7 and 13 swapped")
+        drv.same_histogram({"edges": exp["edges"], "count": exp["count"].copy()}, exp, name + ": the right page")

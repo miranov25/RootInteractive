@@ -668,6 +668,48 @@ def test_wr1_control_weighted_counts_and_analysis_side_equal_numpy(wr_page, head
     assert not page.unexpected_errors(), page.unexpected_errors()
 
 
+@BROWSER
+@pytest.mark.feature("DASHBOARD.weights_reference")
+def test_wr1_log_ratio_and_live_changes_of_the_analysis_weight_equal_numpy(wr_page, headless_session):
+    """Group 8 (audit finding C7): what the seven WR1 checkpoints do not cover, with the real lists of the widget tab
+    Histograms: the comparison as log-ratio; then, with the log-ratio, the analysis weight changed live to A*A, to
+    B/(1+C) (equal to the reference weight: every comparison 0 where defined) and to C; then back to the state at load.
+    After each change everything equals numpy (DESIRED): the selected rows, both sides' weighted counts, both profiles,
+    every drawn series and the comparison curves; the error bars of the two means equal the page's registered rule
+    (WT-D14, deferred: std/sqrt(entries), the AS-SHOWN model). No page error."""
+    m = wr_page["manifest"]
+    t = oracle.regenerate_table(ROWS, SEED)
+    base = _states(m)[0][3]
+    assert base["weights"] != base["weightsRef"], "precondition: the two weights differ at load"
+    steps = [("log-ratio", lambda p: _select(p, "diffFuncWeightsTransform", "logRatio"), dict(base, transform="logRatio"))]
+    for w in ("A*A", base["weightsRef"], "C"):
+        steps.append((f"log-ratio, analysis weight {w}", lambda p, w=w: _select(p, "weights", w),
+                      dict(base, transform="logRatio", weights=w)))
+    steps.append(("back to the state at load", lambda p: (_select(p, "weights", base["weights"]),
+                                                         _select(p, "diffFuncWeightsTransform", base["transform"])), base))
+    page = _Page(headless_session, wr_page["html"])
+    differences, seen = {}, {}
+    try:
+        page.tab("histoXYWeight")
+        _settle(page.pg)
+        for name, act, state in steps:
+            act(page)
+            page.tab("histoXYWeight")
+            got = _settle(page.pg)
+            d = wr_compare(W.expected(t, state), got, sections=("state", "selection", "histograms", "analysis",
+                                                                 "reference", "drawn", "comparison"))
+            d += wr_compare(W.expected(t, state, PRESENT), got, sections=("errors",))
+            if d:
+                differences[name] = d[:12]
+            seen[name] = got["state"]
+    finally:
+        page.close()
+    assert not differences, json.dumps(differences, indent=1)[:6000]
+    assert [s["weights"] for s in seen.values()] == [base["weights"], "A*A", base["weightsRef"], "C", base["weights"]], seen
+    assert [s["transform"] for s in seen.values()] == ["logRatio"] * 4 + [base["transform"]], seen
+    assert not page.unexpected_errors(), page.unexpected_errors()
+
+
 _FIND_JS = r"""
 const H = window.__riH;
 const P = H.models().filter(m => m.type === 'HistoNdProfile' && m.name === 'histoXYData_1');

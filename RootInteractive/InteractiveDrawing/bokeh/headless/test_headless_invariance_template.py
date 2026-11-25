@@ -25,6 +25,10 @@ In plain words:
   log-ratio of A+A against A, whose histogram the page refuses; T09, on a page just opened, the first text query
   switched on after other cuts drops those cuts (the table has a multiple of 32 rows).
 
+- **Group 8 (PHASE_5 closure audit):** T21, the tab Transform (each choice for X and Y against numpy, today a strict
+  expected failure, TF_D1 below); T22, the Z maps (the median and the mean of Z per cell); H1 and H2, the end of a
+  test on this live page (a second failure next to a registered defect, a control that does not come back).
+
 Words used: a **state** is one setting of the controls; the **baseline** is the state at load; a **precondition** is a
 property of the data a test relies on, checked first so that a data change can never make a test pass for nothing; a
 **strict expected failure** fails with exactly the described wrong result until the defect is fixed.
@@ -62,6 +66,8 @@ PROF2 = ["entries", "mean", "std", "quantile_0", "quantile_1"]
 KINDS = {**{c: "range" for c in "ABCD"}, "cat": "list", "DDC": "list",
          **{k: "select" for k in ("varX", "varY", "varYNorm", "varZ", "varZNorm", "diffFuncTransform")},
          **{k: "spinner" for k in ("nbinsX", "nbinsY", "nbinsZ", "exponentX")},
+         # group 8: the tab Transform (T21)
+         **{k: "select" for k in ("xAxisTransform", "yAxisTransform", "zAxisTransform")}, "epsilonLog": "spinner",
          **{f"funCustomForm{k}": "text" for k in range(3)}}
 CONTROLS = ([(kind, key) for key, kind in KINDS.items()] + [("query", k) for k in range(3)]
             + [("off", k) for k in range(3)] + [("tabs", "Invariances"), ("tabs", "Select")])
@@ -803,6 +809,135 @@ def test_t19_every_figure_counts_the_same_selected_rows(d1):
             (first, ref), *rest = next(iter(per_x.values()))
             for h, c in rest:
                 drv.same_values(c, ref, f"{where}: {h} per X bin against {first}")
+
+
+# ------------------------------------------------------------------ group 8: the tab Transform
+TF_D1 = ("TF-D1 (new, group 8, audit finding C1): every choice of the tab Transform other than none stops with the "
+         "page error \"SyntaxError: Unexpected token 'return'\", and no plot is drawn transformed. The page builder "
+         "(make_transform in bokehTools.py) puts the statements of a function body (make_scalar_func in "
+         "compileVarName.py: \"... return <function>;\") where a function is expected, inside xs.map(...)")
+TRANSFORM_TABS = ("Invariances", "histoXY")          # the tab shown at load, and the tab of the 2D histogram
+# what a user can choose in the tab Transform, for X and for Y (the template's own lists), and what numpy computes:
+# x and y are the coordinates of the point (X, Y); `own` is the coordinate of the axis the choice is made for
+TRANSFORM_FUNCTIONS = {
+    "sqrt": lambda own, x, y, eps, e: np.sqrt(own),
+    "log": lambda own, x, y, eps, e: np.log(own),
+    "lambda x: log(1+x)": lambda own, x, y, eps, e: np.log(1 + own),
+    "lambda x: log(1+epsilonLog*x)/epsilonLog": lambda own, x, y, eps, e: np.log(1 + eps * own) / eps,
+    "lambda x: 1/sqrt(x)": lambda own, x, y, eps, e: 1 / np.sqrt(own),
+    "lambda x: x**exponentX": lambda own, x, y, eps, e: np.power(own, e),
+    "lambda x,y: x/y": lambda own, x, y, eps, e: x / y,
+    "lambda x,y: y/x": lambda own, x, y, eps, e: y / x,
+}
+TRANSFORMED_JS = r"""
+() => {
+  // every plot of the shown tabs whose X or Y goes through a transform: its own column, the other axis's column, and
+  // the coordinates its glyph holds after the transform (BokehJS keeps them as _x and _y), for the same rows
+  const out = [];
+  for (const rv of Bokeh.index.query(v => v.model.type === 'GlyphRenderer')) {
+    const m = rv.model, g = m.glyph, src = m.data_source;
+    if (!g.x || !g.y || typeof g.x.field !== 'string' || typeof g.y.field !== 'string') continue;
+    const rows = rv.all_indices;
+    const col = f => Array.from(rows.select(src.get_column(f)), v => v == null ? NaN : v);
+    for (const axis of ['x', 'y']) {
+      if (!g[axis].transform) continue;
+      out.push({source: src.name, axis: axis, x: col(g.x.field), y: col(g.y.field), x_field: g.x.field,
+                y_field: g.y.field, drawn: Array.from(rv.glyph['_' + axis], v => v == null ? NaN : v)}) } }
+  return out }
+"""
+
+
+def _same_transformed(page, expected, where: str) -> None:
+    """The coordinates a plot draws against numpy: infinities and NaN where numpy has them; otherwise within 2e-15
+    relative (Math.log and Math.pow against numpy's log and power may differ in the last bit)."""
+    page, expected = np.asarray(page, np.float64), np.asarray(expected, np.float64)
+    assert page.shape == expected.shape, f"{where}: {page.size} values drawn, {expected.size} expected"
+    fin = np.isfinite(expected)
+    same_special = (np.isnan(page) & np.isnan(expected)) | (~fin & (page == expected))
+    close = fin & (np.abs(page - expected) <= 2e-15 * np.maximum(1.0, np.abs(np.nan_to_num(expected))))
+    bad = np.flatnonzero(~(same_special | close))
+    assert bad.size == 0, (f"{where}: {bad.size} of {page.size} drawn values differ from numpy; the first (index, "
+                           f"drawn, numpy): {[(int(i), float(page[i]), float(expected[i])) for i in bad[:6]]}")
+
+
+@browser
+@pytest.mark.xfail(strict=True, raises=drv.KnownDefect, reason=TF_D1)
+@pytest.mark.feature("DISPLAY.axis_transform")
+def test_t21_the_tab_transform_draws_numpys_function_of_the_values(d1):
+    """T21 (group 8, audit finding C1). The tab Transform: each choice for Y (square root, log, log(1+y), the
+    log(1+epsilon y)/epsilon, 1/square root, y to the power exponentX, and y/x), then for X (square root, log and
+    x/y), then one for both; exponentX changed to 0.5 and 2, epsilonLog to 2. After each choice, on the tab shown at
+    load and on the tab histoXY, every plot whose X or Y is transformed draws numpy's function of the plotted column,
+    point by point (for y/x and x/y, of the point's two coordinates); no page error. Today a strict expected failure,
+    TF-D1: the first choice stops with a syntax error."""
+    p = d1.page
+    none = d1.cur["yAxisTransform"]                   # the choice "none", as the page's list shows it (at load)
+    assert none == d1.cur["xAxisTransform"] and none not in TRANSFORM_FUNCTIONS, ("precondition: X and Y at none", none)
+    with d1.case("T21"):
+        states = [dict(yAxisTransform=o) for o in TRANSFORM_FUNCTIONS if o != "lambda x,y: x/y"]
+        states += [dict(yAxisTransform="lambda x: x**exponentX", exponentX=0.5),
+                   dict(yAxisTransform="lambda x: x**exponentX", exponentX=2),
+                   dict(yAxisTransform="lambda x: log(1+epsilonLog*x)/epsilonLog", epsilonLog=2)]
+        states += [dict(yAxisTransform=none, xAxisTransform=o) for o in ("sqrt", "log", "lambda x,y: x/y")]
+        states += [dict(xAxisTransform="log", yAxisTransform="sqrt")]
+        seen = set()
+        for k, state in enumerate(states):
+            where = "T21 " + ", ".join(f"{a} {v!r}" for a, v in state.items())
+            n_errors = len(p.errors)
+            d1.set(where, **state)
+            if k == 0:
+                new = p.errors[n_errors:]
+                drv.known_defect(len(new) > 0 and all("Unexpected token 'return'" in e for e in new), TF_D1
+                                 + f"; here {len(new)} page errors after {where}",
+                                 explains=[r"^page error: pageerror: Unexpected token 'return'"])
+            chosen = {a: d1.cur[a + "AxisTransform"] for a in "xy"}
+            chosen = {a: (None if v == none else v) for a, v in chosen.items()}
+            eps, e = float(d1.cur["epsilonLog"]), float(d1.cur["exponentX"])
+            for tab in TRANSFORM_TABS:
+                p.click_tab(tab, which="first")
+                p.waited(f"{where}, tab {tab}")
+                plots = p.pg.evaluate(TRANSFORMED_JS)
+                for axis in ("x", "y"):
+                    if chosen[axis] is None:
+                        continue
+                    on_axis = [q for q in plots if q["axis"] == axis]
+                    assert on_axis, f"{where}, tab {tab}: no plot draws its {axis.upper()} through the transform"
+                    for q in on_axis:
+                        x, y = np.asarray(q["x"], float), np.asarray(q["y"], float)
+                        with np.errstate(all="ignore"):
+                            exp = TRANSFORM_FUNCTIONS[chosen[axis]](x if axis == "x" else y, x, y, eps, e)
+                        _same_transformed(q["drawn"], exp, f"{where}, tab {tab}, {q['source']} "
+                                                           f"{q[axis + '_field']} ({axis.upper()})")
+                        seen.add((tab, chosen[axis], axis))
+            assert not p.errors[n_errors:], f"{where}: page errors {p.errors[n_errors:][:3]}"
+        p.click_tab("Invariances", which="first")
+        expected = {(t, o, "y") for t in TRANSFORM_TABS for o in TRANSFORM_FUNCTIONS if o != "lambda x,y: x/y"}
+        expected |= {(t, o, "x") for t in TRANSFORM_TABS for o in ("sqrt", "log", "lambda x,y: x/y")}
+        assert seen == expected, f"precondition: every choice checked on both tabs; missing {sorted(expected - seen)}"
+
+
+@browser
+@pytest.mark.feature("HIST.profile_unbinned")
+@pytest.mark.feature("HIST.histogram_nd")
+def test_t22_the_z_maps_median_and_mean_per_cell_equal_numpy(d1):
+    """T22 (group 8, audit finding C6; Claude21's probe made permanent). The tabs histoXYNormZMedian and
+    histoXYNormZMean colour each (X, Y) cell by the median and the mean of Z in it: the profiles along Z of the 3D
+    histograms histoXYZData and histoXYZNormData. At load, with A in [3, 9], and with cat 1 and 3 and the ratio: every
+    cell's entries equal numpy exactly, its mean, standard deviation and both quantiles within 1e-12 (relative)."""
+    names = ["histoXYZData_2", "histoXYZNormData_2"]
+    with d1.case("T22"):
+        cells = {}
+        for label, kw in (("at load", {}), ("A [3, 9]", dict(A=(3.0, 9.0))),
+                          ("A [3, 9], cat 1 and 3, ratio", dict(A=(3.0, 9.0), cat=["1", "3"], diffFuncTransform="ratio"))):
+            where = f"T22 {label}"
+            if kw:
+                d1.set(where, **kw)
+            r = d1.page.read(prof=[(n, PROF2) for n in names], alias=["diffZ"])
+            d1.check(r, where, profs=names)
+            entries = r["prof:histoXYZData_2"]["entries"]
+            cells[label] = int((entries > 0).sum())
+            assert 0 < cells[label] < entries.size, f"precondition: {where}: some cells, not all, are occupied"
+        assert cells["A [3, 9]"] < cells["at load"], f"precondition: the cut empties some cells {cells}"
 
 
 # ------------------------------------------------------------------ group 8: the end of a test on the live page

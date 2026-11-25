@@ -655,6 +655,53 @@ def test_w17_the_histograms_of_a_variable_list(d2):
 
 
 @browser
+@pytest.mark.feature("HIST.histogram_1d")
+@pytest.mark.feature("HIST.histogram_nd")
+@pytest.mark.feature("DISPLAY.lazy_tabs")
+def test_w21_a_series_chosen_again_shows_the_current_cuts_bins_and_weights(d2):
+    """W21 (group 8, audit finding C8). A series of a list that was not chosen while the cuts, the bins and the
+    weights changed must show the current state when it is chosen again, not what it held before:
+    - the weights W and W2 (each equals numpy); W2 left out; A in [3, 9] and nbinsX 50; W2 chosen again: its 2D and 3D
+      histograms and the profile's three series equal numpy for the current state;
+    - the variable list varXMulti A, B and C (each equals numpy); C left out; A in [9.5, 18.5], nbinsX 40 and the
+      weight W1; C chosen again: its 1D histogram and its histogram against varY equal numpy for the current state.
+    No page error (the end of the test checks it)."""
+    with d2.case("W21"):
+        p = d2.page
+
+        def weights(where, chosen):
+            names = [f"histoXYData[{w}]" for w in chosen] + [f"histoXYZData[{w}]" for w in chosen]
+            r = p.read(hist=names, prof=[("histoXYData_1", PROF)])
+            d2.check(r, where, hists=names, profs=["histoXYData_1"])
+
+        def variables(where, chosen):
+            names = [(f"histo1DMulti_{v}", []) for v in chosen]
+            r = p.read(hist1=names, hist=[f"histoNDMultiX[{v}]" for v in chosen], stack=["histo1DMulti"])
+            d2.check(r, where, hist1=names, hists=[f"histoNDMultiX[{v}]" for v in chosen])
+            assert r["stack:histo1DMulti"]["active"] == list(chosen), r["stack:histo1DMulti"]
+
+        d2.set("W21 weights W and W2", weights=["W", "W2"])
+        weights("W21 weights W and W2", ["W", "W2"])
+        d2.set("W21 W2 left out", weights=["W"])
+        d2.set("W21 A [3, 9]", A=(3.0, 9.0))
+        d2.set("W21 nbinsX 50", nbinsX=50)
+        weights("W21 W alone, A [3, 9], nbinsX 50", ["W"])
+        d2.set("W21 W2 chosen again", weights=["W", "W2"])
+        weights("W21 W2 chosen again", ["W", "W2"])
+
+        d2.set("W21 back to no weight, all A, nbinsX 100", weights=["None"], A=FULL, nbinsX=100)
+        d2.set("W21 varXMulti A, B and C", varXMulti=["A", "B", "C"])
+        variables("W21 varXMulti A, B and C", ["A", "B", "C"])
+        d2.set("W21 C left out", varXMulti=["A", "B"])
+        d2.set("W21 A [9.5, 18.5]", A=(9.5, 18.5))
+        d2.set("W21 nbinsX 40", nbinsX=40)
+        d2.set("W21 weight W1", weights=["W1"])
+        variables("W21 varXMulti A and B, A [9.5, 18.5], nbinsX 40, W1", ["A", "B"])
+        d2.set("W21 C chosen again", varXMulti=["A", "B", "C"])
+        variables("W21 C chosen again", ["A", "B", "C"])
+
+
+@browser
 @pytest.mark.feature("HIST.histogram_nd")
 @pytest.mark.feature("HIST.profile_unbinned")
 def test_w18_a_multi_list_histogram_equals_the_templates_own(d2):

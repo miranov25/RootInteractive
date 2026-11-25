@@ -498,6 +498,16 @@ FEATURE_TAXONOMY = {
         "layer": "integration",
         "proof": "headless/test_headless_display.py",
     },
+    "DISPLAY.axis_transform": {
+        "name": "Axis transform (x_transform, y_transform; the template's tab Transform)",
+        "description": "A function of the plotted values chosen live for X or Y (square root, log, a lambda with a "
+                       "parameter, a lambda of both coordinates): every transformed plot draws numpy's function of "
+                       "its column, in Chromium (group 8)",
+        "priority": "P1",
+        "backends": ["browser"],
+        "layer": "integration",
+        "proof": "headless/test_headless_invariance_template.py",
+    },
 
     # =========================================================================
     # Alias Operations
