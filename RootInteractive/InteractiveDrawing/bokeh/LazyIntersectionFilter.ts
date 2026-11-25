@@ -55,8 +55,11 @@ function decode_8(counter: Int32Array, out: any[]){
 
 // Adapt booleans from old interface
 function pack_booleans(values: any[], out: Int32Array | null){
-  if(out == null || out.length <= values.length / 32){
-    out = new Int32Array((values.length / 32) + 1)
+  // PHASE_5 group 8 (WG-D3): as many words of 32 rows as the other filters give, ceil(n / 32); before, n / 32 + 1
+  // words, one more when n is a multiple of 32
+  const words = Math.ceil(values.length / 32)
+  if(out == null || out.length !== words){
+    out = new Int32Array(words)
   } else {
     out.fill(0)
   }
@@ -127,12 +130,16 @@ export class LazyIntersectionFilter extends RIFilter {
   }
 
   resize_counts(new_length: number){
-    if(this.counts == null || (this._vectorize && this.counts.length < new_length*8) || (!this._vectorize && this.counts.length < new_length*32)){
-      if(this._vectorize){
-        return this.counts = new Int32Array(new_length*8)
-      } else {
-        return this.counts = new Int32Array(new_length*32)
+    // PHASE_5 group 8 (WG-D3): the counts grow keeping what the filters already counted; before, they were replaced
+    // by new, empty ones, so a filter with more words than the others (a text query switched on after other cuts)
+    // dropped those cuts, and removing them later lost rows
+    const size = this._vectorize ? new_length*8 : new_length*32
+    if(this.counts == null || this.counts.length < size){
+      const grown = new Int32Array(size)
+      if(this.counts != null){
+        grown.set(this.counts)
       }
+      this.counts = grown
     }
     return this.counts
   }

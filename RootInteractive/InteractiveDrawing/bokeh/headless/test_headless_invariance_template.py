@@ -21,9 +21,9 @@ In plain words:
   normalized values are exactly 0, 1 or 2. Only Math.log in the browser and numpy's log may differ in the last bit:
   there the comparison allows 2e-15, and the histogram of such a column is predicted from the page's own values.
 
-- **Two defects found, each a strict expected failure with its exact result (H_BE2 and WG_D3 below):** T04, the
-  log-ratio of A+A against A, whose histogram the page refuses; T09, on a page just opened, the first text query
-  switched on after other cuts drops those cuts (the table has a multiple of 32 rows).
+- **Two defects found (H_BE2 and WG_D3 below), each a strict expected failure with its exact result until its fix in
+  group 8:** T04, the log-ratio of A+A against A, whose histogram the page refused; T09, on a page just opened, the
+  first text query switched on after other cuts dropped those cuts (the table has a multiple of 32 rows).
 
 - **Group 8 (PHASE_5 closure audit):** T21, the tab Transform (each choice for X and Y against numpy; it found TF_D1
   below); T22, the Z maps (the median and the mean of Z per cell); H1 and H2, the end of a
@@ -88,6 +88,7 @@ H_BE2 = ("H-BE2 (new, Group 7; decision needed): the live log-ratio of A+A again
          "not empty; the page refuses it (RangeError: its bin edges are not strictly increasing in binary64) and the "
          "normalized histograms are not drawn. numpy.histogram draws such a range (its 121 edges hold 5 distinct "
          "values). The NumPy rule of L-46 covers two equal ends only")
+# fixed in PHASE_5 group 8 (LazyIntersectionFilter.ts); its exact result is now a regression check in T09
 WG_D3 = ("WG-D3 (new, Group 7): on a page just opened whose table has a multiple of 32 rows (100,000, or the 500,000 of "
          "the example dashboards), the first text query switched on after other cuts drops those cuts: the selection "
          "becomes the query's rows alone, and removing the cuts later loses rows. Cause (LazyIntersectionFilter.ts): "
@@ -490,7 +491,6 @@ def test_t08_the_selection_grid_and_an_empty_selection(d1):
 
 
 @browser
-@pytest.mark.xfail(strict=True, raises=drv.KnownDefect, reason=WG_D3)
 @pytest.mark.feature("FILTER.intersection")
 @pytest.mark.feature("FILTER.text_query")
 def test_t09_the_order_of_cuts_and_their_removal(d1):
@@ -498,7 +498,8 @@ def test_t09_the_order_of_cuts_and_their_removal(d1):
     cat 0 and 2, and the query `return B > 4` (the first query switched on on this page): applied in one order and
     removed in another, then applied in the reverse order: every intermediate state equals pandas row by row; both
     orders end with the same rows; with all removed, the end of the test checks the page at load exactly.
-    Today a strict expected failure, WG-D3: with the query, the page selects exactly the query's rows alone."""
+    WG-D3 (with the query, the page selected exactly the query's rows alone) was fixed in group 8 and is now a
+    regression check."""
     d1.page.reopen()
     with d1.case("T09"):
         query = ("return B > 4", lambda t: t["B"] > 4)
@@ -511,13 +512,10 @@ def test_t09_the_order_of_cuts_and_their_removal(d1):
                 r = d1.page.read(hist=["histoXYData"])
                 if k == "query" and order[0] == "A":
                     alone = np.asarray(query[1](d1.t), bool)
-                    drv.known_defect(d1.n % 32 == 0 and np.array_equal(r["mask"], alone)
-                                     and not np.array_equal(alone, d1.mask()),
-                                     WG_D3 + f"; here {int(r['mask'].sum())} rows selected = the query alone, pandas "
-                                     f"{int(d1.mask().sum())} with the three cuts",
-                                     # what WG-D3 leaves at the end of the test: with the cuts removed, rows are lost,
-                                     # so the selection and what is computed from it differ from the load (group 8)
-                                     explains=[r"^array (mask|hist:|prof:)"])
+                    drv.regression(d1.n % 32 == 0 and np.array_equal(r["mask"], alone)
+                                   and not np.array_equal(alone, d1.mask()),
+                                   WG_D3 + f"; here {int(r['mask'].sum())} rows selected = the query alone, pandas "
+                                   f"{int(d1.mask().sum())} with the three cuts")
                 d1.check(r, f"T09 order {order}, after adding {k}", hists=["histoXYData"])
             final[tuple(order)] = r["mask"]
             for k in removal:
