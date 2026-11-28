@@ -74,28 +74,44 @@ def selection(t, ranges: Dict[str, Sequence[float]], lists: Dict[str, Sequence],
     return keep
 
 
+def numpy_range(lo: float, hi: float, nbins: int = None) -> tuple:
+    """The page's rule for a range, automatic or given (HistogramBinEdges.ts numpyRange): equal finite ends give
+    NumPy's [v - 0.5, v + 0.5] (L-46); with `nbins`, a finite, ordered range so narrow that numpy.linspace's nbins + 1
+    edges are not strictly increasing is treated like two equal ends, around its middle m = lo + (hi - lo) / 2 (PHASE_5
+    group 8, H-BE2, decision AD-G7-2). Other ranges unchanged. Group 8 revision 1 (review finding P3-4): the same
+    rule for a given range, as the page applies it."""
+    lo, hi = float(lo), float(hi)
+    if lo == hi and np.isfinite(lo):
+        return lo - 0.5, hi + 0.5
+    if (nbins is not None and np.isfinite(lo) and np.isfinite(hi) and lo < hi and np.isfinite(hi - lo)
+            and not np.all(np.diff(np.linspace(lo, hi, int(nbins) + 1)) > 0)):
+        middle = lo + (hi - lo) / 2
+        return middle - 0.5, middle + 0.5
+    return lo, hi
+
+
 def axis_range(values, mask, nbins: int = None) -> tuple:
-    """The automatic range of the selected rows: [min, max]; [0, 1] without a finite value; equal ends give NumPy's
-    [v - 0.5, v + 0.5] (L-46); with `nbins`, a range so narrow that numpy.linspace's nbins + 1 edges are not strictly
-    increasing is treated like two equal ends, around its middle (PHASE_5 group 8, H-BE2, decision AD-G7-2)."""
+    """The automatic range of the selected rows: [min, max]; [0, 1] without a finite value; then the page's rule
+    (numpy_range)."""
     v = np.asarray(values, np.float64)[np.asarray(mask, bool)]
     v = v[np.isfinite(v)]
     if v.size == 0:
         return 0.0, 1.0
-    lo, hi = float(v.min()), float(v.max())
-    if lo == hi:
-        return lo - 0.5, hi + 0.5
-    if nbins is not None and not np.all(np.diff(np.linspace(lo, hi, int(nbins) + 1)) > 0):
-        middle = lo + (hi - lo) / 2
-        return middle - 0.5, middle + 0.5
-    return lo, hi
+    return numpy_range(float(v.min()), float(v.max()), nbins)
+
+
+def _ranges(columns, nbins, mask, ranges) -> list:
+    """The range of each axis: the given one, else the automatic one; both under the page's rule (numpy_range)."""
+    if ranges is None:
+        return [axis_range(c, mask, nb) for c, nb in zip(columns, nbins)]
+    return [numpy_range(lo, hi, nb) for (lo, hi), nb in zip(ranges, nbins)]
 
 
 def histogram(columns: Sequence, nbins: Sequence[int], mask, weights=None, ranges=None) -> dict:
     """Edges and counts (first axis fastest) of the page's histogram of `columns` on the selected rows; with
     `weights`, the sums of the weights (the range does not depend on the weights). `ranges`: the fixed range of each
     axis, as the page declares it (the ToyMC page); without it, the automatic range of the selected rows."""
-    ranges = [tuple(r) for r in ranges] if ranges is not None else [axis_range(c, mask, nb) for c, nb in zip(columns, nbins)]
+    ranges = _ranges(columns, nbins, mask, ranges)
     edges = [H.canonical_edges(int(nb), lo, hi) for nb, (lo, hi) in zip(nbins, ranges)]
     count = H.counts([np.asarray(c, np.float64) for c in columns], [int(x) for x in nbins], ranges, mask=mask,
                      weights=weights)
@@ -118,7 +134,7 @@ def profile(columns: Sequence, nbins: Sequence[int], mask, axis: int, quantiles:
     are not computed (their weighted rule is left to compilation time, decision DEC-30): NaN. `ranges`: fixed ranges,
     as in `histogram`."""
     nbins = [int(x) for x in nbins]
-    ranges = [tuple(r) for r in ranges] if ranges is not None else [axis_range(c, mask, nb) for c, nb in zip(columns, nbins)]
+    ranges = _ranges(columns, nbins, mask, ranges)
     idx = _bins(columns, nbins, ranges)
     inside = np.asarray(mask, bool).copy()
     for b in idx:

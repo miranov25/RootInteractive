@@ -1225,13 +1225,13 @@ def test_the_profile_oracle_on_a_hand_checked_cell():
     assert np.isclose(p["quantile_0"][0], 3.1, rtol=1e-15) and p["quantile_1"][0] == 7.0
 
 
+# fixed in group 8 revision 1 (invariance_oracle.numpy_range); now a regression check
 ORACLE_R1 = ("ORACLE-R1 (group 8 revision 1, review finding P3-4 of Claude21.RI): the invariance oracle applies the "
              "narrow-range rule (decision AD-G7-2) to the automatic range only, not to a range given to it; the page "
              "applies it to both (HistoNdCDS.ts, HistogramCDS.ts)")
 
 
 @pytest.mark.headless_unit
-@pytest.mark.xfail(strict=True, raises=drv.KnownDefect, reason=ORACLE_R1)
 def test_the_oracle_applies_the_narrow_range_rule_to_a_given_range():
     """A range given to the oracle, a few float steps wide (here [1, 1 + 2 float steps], 120 bins), is treated as the
     page treats it: [m - 0.5, m + 0.5] around its middle m, the same as for the automatic range of the same values."""
@@ -1241,7 +1241,7 @@ def test_the_oracle_applies_the_narrow_range_rule_to_a_given_range():
     try:
         given = O.histogram([v], [120], mask, ranges=[(float(v.min()), float(v.max()))])
     except ValueError as exc:
-        drv.known_defect("not strictly increasing" in str(exc) or "increasing" in str(exc), ORACLE_R1 + f"; here {exc}")
+        drv.regression("increasing" in str(exc), ORACLE_R1 + f"; here {exc}")
         raise
     np.testing.assert_array_equal(given["edges"][0], auto["edges"][0])
     np.testing.assert_array_equal(given["count"], auto["count"])
