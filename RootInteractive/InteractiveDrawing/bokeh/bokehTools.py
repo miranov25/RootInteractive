@@ -1773,7 +1773,8 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                 if variables_dict['errX'] is not None:
                     if isinstance(variables_dict['errX'], dict):
                         if x_transform:
-                            barLower, barUpper = errorBarWidthAsymmetric((variables_dict['errX'],variables_dict['errX']), variables_dict['X'], cds_used, x_transform_parsed, paramDict)
+                            barLower, barUpper = errorBarWidthAsymmetric((variables_dict['errX'],variables_dict['errX']), variables_dict['X'], cds_used, x_transform_parsed, paramDict,
+                                                                         varOther=variables_dict['Y'], orientation=0)
                             errorX = Quad(top=dataSpecY, bottom=dataSpecY, left=barLower, right=barUpper, line_color=color)                          
                         else:
                             errWidthX = errorBarWidthTwoSided(variables_dict['errX'], paramDict)
@@ -1785,13 +1786,15 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                 if variables_dict['errY'] is not None:
                     if isinstance(variables_dict['errY'], dict):
                         if y_transform:
-                            barLower, barUpper = errorBarWidthAsymmetric((variables_dict['errY'],variables_dict['errY']), variables_dict['Y'], cds_used, y_transform_parsed, paramDict)
+                            barLower, barUpper = errorBarWidthAsymmetric((variables_dict['errY'],variables_dict['errY']), variables_dict['Y'], cds_used, y_transform_parsed, paramDict,
+                                                                         varOther=variables_dict['X'], orientation=1)
                             errorY = Quad(top=barUpper, bottom=barLower, left=dataSpecX, right=dataSpecX, line_color=color)
                         else:
                             errWidthY = errorBarWidthTwoSided(variables_dict['errY'], paramDict)
                             errorY = HBar(left=dataSpecX, right=dataSpecX, height=errWidthY, y=varNameY, line_color=color)
                     elif isinstance(variables_dict['errY'], tuple):
-                        barLower, barUpper = errorBarWidthAsymmetric(variables_dict['errY'], variables_dict['Y'], cds_used, y_transform_parsed, paramDict)
+                        barLower, barUpper = errorBarWidthAsymmetric(variables_dict['errY'], variables_dict['Y'], cds_used, y_transform_parsed, paramDict,
+                                                                     varOther=variables_dict['X'], orientation=1)
                         errorY = Quad(top=barUpper, bottom=barLower, left=dataSpecX, right=dataSpecX, line_color=color)
                     figureI.add_glyph(cds_used, errorY)
                 if 'tooltips' in optionLocal and cds_names[i] is None:
@@ -2413,8 +2416,33 @@ def errorBarWidthTwoSided(varError: dict, paramDict: dict, transform=None):
         return {"field": paramDict[varError["name"]]["value"], "transform": transform}
     return {"field": varError["name"], "transform": transform}
 
-def errorBarWidthAsymmetric(varError: tuple, varX: dict, data_source, transform=None, paramDict = None):
+def _errorBarFunction(option: dict, sign: str, orientation: int) -> str:
+    """PHASE_5 group 8 revision 1 (TF-D2): the body of an error bar's end under an axis transform. A function of one
+    value gets the plotted value plus or minus the error; a function of both coordinates (a lambda x,y) gets the
+    point's (X, Y) in this order, as the points themselves (make_transform), with the error on the bar's own axis:
+    orientation 1 (a bar along Y) f(X, Y +- err), orientation 0 (a bar along X) f(X +- err, Y). Before, it got one
+    value, its y was undefined, and no bar was drawn."""
+    implementation = option["implementation"]
+    if option.get("n_args", 1) == 2:
+        point = f"(other[i], x{sign}xs[i])" if orientation == 1 else f"(x{sign}xs[i], other[i])"
+        return f"""
+                const column = [...source.get_column(key)]
+                const other = source.get_column(other_key)
+                return column.map((x, i) => ({implementation}){point})
+            """
+    return f"""
+                const column = [...source.get_column(key)]
+                return column.map((x, i) => {implementation}(x{sign}xs[i]))
+            """
+
+
+def errorBarWidthAsymmetric(varError: tuple, varX: dict, data_source, transform=None, paramDict = None, varOther=None,
+                            orientation=1):
+    """The two ends of an error bar around the plotted column varX. varOther: the column of the other axis (the
+    point's other coordinate), needed by a transform of both coordinates; orientation: 1 for a bar along Y, 0 along X
+    (group 8 revision 1)."""
     varNameX = varX["name"]
+    other_key = varOther["name"] if varOther is not None else None
     # This JS callback can be optimized if needed
     if paramDict is None:
         paramDict = {}
@@ -2436,15 +2464,11 @@ def errorBarWidthAsymmetric(varError: tuple, varX: dict, data_source, transform=
             if iOption is None:
                 continue
             iParameters = iOption.get("parameters", {})
-            transform_lower_i = CustomJSTransform(args={"source":data_source, "key":varNameX, **iParameters}, v_func=f"""
-                const column = [...source.get_column(key)]
-                return column.map((x, i) => {iOption["implementation"]}(x-xs[i]))
-            """)
+            transform_lower_i = CustomJSTransform(args={"source":data_source, "key":varNameX, "other_key":other_key,
+                                                        **iParameters}, v_func=_errorBarFunction(iOption, "-", orientation))
             options_lower[i] = transform_lower_i
-            transform_upper_i = CustomJSTransform(args={"source":data_source, "key":varNameX, **iParameters}, v_func=f"""
-                const column = [...source.get_column(key)]
-                return column.map((x, i) => {iOption["implementation"]}(x+xs[i]))
-            """)
+            transform_upper_i = CustomJSTransform(args={"source":data_source, "key":varNameX, "other_key":other_key,
+                                                        **iParameters}, v_func=_errorBarFunction(iOption, "+", orientation))
             options_upper[i] = transform_upper_i
             for j in iParameters:
                 paramDict[j]["subscribed_events"].append(["value", CustomJS(args={"mapper_lower":transform_lower_i, "mapper_upper":transform_upper_i,
@@ -2474,15 +2498,9 @@ def errorBarWidthAsymmetric(varError: tuple, varX: dict, data_source, transform=
         """)])
     else:
         args = transform["parameters"].copy()
-        args.update({"source":data_source, "key":varNameX})
-        transform_lower = CustomJSTransform(args=args, v_func=f"""
-            const column = [...source.get_column(key)]
-            return column.map((x, i) => {transform["implementation"]}(x-xs[i]))
-        """)
-        transform_upper = CustomJSTransform(args=args, v_func=f"""
-            const column = [...source.get_column(key)]
-            return column.map((x, i) => {transform["implementation"]}(x+xs[i]))
-        """)        
+        args.update({"source":data_source, "key":varNameX, "other_key":other_key})
+        transform_lower = CustomJSTransform(args=args, v_func=_errorBarFunction(transform, "-", orientation))
+        transform_upper = CustomJSTransform(args=args, v_func=_errorBarFunction(transform, "+", orientation))
         for j in transform["parameters"]:
             if j in paramDict:
                 paramDict[j]["subscribed_events"].append(["value", CustomJS(args={"mapper":transform_lower, "param":j}, code="""

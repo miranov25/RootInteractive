@@ -857,7 +857,8 @@ def _same_transformed(page, expected, where: str) -> None:
     assert page.shape == expected.shape, f"{where}: {page.size} values drawn, {expected.size} expected"
     fin = np.isfinite(expected)
     same_special = (np.isnan(page) & np.isnan(expected)) | (~fin & (page == expected))
-    close = fin & (np.abs(page - expected) <= 2e-15 * np.maximum(1.0, np.abs(np.nan_to_num(expected))))
+    with np.errstate(invalid="ignore"):                     # infinity minus infinity where both are infinite
+        close = fin & (np.abs(page - expected) <= 2e-15 * np.maximum(1.0, np.abs(np.nan_to_num(expected))))
     bad = np.flatnonzero(~(same_special | close))
     assert bad.size == 0, (f"{where}: {bad.size} of {page.size} drawn values differ from numpy; the first (index, "
                            f"drawn, numpy): {[(int(i), float(page[i]), float(expected[i])) for i in bad[:6]]}")
@@ -941,6 +942,7 @@ def test_t22_the_z_maps_median_and_mean_per_cell_equal_numpy(d1):
 
 
 # ------------------------------------------------------------------ group 8 revision 1: error bars under the tab Transform
+# fixed in group 8 revision 1 (bokehTools.py errorBarWidthAsymmetric); now a regression check in T23
 TF_D2 = ("TF-D2 (new, group 8 revision 1, review finding P2-3 of Claude21.RI): with a function of both coordinates in "
          "the tab Transform (Y \"lambda x,y: y/x\"), no error bar is drawn: top and bottom are NaN. The error bars are "
          "built apart from the points (errorBarWidthAsymmetric in bokehTools.py), which calls the function with one "
@@ -974,20 +976,20 @@ def _bars_differ(page, expected) -> list:
     if page.shape != expected.shape:
         return [("shape", page.size, expected.size)]
     fin = np.isfinite(expected)
-    ok = (np.isnan(page) & np.isnan(expected)) | (~fin & (page == expected)) | (
-        fin & (np.abs(page - expected) <= 2e-15 * np.maximum(1.0, np.abs(np.nan_to_num(expected)))))
+    with np.errstate(invalid="ignore"):                     # infinity minus infinity where both are infinite
+        ok = (np.isnan(page) & np.isnan(expected)) | (~fin & (page == expected)) | (
+            fin & (np.abs(page - expected) <= 2e-15 * np.maximum(1.0, np.abs(np.nan_to_num(expected)))))
     return [(int(i), float(page[i]), float(expected[i])) for i in np.flatnonzero(~ok)]
 
 
 @browser
-@pytest.mark.xfail(strict=True, raises=drv.KnownDefect, reason=TF_D2)
 @pytest.mark.feature("DISPLAY.axis_transform")
 def test_t23_the_error_bars_follow_the_y_transform(d1):
     """T23 (group 8 revision 1; Claude21.RI's review probe made permanent). The profiles of the tab histoXY are drawn
     with vertical error bars, mean ± std/sqrt(entries). For each choice for Y of the tab Transform (the six functions
     of one value, exponentX 2, epsilonLog 2, none, then y/x), every error bar of the shown tabs goes from f(Y − err) to
     f(Y + err), against numpy; for y/x, from (Y − err)/X to (Y + err)/X (x is the point's X, as for the points, T21).
-    Today a strict expected failure, TF-D2: for y/x no bar is drawn."""
+    TF-D2 (for y/x no bar was drawn) was fixed in group 8 revision 1 and is now a regression check."""
     p = d1.page
     none = d1.cur["yAxisTransform"]
     one = [o for o in TRANSFORM_FUNCTIONS if not o.startswith("lambda x,y")]
@@ -1026,8 +1028,8 @@ def test_t23_the_error_bars_follow_the_y_transform(d1):
                                 and not np.isfinite(b["bottom"]).any())
                 compared += 1
             if wrong and chosen.startswith("lambda x,y"):
-                drv.known_defect(all(lost), TF_D2 + f"; here {len(wrong)} of {len(bars)} bar sets lost, "
-                                 f"{compared} bar sets compared before")
+                drv.regression(all(lost), TF_D2 + f"; here {len(wrong)} of {len(bars)} bar sets lost, "
+                               f"{compared} bar sets compared before")
             assert not wrong, f"{where}: " + "; ".join(wrong[:4])
         p.click_tab("Invariances", which="first")
         assert compared >= 9 * 2, f"precondition: bar sets compared {compared}"
