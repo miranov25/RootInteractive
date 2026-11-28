@@ -461,9 +461,13 @@ class Page:
             dirty = self.restore()
         except Exception as exc:                                    # the restore itself failed
             dirty = [f"the restore failed: {exc}"]
+        # the test's page errors are taken before the page may be opened again: a page opened again starts a new,
+        # empty list (group 8 revision 1, review findings G8-F1 and P2-1, HARNESS-H3)
+        new = ["page error: " + e for e in self.errors[n_errors:] if not any(re.search(p, e) for p in allowed_errors)]
         if dirty or os.environ.get("RI_INVARIANCE_FRESH_PAGE") == "1":
             self.reopen()                       # RI_INVARIANCE_FRESH_PAGE=1: every test on a page opened again
-        new = ["page error: " + e for e in self.errors[n_errors:] if not any(re.search(p, e) for p in allowed_errors)]
+            # an error of the page opened again, while it loads, is a problem too (no test action explains it)
+            new += ["page error: (the page opened again) " + e for e in self.errors]
         self.timings.append({"test": name, "state": "(whole test)", "wall_s": round(time.perf_counter() - t0, 3)})
         self.test = "between tests"
         problems = dirty + new

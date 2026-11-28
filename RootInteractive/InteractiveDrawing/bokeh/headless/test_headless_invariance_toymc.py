@@ -100,8 +100,9 @@ def open_ended(cuts: dict) -> dict:
             for name, (lo, hi) in cuts.items()}
 
 
-# the page errors J18 accepts: those TQ-D7 itself produces (the query's first name the joined table does not hold)
-J18_ALLOWED = [r"ReferenceError: \w+ is not defined"]
+# the page errors J18 accepts: only those TQ-D7 itself produces, the query's names the table it is evaluated on does not
+# hold (group 8 revision 1, review finding G8-F2: before, any missing name was accepted)
+J18_ALLOWED = [r"^console\.error: ReferenceError: (trk_pt|coll_vz) is not defined"]
 J18_ALLOWS_TOO_MUCH = ("J18-ALLOWED (group 8 revision 1, review finding G8-F2 of GPT32.RI): J18 accepts any page "
                        "error 'ReferenceError: <name> is not defined', so a missing name unrelated to TQ-D7 passes too")
 
@@ -779,7 +780,6 @@ def test_j18_a_text_query_on_a_join_selects_its_rows(d3_query):
 
 
 @browser
-@pytest.mark.xfail(strict=True, raises=drv.KnownDefect, reason=J18_ALLOWS_TOO_MUCH)
 @pytest.mark.feature("FILTER.text_query")
 def test_j18_control_an_unrelated_missing_name_is_not_accepted(d3_query):
     """The negative control of J18's accepted errors (review finding G8-F2): on J18's page, a page error of the same
@@ -797,7 +797,7 @@ def test_j18_control_an_unrelated_missing_name_is_not_accepted(d3_query):
         out = exc
     finally:
         del page.notes[n:], page.expected_notes[m:]
-    drv.known_defect(out is None, J18_ALLOWS_TOO_MUCH)
+    drv.regression(out is None, J18_ALLOWS_TOO_MUCH)
     assert "OTHER_UNRELATED_SYMBOL" in str(out), str(out)
 
 @browser

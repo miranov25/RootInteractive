@@ -199,13 +199,13 @@ def _leaves_the_selection_wrong(p):
     raise drv.KnownDefect("XX-D1 (a registered defect that leaves the selection wrong)", explains=[r"^array mask$"])
 
 
+# fixed in group 8 revision 1 (Page.case takes the test's page errors before the page is opened again)
 HARNESS_H3 = ("HARNESS-H3 (group 8 revision 1, review findings G8-F1 and P2-1): when the end of a test opens the page "
               "again, the page errors the test produced are lost (the page opened again starts a new, empty list), so a "
               "new error next to a registered defect that explains the page left different stays hidden")
 
 
 @pytest.mark.headless_unit
-@pytest.mark.xfail(strict=True, raises=drv.KnownDefect, reason=HARNESS_H3)
 def test_h3_a_new_page_error_is_reported_when_the_page_is_opened_again():
     """The test throws a new, unrelated page error, then meets its registered defect, which explains the one array it
     leaves different; the page is opened again. The test must be an ordinary failure that names the new error; the
@@ -216,13 +216,12 @@ def test_h3_a_new_page_error_is_reported_when_the_page_is_opened_again():
     page = StandIn()
     out = _outcome(page, body)
     assert page.reopened == 1, "precondition: the page left different is opened again"
-    drv.known_defect(type(out) is drv.KnownDefect, HARNESS_H3 + "; here on the stand-in page")
+    drv.regression(type(out) is drv.KnownDefect, HARNESS_H3 + "; here on the stand-in page")
     assert type(out) is AssertionError and "an unrelated new error" in str(out), repr(out)
     assert "mask" not in str(out).split("also found")[1].split("The registered defect")[0], str(out)
 
 
 @pytest.mark.headless_unit
-@pytest.mark.xfail(strict=True, raises=drv.KnownDefect, reason=HARNESS_H3)
 def test_h3_an_ordinary_failure_on_a_page_opened_again_still_names_its_page_errors():
     """A test that leaves the page different without a registered defect fails; its message also names the page
     errors the test produced, although the page is opened again (review finding P2-1, case 3)."""
@@ -233,5 +232,5 @@ def test_h3_an_ordinary_failure_on_a_page_opened_again_still_names_its_page_erro
     page = StandIn()
     out = _outcome(page, body)
     assert page.reopened == 1 and isinstance(out, AssertionError), repr(out)
-    drv.known_defect("an unrelated new error" not in str(out), HARNESS_H3 + "; here an ordinary failure, no error named")
+    drv.regression("an unrelated new error" not in str(out), HARNESS_H3 + "; here an ordinary failure, no error named")
     assert "an unrelated new error" in str(out), str(out)

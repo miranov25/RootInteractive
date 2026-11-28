@@ -1099,13 +1099,13 @@ def test_h2_on_the_page_a_tab_that_does_not_come_back_fails_the_test(d1):
     assert out is not None and "Invariances" in str(out), repr(out)
 
 
+# fixed in group 8 revision 1 (Page.case); now a regression check
 HARNESS_H3 = ("HARNESS-H3 (group 8 revision 1, review findings G8-F1 and P2-1): when the end of a test opens the page "
               "again, the page errors the test produced are lost (the page opened again starts a new, empty list), so a "
               "new error next to a registered defect that explains the page left different stays hidden")
 
 
 @browser
-@pytest.mark.xfail(strict=True, raises=drv.KnownDefect, reason=HARNESS_H3)
 def test_h3_on_the_page_a_new_page_error_is_reported_when_the_page_is_opened_again(d1):
     """H3 on the live page (Claude21.RI's review probe made permanent): a test throws a new, unrelated page error, then
     meets its registered defect, which explains the one array it leaves different; the end of the test opens the page
@@ -1128,7 +1128,7 @@ def test_h3_on_the_page_a_new_page_error_is_reported_when_the_page_is_opened_aga
             out = exc
         finally:
             p.__dict__.pop("fingerprint", None)                     # the class method again
-    drv.known_defect(type(out) is drv.KnownDefect, HARNESS_H3 + "; here on the D1 page, the page opened again")
+    drv.regression(type(out) is drv.KnownDefect, HARNESS_H3 + "; here on the D1 page, the page opened again")
     assert type(out) is AssertionError and "H3: an unrelated page error" in str(out), repr(out)
 
 
