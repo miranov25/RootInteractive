@@ -101,3 +101,28 @@ def test_h_be2_a_range_a_few_float_steps_wide_is_drawn_around_its_middle(node_se
     if values is NARROW:
         middle = lo + (hi - lo) / 2
         assert rng == (middle - 0.5, middle + 0.5) and want_count.sum() == values.size, (rng, want_count.sum())
+
+
+def _one_step_apart(around: float) -> np.ndarray:
+    a = float(around)
+    return np.array([a, np.nextafter(a, np.inf), np.nextafter(np.nextafter(a, np.inf), np.inf)])
+
+
+@_node
+@pytest.mark.feature("HIST.histogram_1d")
+@pytest.mark.feature("HIST.histogram_nd")
+@pytest.mark.parametrize("around", [1e15, 1e16, 1e18], ids=["1e15", "1e16", "1e18_timestamps_in_ns"])
+def test_h_be2_the_limit_a_range_too_narrow_even_around_its_middle_is_refused_by_name(node_session, tmp_path, around):
+    """The stated limit of the narrow-range rule (group 8 revision 1, review finding G8-F3 of GPT33.RI; the Architect's
+    choice: state the limit). Where a float step is as large as the widening (values near 1e15 and above, with 120
+    bins), [m - 0.5, m + 0.5] has no strictly increasing edges either, or rounds to one value. Both histogram models
+    then refuse the range by name (a RangeError naming the histogram), as they did before group 8; numpy's own rule
+    for two equal ends fails the same way there. A value range so narrow at such magnitudes is not supported."""
+    values = _one_step_apart(around)
+    lo, hi = float(values.min()), float(values.max())
+    m = lo + (hi - lo) / 2
+    with pytest.raises(ValueError):                    # precondition: no strictly increasing edges, even around m
+        H.canonical_edges(NBINS, m - 0.5, m + 0.5)
+    got = _read(node_session, tmp_path, values, None)
+    for name, g in got.items():
+        assert "error" in g and "RangeError" in g["error"] and name in g["error"], (name, g)

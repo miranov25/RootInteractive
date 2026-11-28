@@ -100,6 +100,11 @@ def open_ended(cuts: dict) -> dict:
             for name, (lo, hi) in cuts.items()}
 
 
+# the page errors J18 accepts: those TQ-D7 itself produces (the query's first name the joined table does not hold)
+J18_ALLOWED = [r"ReferenceError: \w+ is not defined"]
+J18_ALLOWS_TOO_MUCH = ("J18-ALLOWED (group 8 revision 1, review finding G8-F2 of GPT32.RI): J18 accepts any page "
+                       "error 'ReferenceError: <name> is not defined', so a missing name unrelated to TQ-D7 passes too")
+
 def noise_expected(values: np.ndarray, name: str, mask: np.ndarray) -> dict:
     """A noise histogram (NOISE_HISTOGRAMS) as numpy bins the given values on the selected rows: the expected edges of
     its fixed range, and every bin's count (group 8, audit finding C5)."""
@@ -748,7 +753,7 @@ def test_j18_a_text_query_on_a_join_selects_its_rows(d3_query):
     keep = (pt > 1) & (vz > 0)
     _, _, nbins, lo, hi = dash.HISTOGRAMS["hTrkPt"][:5]
     expected = H.counts([pt], [nbins], [(lo, hi)], mask=keep)
-    with page.case("J18", allowed_errors=[r"ReferenceError: \w+ is not defined"]):
+    with page.case("J18", allowed_errors=J18_ALLOWED):
         field = page.pg.locator("textarea").first
         try:
             field.click()
@@ -771,6 +776,29 @@ def test_j18_a_text_query_on_a_join_selects_its_rows(d3_query):
             field.press("Enter")
             page.waited("J18 the field emptied again")
 
+
+
+@browser
+@pytest.mark.xfail(strict=True, raises=drv.KnownDefect, reason=J18_ALLOWS_TOO_MUCH)
+@pytest.mark.feature("FILTER.text_query")
+def test_j18_control_an_unrelated_missing_name_is_not_accepted(d3_query):
+    """The negative control of J18's accepted errors (review finding G8-F2): on J18's page, a page error of the same
+    kind as TQ-D7's but naming another symbol (OTHER_UNRELATED_SYMBOL) must make the test an ordinary failure that
+    names it. J18 accepts only the error TQ-D7 itself produces."""
+    page, _ = d3_query
+    out = None
+    n, m = len(page.notes), len(page.expected_notes)
+    try:
+        with page.case("J18 control", allowed_errors=J18_ALLOWED):
+            page.pg.evaluate("() => console.error('ReferenceError: OTHER_UNRELATED_SYMBOL is not defined')")
+            page.waited("J18 control: an unrelated missing name")
+            assert any("OTHER_UNRELATED_SYMBOL" in e for e in page.errors), "precondition: the error is logged"
+    except AssertionError as exc:
+        out = exc
+    finally:
+        del page.notes[n:], page.expected_notes[m:]
+    drv.known_defect(out is None, J18_ALLOWS_TOO_MUCH)
+    assert "OTHER_UNRELATED_SYMBOL" in str(out), str(out)
 
 @browser
 @pytest.mark.feature("JOIN.recursive")

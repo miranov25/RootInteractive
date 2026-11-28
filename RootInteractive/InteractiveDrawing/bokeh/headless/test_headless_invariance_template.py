@@ -44,6 +44,7 @@ the comparisons catch wrong answers.
 from __future__ import annotations
 
 import json
+import re
 import os
 import subprocess
 import sys
@@ -939,6 +940,99 @@ def test_t22_the_z_maps_median_and_mean_per_cell_equal_numpy(d1):
         assert cells["A [3, 9]"] < cells["at load"], f"precondition: the cut empties some cells {cells}"
 
 
+# ------------------------------------------------------------------ group 8 revision 1: error bars under the tab Transform
+TF_D2 = ("TF-D2 (new, group 8 revision 1, review finding P2-3 of Claude21.RI): with a function of both coordinates in "
+         "the tab Transform (Y \"lambda x,y: y/x\"), no error bar is drawn: top and bottom are NaN. The error bars are "
+         "built apart from the points (errorBarWidthAsymmetric in bokehTools.py), which calls the function with one "
+         "value only, so y is undefined. Older than group 8")
+ERROR_BARS_JS = r"""
+() => {
+  // every error bar (a Quad whose top goes through a transform) of the shown tabs: the plotted column it is drawn
+  // around, the error column, the point's X, and the top and bottom the glyph holds after the transform (BokehJS:
+  // _top, _bottom). From Claude21.RI's review probe of group 8.
+  const out = [];
+  for (const rv of Bokeh.index.query(v => v.model.type === 'GlyphRenderer')) {
+    const m = rv.model, g = m.glyph, src = m.data_source;
+    if (g.type !== 'Quad' || !g.top || !g.top.transform || typeof g.top.field !== 'string') continue;
+    const T = g.top.transform;
+    const inner = T.args && T.args.options ? T.args.options[String(T.args.current)] : T;
+    const key = inner && inner.args ? inner.args.key : null;
+    if (key == null) continue;
+    const rows = rv.all_indices;
+    const col = f => Array.from(rows.select(src.get_column(f)), v => v == null ? NaN : v);
+    const xf = g.left && typeof g.left.field === 'string' ? g.left.field : null;
+    out.push({source: src.name, key: key, err: g.top.field, x: xf == null ? null : col(xf), y: col(key),
+              e: col(g.top.field), top: Array.from(rv.glyph._top, v => v == null ? NaN : v),
+              bottom: Array.from(rv.glyph._bottom, v => v == null ? NaN : v)}) }
+  return out }
+"""
+
+
+def _bars_differ(page, expected) -> list:
+    """The bars where the drawn value differs from numpy (as _same_transformed, returned instead of asserted)."""
+    page, expected = np.asarray(page, np.float64), np.asarray(expected, np.float64)
+    if page.shape != expected.shape:
+        return [("shape", page.size, expected.size)]
+    fin = np.isfinite(expected)
+    ok = (np.isnan(page) & np.isnan(expected)) | (~fin & (page == expected)) | (
+        fin & (np.abs(page - expected) <= 2e-15 * np.maximum(1.0, np.abs(np.nan_to_num(expected)))))
+    return [(int(i), float(page[i]), float(expected[i])) for i in np.flatnonzero(~ok)]
+
+
+@browser
+@pytest.mark.xfail(strict=True, raises=drv.KnownDefect, reason=TF_D2)
+@pytest.mark.feature("DISPLAY.axis_transform")
+def test_t23_the_error_bars_follow_the_y_transform(d1):
+    """T23 (group 8 revision 1; Claude21.RI's review probe made permanent). The profiles of the tab histoXY are drawn
+    with vertical error bars, mean ± std/sqrt(entries). For each choice for Y of the tab Transform (the six functions
+    of one value, exponentX 2, epsilonLog 2, none, then y/x), every error bar of the shown tabs goes from f(Y − err) to
+    f(Y + err), against numpy; for y/x, from (Y − err)/X to (Y + err)/X (x is the point's X, as for the points, T21).
+    Today a strict expected failure, TF-D2: for y/x no bar is drawn."""
+    p = d1.page
+    none = d1.cur["yAxisTransform"]
+    one = [o for o in TRANSFORM_FUNCTIONS if not o.startswith("lambda x,y")]
+    states = [dict(yAxisTransform=o) for o in one]
+    states += [dict(yAxisTransform="lambda x: x**exponentX", exponentX=2),
+               dict(yAxisTransform="lambda x: log(1+epsilonLog*x)/epsilonLog", epsilonLog=2),
+               dict(yAxisTransform=none), dict(yAxisTransform="lambda x,y: y/x")]
+    with d1.case("T23"):
+        compared = 0
+        for state in states:
+            where = "T23 " + ", ".join(f"{a} {v!r}" for a, v in state.items())
+            d1.set(where, **state)
+            p.click_tab("histoXY", which="first")
+            p.waited(where + ", tab histoXY")
+            bars = p.pg.evaluate(ERROR_BARS_JS)
+            assert bars, f"{where}: no error bar on the tab histoXY"
+            chosen = d1.cur["yAxisTransform"]
+            eps, e = float(d1.cur["epsilonLog"]), float(d1.cur["exponentX"])
+            wrong, lost = [], []
+            for b in bars:
+                y, err = np.asarray(b["y"], float), np.asarray(b["e"], float)
+                x = np.asarray(b["x"], float) if b["x"] is not None else None
+                with np.errstate(all="ignore"):
+                    if chosen == none:
+                        f = lambda v: v                                                        # noqa: E731
+                    elif chosen.startswith("lambda x,y"):
+                        assert x is not None, f"{where}: {b['source']} has no X column"
+                        f = lambda v: TRANSFORM_FUNCTIONS[chosen](v, x, v, eps, e)            # noqa: E731
+                    else:
+                        f = lambda v: TRANSFORM_FUNCTIONS[chosen](v, None, None, eps, e)      # noqa: E731
+                    top, bottom = f(y + err), f(y - err)
+                bad = _bars_differ(b["top"], top) + _bars_differ(b["bottom"], bottom)
+                if bad:
+                    wrong.append(f"{b['source']} {b['key']} ± {b['err']}: {len(bad)} values differ, first {bad[:3]}")
+                    lost.append(int(np.isfinite(y).sum()) > 0 and not np.isfinite(b["top"]).any()
+                                and not np.isfinite(b["bottom"]).any())
+                compared += 1
+            if wrong and chosen.startswith("lambda x,y"):
+                drv.known_defect(all(lost), TF_D2 + f"; here {len(wrong)} of {len(bars)} bar sets lost, "
+                                 f"{compared} bar sets compared before")
+            assert not wrong, f"{where}: " + "; ".join(wrong[:4])
+        p.click_tab("Invariances", which="first")
+        assert compared >= 9 * 2, f"precondition: bar sets compared {compared}"
+
+
 # ------------------------------------------------------------------ group 8: the end of a test on the live page
 # fixed in PHASE_5 group 8 (dashboards/invariance_driver.py, Page.case and Page.restore); now regression checks
 HARNESS_H1 = ("HARNESS-H1 (group 8, audit finding C2): a test that met its registered defect is still reported as "
@@ -1003,6 +1097,39 @@ def test_h2_on_the_page_a_tab_that_does_not_come_back_fails_the_test(d1):
                 left_at = 0
     drv.regression(out is None and left_at == 2, HARNESS_H2 + "; here on the D1 page, the figure tabs left at 2")
     assert out is not None and "Invariances" in str(out), repr(out)
+
+
+HARNESS_H3 = ("HARNESS-H3 (group 8 revision 1, review findings G8-F1 and P2-1): when the end of a test opens the page "
+              "again, the page errors the test produced are lost (the page opened again starts a new, empty list), so a "
+              "new error next to a registered defect that explains the page left different stays hidden")
+
+
+@browser
+@pytest.mark.xfail(strict=True, raises=drv.KnownDefect, reason=HARNESS_H3)
+def test_h3_on_the_page_a_new_page_error_is_reported_when_the_page_is_opened_again(d1):
+    """H3 on the live page (Claude21.RI's review probe made permanent): a test throws a new, unrelated page error, then
+    meets its registered defect, which explains the one array it leaves different; the end of the test opens the page
+    again. The test must be an ordinary failure that names the new error."""
+    p = d1.page
+    key = next(iter(p.fingerprint_at_load))
+    real = p.fingerprint
+    out = None
+    with _own_notes(p):
+        try:
+            with d1.case("H3"):
+                p.pg.evaluate("() => setTimeout(() => { throw new Error('H3: an unrelated page error') }, 0)")
+                p.waited("H3 an unrelated page error")
+                assert any("H3: an unrelated page error" in e for e in p.errors), "precondition: the error is logged"
+                # what the registered defect leaves: one array of the page differs from the load
+                p.fingerprint = lambda: {**real(), key: "the array the defect left"}
+                raise drv.KnownDefect("XX-D1 (a registered defect that leaves one array wrong)",
+                                      explains=[rf"^array {re.escape(key)}$"])
+        except AssertionError as exc:                               # KnownDefect included
+            out = exc
+        finally:
+            p.__dict__.pop("fingerprint", None)                     # the class method again
+    drv.known_defect(type(out) is drv.KnownDefect, HARNESS_H3 + "; here on the D1 page, the page opened again")
+    assert type(out) is AssertionError and "H3: an unrelated page error" in str(out), repr(out)
 
 
 @browser
@@ -1094,3 +1221,27 @@ def test_the_profile_oracle_on_a_hand_checked_cell():
     assert p["entries"].tolist() == [8.0] and p["mean"][0] == 5.5
     assert np.isclose(p["std"][0], np.std(y), rtol=1e-15, atol=0)
     assert np.isclose(p["quantile_0"][0], 3.1, rtol=1e-15) and p["quantile_1"][0] == 7.0
+
+
+ORACLE_R1 = ("ORACLE-R1 (group 8 revision 1, review finding P3-4 of Claude21.RI): the invariance oracle applies the "
+             "narrow-range rule (decision AD-G7-2) to the automatic range only, not to a range given to it; the page "
+             "applies it to both (HistoNdCDS.ts, HistogramCDS.ts)")
+
+
+@pytest.mark.headless_unit
+@pytest.mark.xfail(strict=True, raises=drv.KnownDefect, reason=ORACLE_R1)
+def test_the_oracle_applies_the_narrow_range_rule_to_a_given_range():
+    """A range given to the oracle, a few float steps wide (here [1, 1 + 2 float steps], 120 bins), is treated as the
+    page treats it: [m - 0.5, m + 0.5] around its middle m, the same as for the automatic range of the same values."""
+    v = np.array([1.0, np.nextafter(1.0, 2.0), np.nextafter(np.nextafter(1.0, 2.0), 2.0)])
+    mask = np.ones(v.size, bool)
+    auto = O.histogram([v], [120], mask)
+    try:
+        given = O.histogram([v], [120], mask, ranges=[(float(v.min()), float(v.max()))])
+    except ValueError as exc:
+        drv.known_defect("not strictly increasing" in str(exc) or "increasing" in str(exc), ORACLE_R1 + f"; here {exc}")
+        raise
+    np.testing.assert_array_equal(given["edges"][0], auto["edges"][0])
+    np.testing.assert_array_equal(given["count"], auto["count"])
+    m = 1.0 + (float(v.max()) - 1.0) / 2
+    assert (given["edges"][0][0], given["edges"][0][-1]) == (m - 0.5, m + 0.5)

@@ -616,6 +616,21 @@ def test_w16_a_hidden_tab_shows_the_current_weights_when_opened(d2):
         p.click_tab("Invariances")
 
 
+GLYPH_JS = r"""
+(name) => {
+  // what each glyph of the plots of table `name` holds now (the values it draws), read from the views only (BokehJS
+  // keeps them as _top, _y, ...). From Claude21.RI's review probe of group 8.
+  const out = [];
+  for (const rv of Bokeh.index.query(v => v.model.type === 'GlyphRenderer' && v.model.data_source.name === name)) {
+    const g = rv.model.glyph, o = {type: g.type, fields: {}};
+    for (const a of ['top', 'bottom', 'left', 'right', 'x', 'y']) {
+      const spec = g[a];
+      if (spec != null && typeof spec.field === 'string')
+        o.fields[a] = {field: spec.field, drawn: Array.from(rv.glyph['_' + a] ?? [], v => v == null ? NaN : v)} }
+    out.push(o) }
+  return out }
+"""
+
 @browser
 @pytest.mark.feature("HIST.histogram_1d")
 @pytest.mark.feature("HIST.histogram_nd")
@@ -623,10 +638,11 @@ def test_w16_a_hidden_tab_shows_the_current_weights_when_opened(d2):
 def test_w17_the_histograms_of_a_variable_list(d2):
     """W17. histo1D (varX) and the stacked histo1DMulti (the list varXMulti, at load A and B): each series equals numpy,
     and histo1DMulti's series A equals histo1D bin by bin. Then, with the real list in the tab Histograms (the plots'
-    tabs hidden), varXMulti becomes B alone, then B and C: each state equals numpy, and no page error may appear.
-    WT-D15 (choosing two variables after one threw "Size mismatch" page errors from the hidden plots of the list) was
-    fixed in group 8 and is now a regression check; the plots of the list are then shown, and draw the current
-    series."""
+    tabs hidden), varXMulti becomes B alone, then A, B and C: each state equals numpy, and no page error may appear.
+    WT-D15 (choosing more variables after fewer threw "Size mismatch" page errors from the hidden plots of the list) was
+    fixed in group 8 and is now a regression check. Then the plots' tab is shown: what the plot of the list draws (read
+    from its glyph, before anything reads its table) is the current series A, B and C, 300 values where it held 200 at
+    load (group 8 revision 1, review finding P2-2: reading the table first brought it up to date by itself)."""
     with d2.case("W17"):
         p = d2.page
         r = p.read(hist1=[("histo1D", []), ("histo1DMulti_A", []), ("histo1DMulti_B", [])], stack=["histo1DMulti"])
@@ -636,7 +652,7 @@ def test_w17_the_histograms_of_a_variable_list(d2):
         d2.set("W17 A [3, 9]", A=(3.0, 9.0))
         p.click_tab("Histograms")
         errors = {}
-        for chosen in (["B"], ["B", "C"]):
+        for chosen in (["B"], ["A", "B", "C"]):
             n0 = len(p.errors)
             p.element("list", "varXMulti", "input").select_option(chosen)
             p.waited(f"W17 varXMulti {chosen} (real list)")
@@ -648,19 +664,26 @@ def test_w17_the_histograms_of_a_variable_list(d2):
             s = r["stack:histo1DMulti"]
             assert s["active"] == chosen and s["length"] == len(chosen) * int(d2.cur["nbinsX"]), s
             errors[len(chosen)] = p.errors[n0:]
-        # group 8: the hidden plot of the list, shown now, draws the current series (B and C), not what it held
+        # group 8: the hidden plot of the list, shown now, draws the current series (A, B and C), not what it held.
+        # Its glyph is read first: reading its table would bring the table up to date by itself (review P2-2)
         p.click_tab("Histo1D", which="first")
         p.waited("W17 the tab Histo1D shown")
-        r = p.read(drawn=[("histo1DMulti", ["bin_count"])], hist1=[(f"histo1DMulti_{v}", []) for v in ("B", "C")])
+        glyphs = p.pg.evaluate(GLYPH_JS, "histo1DMulti")
+        r = p.read(drawn=[("histo1DMulti", ["bin_count"])], hist1=[(f"histo1DMulti_{v}", []) for v in ("A", "B", "C")])
+        current = np.concatenate([r[f"hist:histo1DMulti_{v}"]["count"] for v in ("A", "B", "C")])
+        drawn = [(g["type"] + "." + a, f["drawn"]) for g in glyphs for a, f in g["fields"].items() if f["field"] == "bin_count"]
+        assert drawn, f"W17: no glyph of histo1DMulti draws bin_count: {glyphs}"
+        assert current.size == 3 * int(d2.cur["nbinsX"]), "precondition: three series"
+        for what, values in drawn:
+            drv.same_values(np.asarray(values, float), current, f"W17 the plot of the list, shown ({what}), draws A, B and C")
         shown = r["drawn:histo1DMulti"]
         assert shown["__watched"] and not shown["__needs_update"], "W17: the plot of the list is not up to date when shown"
-        drv.same_values(shown["bin_count"], np.concatenate([r[f"hist:histo1DMulti_{v}"]["count"] for v in ("B", "C")]),
-                        "W17 the plot of the list, shown, draws the series B and C")
+        drv.same_values(shown["bin_count"], current, "W17 the table of the plot of the list, shown, holds A, B and C")
         p.click_tab("Select")
-        new = errors[1] + errors[2]
+        new = errors[1] + errors[3]
         drv.regression(len(new) > 0 and all(e == "pageerror: Size mismatch" for e in new),
-                       WT_D15 + f"; here {len(errors[1])} page errors when B alone was chosen, {len(errors[2])} when B "
-                       f"and C, every array right")
+                       WT_D15 + f"; here {len(errors[1])} page errors when B alone was chosen, {len(errors[3])} when A, "
+                       f"B and C, every array right")
         assert not new, f"W17: page errors: {new[:3]}"
 
 

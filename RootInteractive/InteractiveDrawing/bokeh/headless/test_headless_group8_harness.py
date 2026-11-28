@@ -73,7 +73,10 @@ class StandIn(drv.Page):
         return {"settled": True, "ms": 0.0}
 
     def reopen(self):
+        # as the real page (Page._open): a page opened again starts a new, empty list of page errors (group 8 revision
+        # 1, review finding G8-F1 / P2-1: the stand-in kept its list, so the unit tests could not see the lost errors)
         self.reopened += 1
+        self.errors = []
         self.state = {k: (list(v) if isinstance(v, list) else v) for k, v in LOAD.items()}
         self.unlisted = {"p1": ["Select yAxisTransform", None]}
 
@@ -181,20 +184,54 @@ def test_control_h2_controls_that_come_back_pass():
 @pytest.mark.headless_unit
 def test_h1_a_problem_the_registered_defect_explains_keeps_the_expected_failure():
     """A registered defect may name what it leaves itself at the end of the test (`explains`, regular expressions):
-    an array that does not come back because of that defect keeps the expected failure; any other problem next to
-    it still makes an ordinary failure."""
-    def body(p):
-        p.apply("cut", [["range", "A", [3.0, 9.0]]])
-        p.fingerprint = lambda: {"mask": "the selection the defect left"}    # every control comes back, not the rows
-        raise drv.KnownDefect("XX-D1 (a registered defect that leaves the selection wrong)", explains=[r"^array mask$"])
+    an array that does not come back because of that defect keeps the expected failure (the page is then opened
+    again)."""
     page = StandIn()
-    out = _outcome(page, body)
+    out = _outcome(page, _leaves_the_selection_wrong)
     assert type(out) is drv.KnownDefect, repr(out)
+    assert page.reopened == 1, "precondition: the page left different is opened again"
     assert any("explained by the registered defect" in n for n in page.expected_notes), page.expected_notes
 
-    def body2(p):
+
+def _leaves_the_selection_wrong(p):
+    p.apply("cut", [["range", "A", [3.0, 9.0]]])
+    p.fingerprint = lambda: {"mask": "the selection the defect left"}    # every control comes back, not the rows
+    raise drv.KnownDefect("XX-D1 (a registered defect that leaves the selection wrong)", explains=[r"^array mask$"])
+
+
+HARNESS_H3 = ("HARNESS-H3 (group 8 revision 1, review findings G8-F1 and P2-1): when the end of a test opens the page "
+              "again, the page errors the test produced are lost (the page opened again starts a new, empty list), so a "
+              "new error next to a registered defect that explains the page left different stays hidden")
+
+
+@pytest.mark.headless_unit
+@pytest.mark.xfail(strict=True, raises=drv.KnownDefect, reason=HARNESS_H3)
+def test_h3_a_new_page_error_is_reported_when_the_page_is_opened_again():
+    """The test throws a new, unrelated page error, then meets its registered defect, which explains the one array it
+    leaves different; the page is opened again. The test must be an ordinary failure that names the new error; the
+    array the defect explains is not named as a second problem."""
+    def body(p):
         p.errors.append("pageerror: TypeError: an unrelated new error")
-        body(p)
-    out = _outcome(StandIn(), body2)
-    assert type(out) is AssertionError and "an unrelated new error" in str(out) and "mask" not in str(out).split(
-        "also found")[1].split("The registered defect")[0], str(out)
+        _leaves_the_selection_wrong(p)
+    page = StandIn()
+    out = _outcome(page, body)
+    assert page.reopened == 1, "precondition: the page left different is opened again"
+    drv.known_defect(type(out) is drv.KnownDefect, HARNESS_H3 + "; here on the stand-in page")
+    assert type(out) is AssertionError and "an unrelated new error" in str(out), repr(out)
+    assert "mask" not in str(out).split("also found")[1].split("The registered defect")[0], str(out)
+
+
+@pytest.mark.headless_unit
+@pytest.mark.xfail(strict=True, raises=drv.KnownDefect, reason=HARNESS_H3)
+def test_h3_an_ordinary_failure_on_a_page_opened_again_still_names_its_page_errors():
+    """A test that leaves the page different without a registered defect fails; its message also names the page
+    errors the test produced, although the page is opened again (review finding P2-1, case 3)."""
+    def body(p):
+        p.errors.append("pageerror: TypeError: an unrelated new error")
+        p.apply("cut", [["range", "A", [3.0, 9.0]]])
+        p.fingerprint = lambda: {"mask": "a selection left wrong"}
+    page = StandIn()
+    out = _outcome(page, body)
+    assert page.reopened == 1 and isinstance(out, AssertionError), repr(out)
+    drv.known_defect("an unrelated new error" not in str(out), HARNESS_H3 + "; here an ordinary failure, no error named")
+    assert "an unrelated new error" in str(out), str(out)
