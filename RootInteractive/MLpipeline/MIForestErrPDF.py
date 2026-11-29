@@ -1172,7 +1172,8 @@ class MIForestErrPDF:
 
     def predictStat(self, data, statDictionary=None, treeType=-1, *legacy,
                     prediction="mean", ridge=0., condition_limit=1e10,
-                    return_diagnostics=False):
+                    return_diagnostics=False, prediction_jobs=None,
+                    chunk_rows=None, max_working_mb=None):
         """Requested statistics of uncorrected or local-linear block members.
 
         prediction="mean" preserves the legacy schema and group-0 warning for
@@ -1186,15 +1187,27 @@ class MIForestErrPDF:
         Linear-only options: ridge, condition_limit, return_diagnostics. The
         last adds a separate 'diagnostics' dict with gradient/fallback/condition.
         No smoothing or prediction augmentation is enabled by this switch.
+
+        Explicit prediction_jobs/chunk_rows/max_working_mb enable query-batch
+        scheduling for linear statistics. Defaults with no scheduling options
+        preserve the existing path. Scheduled calls use serial tree processing,
+        a shared read-only forest and one aggregate scratch planning budget
+        (256 MiB when omitted); this is not a hard process-memory bound.
         """
         import warnings
         if legacy or (statDictionary is not None and not isinstance(statDictionary, dict)):
             raise TypeError("historical predictStat(data, treeType, statDictionary, treeSlice) is unsupported; use predictStat(data, statDictionary, treeType=0/1/'all')")
         if not isinstance(prediction, str) or prediction not in ('mean', 'linear'):
             raise ValueError("prediction must be 'mean' or 'linear'")
+        scheduling = any(value is not None for value in (prediction_jobs,chunk_rows,max_working_mb))
+        if prediction == 'linear' and scheduling:
+            return self._predict_linear_statistics_scheduled(data,statDictionary,treeType,
+                ridge,condition_limit,return_diagnostics,prediction_jobs,chunk_rows,max_working_mb)
         if prediction == 'linear':
             return self._predict_linear_statistics(data, statDictionary, treeType,
                 ridge, condition_limit, return_diagnostics)
+        if scheduling:
+            raise ValueError('prediction_jobs, chunk_rows and max_working_mb require prediction="linear"')
         if ridge != 0. or condition_limit != 1e10 or return_diagnostics is not False:
             raise ValueError('ridge, condition_limit and return_diagnostics require prediction="linear"')
         values = self._prediction_input(data)
@@ -1226,8 +1239,90 @@ class MIForestErrPDF:
                     members[order[:half]] - members[order[half:2*half]], axis=0)
         return result
 
+    def _linear_prediction_plan(self, n, d, prediction_jobs, chunk_rows, max_working_mb):
+        """Request-wide transient-array planning, not a process-RSS ceiling."""
+        jobs = 1 if prediction_jobs is None else self._positive_int(prediction_jobs, 'prediction_jobs')
+        requested = self._chunk_rows() if chunk_rows is None else self._positive_int(chunk_rows, 'chunk_rows')
+        budget = 256. if max_working_mb is None else max_working_mb
+        if isinstance(budget, (bool, np.bool_)) or not isinstance(budget, (int,float,np.integer,np.floating)) or not np.isfinite(budget) or budget <= 0:
+            raise ValueError('max_working_mb must be finite and positive')
+        B, L = len(self.block_trees_), len(self.block_trees_[0])
+        per_row = 8*(3*B*L+3*B+3*d*d+8*d+16)
+        # Same headroom as the measured 2026-11-24 batch-scaling pilot.
+        planned_row = int(np.ceil(1.3*per_row))
+        total_bytes = int(float(budget)*1024**2)
+        if total_bytes < planned_row:
+            raise ValueError('max_working_mb cannot hold one planned linear query')
+        workers = min(jobs, max(1,(n+requested-1)//requested), total_bytes//planned_row)
+        size = min(requested, max(1,total_bytes//(workers*planned_row)))
+        workers = min(workers, max(1,(n+size-1)//size))
+        return dict(requested_workers=jobs, effective_workers=workers,
+            requested_rows=requested, batch_rows=size, aggregate_working_mb=float(budget),
+            per_worker_working_mb=float(budget)/workers,
+            estimated_bytes_per_query=per_row, safety_factor=1.3,
+            planned_scratch_bytes=workers*size*planned_row)
+
+    def _predict_linear_statistics_scheduled(self, data, statDictionary, treeType,
+            ridge, condition_limit, return_diagnostics, prediction_jobs, chunk_rows, max_working_mb):
+        """One shared forest; bounded row tasks, each running the canonical reducer."""
+        import copy
+        from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+        values = self._prediction_input(data)
+        self._require_leaf_stats()
+        plan = self._linear_prediction_plan(len(values),values.shape[1],prediction_jobs,chunk_rows,max_working_mb)
+        view = copy.copy(self)
+        # Never mutate a fitted model's shared option dictionary; never nest
+        # the existing tree-level joblib pool beneath row-level threads.
+        view.optionsErrPDF = dict(self.optionsErrPDF,n_jobs=1)
+        view.prediction_chunk_rows_ = plan['batch_rows']
+        def predict(q):
+            return view._predict_linear_statistics(q,statDictionary,treeType,ridge,
+                condition_limit,return_diagnostics,chunk_rows=plan['batch_rows'],
+                max_working_mb=plan['per_worker_working_mb'])
+        # Validate scientific options and obtain the unchanged output schema
+        # without traversing any tree or allocating full result arrays twice.
+        template = predict(values[:0])
+        if not len(values) or not template:
+            return template
+        def allocate(item):
+            if isinstance(item,dict):return {key:allocate(value) for key,value in item.items()}
+            return np.empty((len(values),)+item.shape[1:],dtype=item.dtype)
+        result = allocate(template)
+        def fill(destination,batch,first,last):
+            for key,value in batch.items():
+                if isinstance(value,dict):fill(destination[key],value,first,last)
+                else:destination[key][first:last] = value
+        def run(first,last):
+            fill(result,predict(values[first:last]),first,last)
+            # A completed future retains None, not a batch of result arrays.
+        size = plan['batch_rows']
+        ranges = iter((first,min(first+size,len(values))) for first in range(0,len(values),size))
+        workers = plan['effective_workers']
+        if workers == 1:
+            for first,last in ranges:run(first,last)
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                pending = set()
+                try:
+                    for _ in range(workers):
+                        bounds = next(ranges,None)
+                        if bounds is not None:pending.add(executor.submit(run,*bounds))
+                    while pending:
+                        done,pending = wait(pending,return_when=FIRST_COMPLETED)
+                        for future in done:future.result()
+                        slots = len(done)
+                        done.clear()
+                        for _ in range(slots):
+                            bounds = next(ranges,None)
+                            if bounds is not None:pending.add(executor.submit(run,*bounds))
+                except BaseException:
+                    for future in pending:future.cancel()
+                    raise
+        return result
+
     def _predict_linear_statistics(self, data, statDictionary, treeType,
-                                   ridge, condition_limit, return_diagnostics):
+                                   ridge, condition_limit, return_diagnostics,
+                                   *, chunk_rows=None, max_working_mb=64.):
         """Public linear-statistics adapter over the shared bounded request engine."""
         if not isinstance(treeType, str) or treeType != 'all':
             raise ValueError('prediction="linear" requires explicit treeType="all"')
@@ -1267,7 +1362,8 @@ class MIForestErrPDF:
                 fallback=np.empty(n,dtype=bool), condition=np.empty(n))
         L = len(self.block_trees_[0])
         for first, last, batch in self._combined_prediction_chunks(values,
-                linear=True, members=need_members, ridge=ridge, condition_limit=condition_limit):
+                linear=True, members=need_members, ridge=ridge, condition_limit=condition_limit,
+                chunk_rows=chunk_rows, max_working_mb=max_working_mb):
             if need_members:
                 adjusted = batch['members']['Linear']
                 # Match public block-member order: average repetitions first.

@@ -1,7 +1,7 @@
 # MIForestErrPDF — algorithm and usage guide
 
 **Created:** 2026-11-23T21:06:27+01:00
-**Usage guide · updated 24 November 2026 · Author: GPT20.RI (Codex)**
+**Usage guide · updated 28 November 2026 · Author: GPT20.RI (Codex)**
 **Scope:** the disjoint-block forest API described below. Statistical calibration remains use-case dependent.
 
 MIForestErrPDF is a general-purpose regression implementation in RootInteractive. It combines trees fitted to disjoint training blocks with statistics of their predictions. Extensions fit a local linear model to tree-selected response representatives and perform deterministic, parent-restricted Gaussian weighting with coordinate-wise polynomial regression. dE/dx calibration is one application.
@@ -13,8 +13,8 @@ Start here for usage, statistical definitions and limitations. Presentations ill
 The API descriptions and small examples were checked against:
 
 - Model file: `RootInteractive/MLpipeline/MIForestErrPDF.py`.
-- Reviewed shared-prediction v0.2 SHA256: `190f98d7c0344c64df7edbe172d70d3fd3e52dab797f657a903e5a8e7ad7a57d`.
-- Public linear-statistics development baseline: commit `2ceaf2947f624e20dd84e02b25ea99ef6773786b`. The source hash above identifies the earlier shared-prediction implementation; later changes add the public adapter, per-tree member correction and solver fallback.
+- Implementation checked for this guide: SHA256 `1cedd4eb20873c57d164db1e06eeb6833b3a18707aea78aed1ce447f2f559205`.
+- Serial compatibility reference: commit `921b2ae`, model SHA256 `8ae80152e969df819cdd742adecffed8f7017acab4900c98d1ddfbcd165349c3`. The later implementation adds explicit query-thread scheduling options.
 - Dependencies used by the module: NumPy, SciPy, scikit-learn, pandas and joblib.
 
 Exploration scripts are separate from the public model API. Check the installed revision before relying on this guide for a different version.
@@ -321,3 +321,83 @@ The reduced alma2 shared-path comparison reported 1.17× over an already optimiz
 
 The noiseless affine example is an algebraic sanity check. It does not replace scientific validation on the intended detector data.
 
+
+## 13. Parallel public linear statistics
+
+The optional query scheduler processes disjoint query-row batches. Each worker
+uses all trees and computes the canonical local-linear fit and all requested
+statistics for its rows. Fitted trees are shared read-only; the scheduler does
+not make a forest copy per worker. Inner tree selection uses one job to avoid
+nested tree and query pools. Outputs retain their original positional order,
+including DataFrames with duplicate indices.
+
+```python
+stats = forest.predictStat(
+    X_query,
+    {"mean": True, "median": True, "std": True,
+     "quantile": [0.1, 0.3, 0.5, 0.7, 0.9]},
+    treeType="all", prediction="linear",
+    prediction_jobs=8, chunk_rows=12500, max_working_mb=3200,
+    return_diagnostics=True,
+)
+```
+
+Fit with `store_leaf_stats=True`. These scheduling options are keyword-only and
+apply only to `predictStat(..., prediction="linear")`. They do not enable
+smearing or convolution and do not change the statistical definitions.
+
+| Option | Meaning |
+| --- | --- |
+| `prediction_jobs` | Positive query-worker count; `1` explicitly selects scheduled serial processing. No `-1`/automatic all-core setting. |
+| `chunk_rows` | Requested maximum rows per task; the aggregate budget can lower it. The final batch can be shorter. |
+| `max_working_mb` | Aggregate transient-array planning budget in MiB, shared across query workers. It excludes the fitted forest, full inputs, final output arrays, runtime and unrelated calls. |
+
+When **all three options are omitted**, the existing prediction path and its
+defaults remain unchanged. Supplying any option enables the scheduler. Omitted
+scheduled settings then use one query worker, the fitted `prediction_chunk_rows`
+setting, and a conservative 256 MiB aggregate planning budget. Constructor
+`n_jobs` continues to control existing fit/tree-processing paths; it does not
+implicitly select the new query-worker count. `predictLinear` and other public
+prediction methods retain their existing scheduling.
+
+The planner jointly limits worker count and rows per task. For B blocks, L
+repetitions and d inputs, its conservative member-path ledger is
+`8 * (3*B*L + 3*B + 3*d*d + 8*d + 16)` bytes per query, multiplied by 1.3
+headroom. It also bounds the number of submitted, running and completed but
+unconsumed tasks by the effective worker count. Completed tasks retain no
+batch-result arrays. A failed worker propagates its exception; partial results
+are not returned. Running tasks finish during executor cleanup.
+
+This budget is an **estimate, not a hard allocation or RSS ceiling**. Actual
+memory depends on NumPy/native workspaces, model size and requested outputs.
+Concurrent prediction calls each have their own budget. Small budgets may
+force inefficient batches. Increase the explicit budget only with sufficient
+host memory. The example's 3200 MiB setting is for a large workload, not a new
+automatic default. Limit native BLAS/OpenMP threads when using several query
+workers; the model does not change process-global native-thread settings.
+
+Serial and threaded outputs preserve the schema and use the same regression
+and statistics reducer, including ridge, condition gate and fallback. In the
+regression fixtures, the same batch boundaries give bit-identical outputs for
+one or more query workers. Changing boundaries (another `chunk_rows`, budget
+or query count) can change population standard deviation and trimmed mean at
+floating-point rounding level, most often for a single-row batch. Reviewed
+fixtures showed absolute differences up to 9e-16 (std) and 4e-15 (trimmed mean).
+The unscheduled path behaves the same when `prediction_chunk_rows` changes.
+Mean, median, quantiles and diagnostics were bit-identical in all tested
+layouts. These are tested acceptance criteria, not guarantees for every
+dataset; the estimator definitions are unchanged.
+
+Public API measurement on alma2: 100,000 training rows and 100,000 queries,
+512x1, four inputs, native threads=1, 3200 MiB scratch estimate. Eight workers
+with 12,500-row batches took 2.08 s versus 7.48 s for one scheduled worker
+with 6250-row batches (3.60x combined batch-size/worker improvement).
+Four workers with 12,500-row batches took 2.64 s; increasing from four to
+eight workers at that same batch size gave 1.27x. The sampled process RSS
+peak with eight workers was 2908 MiB. These are single-run measurements.
+
+The measured benchmark prototype achieved 4.21x prediction speedup on one host
+with 400,000 training and query rows, 512x1, four inputs, eight workers and
+12,500-row batches (35.82 s serial versus 8.51 s threaded). This is prototype
+evidence, not a universal speed guarantee or a timing measurement of every
+installed revision. Validate the public implementation on your host.
