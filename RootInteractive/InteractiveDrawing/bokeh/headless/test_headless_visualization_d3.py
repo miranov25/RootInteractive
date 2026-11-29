@@ -20,6 +20,21 @@ Integration (Claude20.RI, 2026-11-11), all test-only. Targets node_d3 (Node) and
            got None of type NoneType").
     G3-D2  when a filter selects no rows, the graph keeps drawing the previous points: the view hands vis.js an empty
            DataSet, vis 4.16.1 ignores empty data (Graph3d._dataInitialize), its dataPoints keep the old count.
+
+PHASE_5 group 2 (Claude21.RI, 2026-11-16). G3-D2 and G3-D3 are FIXED in bokehVisJS3DGraph.ts: their tests are
+ordinary tests now, the signature test of G3-D2 is removed, and the exact signature of each is a REGRESSION check
+(an ordinary failure that names the defect). G3-D1 is FIXED in PHASE_5 Group 4 (the colour variable is optional:
+the points are drawn in the style "dot", coloured by z); its signature test is removed, its two strict tests (the
+build, and the points in the browser) are ordinary tests, the signature a REGRESSION. Added in Group 2:
+- a sequence of selections (nothing, six rows, nothing, all rows) with a check of the canvas itself: an empty step
+  must leave no coloured pixel;
+- a new defect of the same model:
+    G3-D3  when the table is empty at the moment the page loads, the graph is never created: vis 4.16.1 reads the
+           length of a table it did not store, the view's start stops with "Cannot read properties of null (reading
+           'length')", and the view never listens to its table; data that arrive later are not shown.
+PHASE_5 group 6 (group 2 review G2-S1): the vis.js graph of such a table is created when its first rows arrive, not
+at load (a graph created without data threw at every mouse move over it). The G3-D3 test below checks that: no graph
+and no error at load, the graph with the rows when they arrive. The drag test is in test_headless_group6_small_fixes.py.
 """
 from __future__ import annotations
 
@@ -46,6 +61,12 @@ def known_defect(condition: bool, message: str) -> None:
 
 
 STRICT = dict(strict=True, raises=KnownDefect)
+
+
+def regression(condition: bool, message: str) -> None:
+    """After the fix: the exact signature of a fixed defect is a regression - an ordinary failure that names it."""
+    if condition:
+        raise AssertionError("REGRESSION, a fixed defect is back: " + message)
 G3_D1_START = "failed to validate BokehVisJSGraph3D(id="
 G3_D1_END = ").style: expected a value of type str, got None of type NoneType"
 
@@ -532,14 +553,6 @@ def _is_g3_d1(error) -> bool:
 
 @UNIT
 @pytest.mark.feature("DISPLAY.graph3d")
-def test_signature_g3_d1_a_3d_graph_without_colour_cannot_be_built(tmp_path):
-    """G3-D1, exact: x, y and z without a colour variable -> ValueError on BokehVisJSGraph3D.style (None)."""
-    error = _build_error([[["x"], ["y"], ["z"], {"name": "graph3d"}]], tmp_path)
-    assert _is_g3_d1(error), error
-
-
-@UNIT
-@pytest.mark.feature("DISPLAY.graph3d")
 def test_control_g3_d1_the_same_graph_with_a_colour_variable_is_built(tmp_path):
     """G3-D1's control: the same page with the colour variable builds; its graph maps x, y, z and c."""
     assert _build_error([[["x"], ["y"], ["z"], ["c"], {"name": "graph3d"}]], tmp_path) is None
@@ -547,12 +560,39 @@ def test_control_g3_d1_the_same_graph_with_a_colour_variable_is_built(tmp_path):
 
 @UNIT
 @pytest.mark.feature("DISPLAY.graph3d")
-@pytest.mark.xfail(**STRICT, reason="G3-D1: a 3D graph without a colour variable cannot be built")
 def test_strict_a_3d_graph_without_colour_is_built(tmp_path):
     """The builder accepts a 3D graph without a colour variable (it handles that case: varNameColor = None)."""
     error = _build_error([[["x"], ["y"], ["z"], {"name": "graph3d"}]], tmp_path)
-    known_defect(_is_g3_d1(error), "G3-D1: ValueError on BokehVisJSGraph3D.style = None")
+    regression(_is_g3_d1(error), "G3-D1: ValueError on BokehVisJSGraph3D.style = None")
     assert error is None, error
+
+
+@BROWSER
+@pytest.mark.feature("DISPLAY.graph3d")
+def test_strict_a_3d_graph_without_colour_draws_its_points(headless_session, tmp_path):
+    """PHASE_5 Group 4: G3-D1 in the browser. x, y and z without a colour variable: the page builds and loads without
+    an error, vis.js holds the nine points in its style "dot" (it colours them by z), and the canvas shows them."""
+    figures = [[["x"], ["y"], ["z"], {"name": "graph3d"}]]
+    error = _build_error(figures, tmp_path)
+    regression(_is_g3_d1(error), "G3-D1: ValueError on BokehVisJSGraph3D.style = None")
+    df = _gated()
+    res = {}
+    page_file = _make_filtered_page(df, tmp_path, html=True, figures=figures, name="nocolour_page")
+    ctx, page = _open_pinned_browser_page(headless_session, page_file, res)
+    try:
+        page.wait_for_function(PUBLIC_VIEW_READY_JS, timeout=20000)
+        page.wait_for_function("() => Array.isArray(window.__riD3.visGraph.dataPoints)", timeout=20000)
+        state = page.evaluate(VIS_STATE_JS)
+        style = page.evaluate("() => [window.__riD3.visGraph.style, (vis.Graph3d.STYLE || {}).DOT]")
+        dots = page.evaluate(DOT_PIXELS_JS)
+        assert not res["blocked"] and not res["page_errors"] and not res["console_errors"], res
+        assert state["visCount"] == len(df), state
+        assert [(p["x"], p["y"], p["z"]) for p in state["viewPoints"]] == list(zip(df.x, df.y, df.z)), state["viewPoints"]
+        assert all(p["style"] is None for p in state["viewPoints"]), state["viewPoints"]
+        assert style[1] is not None and style[0] == style[1], style
+        assert dots > 0, dots
+    finally:
+        ctx.close()
 
 
 # ---------------------------------------------- G3-D2: an empty selection leaves the old points (Chromium)
@@ -620,16 +660,6 @@ def _is_g3_d2(before, after, n_before) -> bool:
 
 @BROWSER
 @pytest.mark.feature("DISPLAY.graph3d")
-def test_signature_g3_d2_an_empty_selection_leaves_the_old_points_in_vis(headless_session, tmp_path):
-    df, want, before, after, res = _public_graph_after(headless_session, tmp_path, EMPTY)
-    assert len(want) == 0
-    _assert_points(before["viewPoints"], _mapping_ref(df))
-    assert _is_g3_d2(before, after, len(df)), (before["visCount"], after)
-    assert not res["blocked"] and not res["page_errors"] and not res["console_errors"], res
-
-
-@BROWSER
-@pytest.mark.feature("DISPLAY.graph3d")
 def test_control_g3_d2_a_partial_selection_reaches_vis_exactly(headless_session, tmp_path):
     """G3-D2's control and the public-page check: 9 reference points at load; after the range (-1, 1) the view hands
     vis.js exactly the 6 selected rows, and vis holds 6 points."""
@@ -645,9 +675,135 @@ def test_control_g3_d2_a_partial_selection_reaches_vis_exactly(headless_session,
 
 @BROWSER
 @pytest.mark.feature("DISPLAY.graph3d")
-@pytest.mark.xfail(**STRICT, reason="G3-D2: an empty selection leaves the previous points in the 3D graph")
 def test_strict_an_empty_selection_leaves_no_points_in_the_3d_graph(headless_session, tmp_path):
     df, want, before, after, res = _public_graph_after(headless_session, tmp_path, EMPTY)
-    known_defect(_is_g3_d2(before, after, len(df)), "G3-D2: vis.Graph3d still holds the old points")
+    regression(_is_g3_d2(before, after, len(df)), "G3-D2: vis.Graph3d still holds the old points")
     assert after["visCount"] in (0, None), after
     assert not res["blocked"] and not res["page_errors"] and not res["console_errors"], res
+
+
+# ---------------------------------------------- PHASE_5 group 2 (Claude21.RI, 2026-11-16): a sequence of selections
+# The points that vis.js really draws: coloured pixels in the left 70 % of the canvas (the colour legend is at the
+# right edge; the axes, the grid and the labels are grey or black).
+DOT_PIXELS_JS = r"""() => {
+  const c=window.__riD3.canvas, w=Math.floor(c.width*0.7), h=c.height;
+  const d=c.getContext('2d').getImageData(0,0,w,h).data;
+  let n=0;
+  for (let i=0;i<d.length;i+=4) {
+    if (d[i+3] < 200) continue;
+    const hi=Math.max(d[i],d[i+1],d[i+2]), lo=Math.min(d[i],d[i+1],d[i+2]);
+    if (hi-lo > 80) n++;
+  }
+  return n;
+}"""
+
+
+def _public_graph_sequence(headless_session, tmp_path, ranges):
+    """Load the public page in Chromium and move the range through `ranges`, one after the other. After each move wait
+    for the view's own setData call with the selected number of rows. Returns the table and one state per step (the
+    first is the state at load): the points the view hands over, the number of points vis.js holds, and the number
+    of coloured pixels on the canvas."""
+    df = _gated()
+    res = {}
+    ctx, page = _open_pinned_browser_page(headless_session, _make_filtered_page(df, tmp_path, html=True), res)
+    try:
+        page.wait_for_function(PUBLIC_VIEW_READY_JS, timeout=20000)
+        assert page.locator('canvas[data-ri-d3-canvas]').count() == 1
+        states = [dict(page.evaluate(VIS_STATE_JS), want=df, dots=page.evaluate(DOT_PIXELS_JS))]
+        page.evaluate(INSTALL_SETDATA_SPY_JS)
+        for step, rng in enumerate(ranges):
+            want = df[df.gate.between(*rng)].reset_index(drop=True)
+            page.evaluate("(r) => { const s=window.__riH.slider('gate'); if (!s) throw Error('gate slider'); s.value=r; }",
+                          list(rng))
+            page.wait_for_function(
+                "(a) => { const c=window.__riD3.setDataCalls; return c.length>a.step && c[c.length-1].length===a.n; }",
+                arg={"step": step, "n": len(want)}, timeout=20000)
+            states.append(dict(page.evaluate(VIS_STATE_JS), want=want, dots=page.evaluate(DOT_PIXELS_JS)))
+        assert not res["blocked"] and not res["page_errors"] and not res["console_errors"], res
+        return df, states
+    finally:
+        ctx.close()
+
+
+SEQUENCE = (EMPTY, PART, EMPTY, (-1.5, 2.))      # nothing, six rows, nothing again, all nine rows
+
+
+@BROWSER
+@pytest.mark.feature("DISPLAY.graph3d")
+def test_strict_the_3d_graph_follows_a_sequence_of_empty_and_non_empty_selections(headless_session, tmp_path):
+    """Nothing selected, then six rows, then nothing again, then all rows: after every step vis.js holds exactly the
+    selected points, and an empty step leaves no coloured pixel on the canvas."""
+    df, states = _public_graph_sequence(headless_session, tmp_path, SEQUENCE)
+    assert states[0]["visCount"] == len(df) and states[0]["dots"] > 0, states[0]
+    stale = [i for i, s in enumerate(states[1:], 1) if len(s["want"]) == 0 and s["viewPoints"] == [] and s["visCount"]]
+    regression(stale == [1, 3] and states[1]["visCount"] == len(df) and states[3]["visCount"] == 6
+                 and states[1]["dots"] > 0 and states[3]["dots"] > 0,
+                 "G3-D2: after each empty selection vis.Graph3d still holds and draws the points of the step before")
+    for i, s in enumerate(states[1:], 1):
+        _assert_points(s["viewPoints"], _mapping_ref(s["want"]))
+        _assert_points(s["last"], _mapping_ref(s["want"]))
+        assert (s["visCount"] or 0) == len(s["want"]), (i, s["visCount"], len(s["want"]))
+        assert (s["dots"] > 0) == (len(s["want"]) > 0), (i, s["dots"], len(s["want"]))
+
+
+# ---------------------------------------------- group 2: a table that is empty when the page loads (new: G3-D3)
+EMPTY_AT_LOAD_ERROR = "Cannot read properties of null (reading 'length')"
+# The view of the direct page and what vis.js holds; null when the view has no vis.Graph3d.
+DIRECT_VIEW_JS = r"""() => {
+  if (!window.vis || typeof window.vis.Graph3d !== 'function' || !window.Bokeh || !Bokeh.index) return null;
+  const models=window.__riH.models().filter(m=>m.type==='BokehVisJSGraph3D' && m.name==='d3_rendered_graph');
+  if (models.length !== 1) throw Error('D3 root model identity: ' + models.length);
+  const idx=Bokeh.index, views=idx instanceof Map ? Array.from(idx.values()) : Object.values(idx);
+  const matches=views.filter(v=>v?.model?.id===models[0].id);
+  if (matches.length !== 1) return null;
+  const g=matches[0]._graph;
+  if (!g) return {graph:false};
+  window.__riD3={graph:models[0], view:matches[0], visGraph:g, canvas:g.frame.canvas, setDataCalls:[]};
+  return {graph:true, visCount: Array.isArray(g.dataPoints) ? g.dataPoints.length : null};
+}"""
+SET_DIRECT_SOURCE_JS = r"""(cols) => {
+  const src=window.__riH.models().filter(m=>m.name==='d3_editable_source')[0];
+  src.data=cols; src.change.emit();
+}"""
+
+
+def _empty_at_load(headless_session, tmp_path):
+    """The direct page with a table of no rows; then the table gets the nine rows, then no rows, no rows once more
+    (two empty tables one after the other), and the nine rows again."""
+    df = _frame()
+    res = {}
+    ctx, page = _open_pinned_browser_page(headless_session, _make_direct_visual_page(df.iloc[0:0], tmp_path), res)
+    try:
+        page.wait_for_function("() => window.vis && typeof window.vis.Graph3d === 'function'", timeout=20000)
+        # PHASE_5 group 6: the view has no vis.js graph until rows arrive; wait until the view exists
+        page.wait_for_function("() => window.__riH && window.Bokeh && Bokeh.index && "
+                               "(Bokeh.index instanceof Map ? Bokeh.index.size : Object.keys(Bokeh.index).length) > 0",
+                               timeout=20000)
+        page.wait_for_timeout(300)
+        state = page.evaluate(DIRECT_VIEW_JS)
+        states = [dict(state or {"graph": False}, errors=list(res["page_errors"]))]
+        if state is not None and not res["page_errors"]:
+            if state["graph"]:
+                states[0]["dots"] = page.evaluate(DOT_PIXELS_JS)
+            for rows in (df, df.iloc[0:0], df.iloc[0:0], df):
+                page.evaluate(SET_DIRECT_SOURCE_JS, {k: rows[k].tolist() for k in df.columns})
+                states.append(dict(page.evaluate(DIRECT_VIEW_JS), dots=page.evaluate(DOT_PIXELS_JS),
+                                   errors=list(res["page_errors"])))
+        assert not res["blocked"] and not res["console_errors"], res
+        return df, states
+    finally:
+        ctx.close()
+
+
+@BROWSER
+@pytest.mark.feature("DISPLAY.graph3d")
+def test_strict_a_3d_graph_with_an_empty_table_at_load_is_created_and_shows_later_data(headless_session, tmp_path):
+    df, states = _empty_at_load(headless_session, tmp_path)
+    regression(len(states) == 1 and states[0]["graph"] is False and states[0]["errors"] == [EMPTY_AT_LOAD_ERROR],
+                 f"G3-D3: the view has no vis.Graph3d and the page reports '{EMPTY_AT_LOAD_ERROR}'")
+    assert [s["errors"] for s in states] == [[]] * 5, states
+    # PHASE_5 group 6 (G2-S1): no vis.js graph at load; it is created when the nine rows arrive
+    assert states[0]["graph"] is False, states[0]
+    for i, n in ((1, len(df)), (2, 0), (3, 0), (4, len(df))):
+        assert states[i]["visCount"] == n and (states[i]["dots"] > 0) == (n > 0), (i, states[i])
+

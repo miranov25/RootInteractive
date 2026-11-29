@@ -16,4 +16,4 @@ class CDSCompress(ColumnDataSource):
     inputData=Dict(String, Any)
     sizeMap=Dict(String, Any)
     enableDithering=Bool(False, help="Enable dithering for the compressed data. False = no dithering, True = dithering enabled")
-    print("Import ", __implementation__)
+    nRows=Int(-1, help="The number of rows of the table (PHASE_5 group 6); -1: unknown, the first decoded column sets it")

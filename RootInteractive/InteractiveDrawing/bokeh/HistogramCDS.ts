@@ -1,6 +1,7 @@
 import {ColumnarDataSource} from "models/sources/columnar_data_source"
 import {Model} from "model"
 import * as p from "core/properties"
+import {uniformBinEdges, uniformInRangeBin, numpyRange, binCentres} from "./HistogramBinEdges"
 //import { kth_value, weighted_kth_value } from "./MathUtils"
 
 export namespace HistogramCDS {
@@ -47,6 +48,7 @@ export class HistogramCDS extends ColumnarDataSource {
     this.data = {}
     this.view = null
     this._stale_range = true
+    this.change_selection()        // PHASE_5 Batch 1 (B2): apply the selection at load, as HistoNdCDS.initialize does
   }
 
   connect_signals(): void {
@@ -68,6 +70,7 @@ export class HistogramCDS extends ColumnarDataSource {
   private _range_min: number
   private _range_max: number
   private _nbins: number
+  private _bin_edges: Float64Array
 
   public view: number[] | null
 
@@ -92,10 +95,6 @@ export class HistogramCDS extends ColumnarDataSource {
               range_min = Math.min(range_min, sample_arr[x])
               range_max = Math.max(range_max, sample_arr[x])
             }
-          }
-          if(range_min == range_max){
-            range_min -= 1
-            range_max += 1
           }
           if(!isFinite(range_min)){
             range_min = 0
@@ -124,10 +123,6 @@ export class HistogramCDS extends ColumnarDataSource {
               range_max = Math.max(range_max, sample_arr[y])
             }
           }
-          if(range_min == range_max){
-            range_min -= 1
-            range_max += 1
-          }
           if(!isFinite(range_min)){
             range_min = 0
             range_max = 1
@@ -139,13 +134,20 @@ export class HistogramCDS extends ColumnarDataSource {
           this._range_max = this.range[1]
         }
       }
+      // PHASE_5 group 6 (answer G3 a): a range with two equal ends, from a slider or from a column with one value,
+      // becomes NumPy's [v - 0.5, v + 0.5]; before, an explicit one made every read throw, an automatic one was [v - 1, v + 1].
+      // Group 8 (H-BE2): so does a range too narrow for strictly increasing edges, around its middle
+      ;[this._range_min, this._range_max] = numpyRange(this._range_min, this._range_max, this.nbins)
       this._nbins = this.nbins
       this._transform_scale = this._nbins/(this._range_max-this._range_min)
       this._transform_origin = -this._range_min*this._transform_scale
+      this._bin_edges = uniformBinEdges(this._range_min, this._range_max, this._nbins, `Histogram "${this.name}"`)
+      // PHASE_5 group 6 (L-46): the centre of a bin is the middle of its edges
+      const centres = binCentres(this._bin_edges)
       for (let index = 0; index < this._nbins; index++) {
-        bin_left.push(this._range_min+index*(this._range_max-this._range_min)/this._nbins)
-        bin_center.push(this._range_min+(index+.5)*(this._range_max-this._range_min)/this._nbins)
-        bin_right.push(this._range_min+(index+1)*(this._range_max-this._range_min)/this._nbins)
+        bin_left.push(this._bin_edges[index])
+        bin_center.push(centres[index])
+        bin_right.push(this._bin_edges[index+1])
       }
       this.data["bin_bottom"] = bin_left
       this.data["bin_top"] = bin_right
@@ -220,11 +222,13 @@ export class HistogramCDS extends ColumnarDataSource {
   getbin(val: number): number{
       // Overflow bins
       if(val > this._range_max) return this._nbins
-      if(val < this._range_min) return -1
+      // PHASE_5 Batch 2A (B8): NaN (and a missing value) is in no bin - it used to fall through to bin 0
+      if(!(val >= this._range_min)) return -1
       // Make the max value inclusive
       if(val === this._range_max) return this._nbins-1
-      // Compute the bin in the normal case
-      return (val*this._transform_scale+this._transform_origin)|0
+      // Compute the bin in the normal case; PHASE_5 Batch 2A (B10): a value one rounding step below the maximum can
+      // compute as nbins - it belongs to the last bin
+      return uniformInRangeBin(val, this._transform_scale, this._transform_origin, this._bin_edges)
   }
 
   get_length(){

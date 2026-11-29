@@ -1,5 +1,6 @@
 import {ColumnarDataSource} from "models/sources/columnar_data_source"
 import * as p from "core/properties"
+import {ri_debug} from "./RIDebug"
 
 export namespace CDSAlias {
   export type Attrs = p.AttrsOf<Props>
@@ -76,6 +77,23 @@ export class CDSAlias extends ColumnarDataSource {
 	this.invalidate_columns(value[1])
       })
     }
+    // PHASE_5 Batch 3 (A-D6): a column that reads another table (a gather, ev.ex[evIdx]) is recomputed when that
+    // table changes - the table is one of its transform's parameters
+    const read_tables = new Map<string, [ColumnarDataSource, string[]]>()
+    for(const key in this.mapping){
+      const parameters = this.mapping[key]?.transform?.parameters
+      if(parameters == null) continue
+      for(const table of Object.values(parameters)){
+        if(table instanceof ColumnarDataSource && table !== this){
+          const entry = read_tables.get(table.id)
+          if(entry == null) read_tables.set(table.id, [table, [key]])
+          else if(!entry[1].includes(key)) entry[1].push(key)
+        }
+      }
+    }
+    for(const [table, keys] of read_tables.values()){
+      this.connect(table.change, () => this.invalidate_columns(keys))
+    }
 
     this.connect(this.selected.change, () => this.update_selection())
   }
@@ -114,7 +132,7 @@ export class CDSAlias extends ColumnarDataSource {
             data[key] = this.get_column(column.field) as any[]
         }
     } else if(column.hasOwnProperty("fields")){
-        console.time(key)
+        if(ri_debug()) console.time(key)   // PHASE_5 group 6: behind the debug switch (G4 b)
         if(_locked_columns.has(key)){
           return
         }
@@ -163,8 +181,9 @@ export class CDSAlias extends ColumnarDataSource {
                 const column = this.mapping[new_key]
                 let should_invalidate = false
                 if(column.hasOwnProperty("fields")){
-                  for(let i=0; i < column.fields.length; i++){
-                    if(key === column.fields[i]){
+                  const fields = this.field_names(column)      // PHASE_5 Batch 3 (A-D7)
+                  for(let i=0; i < fields.length; i++){
+                    if(key === fields[i]){
                       should_invalidate = true
                       break
                     }
@@ -178,45 +197,49 @@ export class CDSAlias extends ColumnarDataSource {
                   this.invalidate_column(new_key, false)
                 }
               }
-              console.timeEnd(key)
+              if(ri_debug()) console.timeEnd(key)
             this.change.emit()
           })
           return
         }
         if(new_column != null){
             data[key] = new_column
-        } else if(data[key] != null){
-            new_column = data[key]
-            if(!Array.isArray(new_column) || new_column.length != len){
-                new_column = new Array(len).fill(.0)
-            }
+        } else {
+            // PHASE_5 Group 6c (TQ-D4): computed row by row into a new array; the column changes only when every row
+            // is computed. Before, the rows were written into the old column: an error on row k left rows 0 to k-1
+            // with the new result and the rest with the old one, a mixed selection; a column of another length was
+            // computed into an array that was then not used. Now an error keeps the previous column whole (the
+            // Architect, 2026-11-21: keep the previous selection), or, with no previous column of this length, gives
+            // NaN; the function shows the error on its text field (problem).
+            const previous = data[key]
+            const has_previous = previous != null && previous.length === len
+            const result = new Array(len)
             const nvars = fields.length
-            let row = new Array(nvars)
-	    try {
-            for (let i = 0; i < len; i++) {
-              for(let j=0; j < nvars; j++){
-                row[j] = fields[j][i]
+            const row = new Array(nvars)
+            let failed: unknown = null
+            try {
+              for (let i = 0; i < len; i++) {
+                for(let j=0; j < nvars; j++){
+                  row[j] = fields[j][i]
+                }
+                result[i] = column.transform.compute(row)
               }
-              new_column[i] = column.transform.compute(row)
-            }  
-  	    } catch (error) {
-		      console.error(error)
-	    }	    
-        } else{
-            new_column = new Array(len).fill(.0)
-	    try {
-
-            for (let i = 0; i < len; i++) {
-                const row = fields.map((x: any[]) => x[i])
-                // This will likely have very bad performance
-                new_column[i] = column.transform.compute(row)
+            } catch (error) {
+              failed = error
             }
-	    } catch (error){
-		    console.error(error)
-	    }
-            data[key] = new_column
+            if(failed == null){
+              if(has_previous && Array.isArray(previous)){
+                for (let i = 0; i < len; i++) previous[i] = result[i]
+              } else {
+                data[key] = result
+              }
+            } else {
+              console.error(failed)
+              if(!has_previous) data[key] = new Array(len).fill(NaN)
+            }
+            column.transform.set_compute_problem?.(failed, has_previous)
         }
-        console.timeEnd(key)
+        if(ri_debug()) console.timeEnd(key)
     } else if(Object.prototype.toString.call(column) === '[object String]'){
       let new_column = this.get_column(column)
       if(new_column == null){
@@ -277,6 +300,31 @@ export class CDSAlias extends ColumnarDataSource {
     return old_columns.concat(new_columns)
   }
 
+  field_names(column: any): string[]{
+    // PHASE_5 Batch 3 (A-D7): the columns an alias reads. With automatic fields, `fields` is the text "auto" and the
+    // transform knows them (as compute_function reads them); walking the text letter by letter missed every dependency
+    if(column.fields === "auto"){
+      return column.transform.get_fields()
+    }
+    if(Array.isArray(column.fields)){
+      return column.fields
+    }
+    // PHASE_5 Batch 3 v0.2 (A-D11): inputs given as a dictionary, as an ONNX model alias has them
+    // ({float_input: ["A", "B"]}): its values, each one name or a list of names; a number is a constant, not a column
+    // (as compute_function reads them)
+    const names: string[] = []
+    if(column.fields != null && typeof column.fields === "object"){
+      for(const value of Object.values(column.fields)){
+        for(const name of (Array.isArray(value) ? value : [value])){
+          if(typeof name === "string" && isNaN(Number(name))){
+            names.push(name)
+          }
+        }
+      }
+    }
+    return names
+  }
+
   invalidate_columns(keys: string[], emit_change=true){
     let watched_changed = false
     for(const key of keys){
@@ -284,7 +332,6 @@ export class CDSAlias extends ColumnarDataSource {
       watched_changed = watched_changed || did_change
     }
     if(watched_changed && emit_change){
-      console.log(keys)
       this.change.emit()
     }
   }
@@ -300,8 +347,9 @@ export class CDSAlias extends ColumnarDataSource {
       const column = this.mapping[new_key]
       let should_invalidate = false
       if(column.hasOwnProperty("fields")){
-        for(let i=0; i < column.fields.length; i++){
-          if(key === column.fields[i]){
+        const fields = this.field_names(column)                // PHASE_5 Batch 3 (A-D7)
+        for(let i=0; i < fields.length; i++){
+          if(key === fields[i]){
             should_invalidate = true
             break
           }
@@ -316,7 +364,6 @@ export class CDSAlias extends ColumnarDataSource {
       }
     }
     if(emit_change){
-      console.log(key)
       this.change.emit()
     }
     return true

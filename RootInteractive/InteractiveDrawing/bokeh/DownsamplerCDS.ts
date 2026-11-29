@@ -10,6 +10,7 @@ export namespace DownsamplerCDS {
     nPoints: p.Property<number>
     watched: p.Property<boolean>
     filter: p.Property<any>
+    column_names: p.Property<string[]>
   }
 }
 
@@ -66,11 +67,12 @@ export class DownsamplerCDS extends ColumnDataSource {
   static __name__ = "DownsamplerCDS"
 
   static {
-    this.define<DownsamplerCDS.Props>(({Ref, Int, Boolean, Nullable})=>({
+    this.define<DownsamplerCDS.Props>(({Ref, Int, Boolean, Nullable, Array, String})=>({
       source:  [Ref(Model)],
       nPoints:    [ Int, 300 ],
       watched: [Boolean, true],
-      filter: [Nullable(Ref(Model)), null]
+      filter: [Nullable(Ref(Model)), null],
+      column_names: [Array(String), []]
     }))
   }
 
@@ -88,6 +90,11 @@ export class DownsamplerCDS extends ColumnDataSource {
 
   private _cached_columns: Set<string>
 
+  // PHASE_5 group 8 (WT-D15): what a plot of this table last received while it passed its source's rows through
+  // (trivial): the length and the columns. A plot in a hidden tab keeps them until its tab is shown.
+  private _served_length: number | null
+  private _served: Map<string, any>
+
   initialize(){
     super.initialize()
     this.booleans = null
@@ -99,6 +106,42 @@ export class DownsamplerCDS extends ColumnDataSource {
     this._needs_update = true
     this._is_trivial = this.nPoints < 0 && this.filter == null
     this._cached_columns = new Set()
+    this._served_length = null
+    this._served = new Map()
+  }
+
+  // PHASE_5 group 8 (WT-D15): a table not watched (its plots in a hidden tab) whose source changed has not told its
+  // plots (invalidate does not emit while not watched), so their row selection still has the old length. Something
+  // else can still make such a plot read its data (the colour or marker mapper of a series list changes its factors:
+  // Scatter.transformchange); it must then get columns of the old length, or Bokeh throws "Size mismatch" and stops
+  // the other listeners of that change. The plot reads its current data when its tab is shown (toggle_watched emits).
+  private _stale(): boolean {
+    return this._is_trivial && !this.watched && this._needs_update && this._served_length != null
+  }
+
+  private _stale_column(columnName: string){
+    const n = this._served_length!
+    const served = this._served.get(columnName)
+    if(served != null && served.length === n){
+      return served
+    }
+    const column = this.source.get_column(columnName)
+    if(column == null){
+      throw ReferenceError("Invalid column name " + columnName)
+    }
+    const out = Array(n).fill(NaN)
+    for(let i=0; i < n && i < column.length; i++){
+      out[i] = column[i]
+    }
+    return out
+  }
+
+  // The columns the page builder declared (column_names) are listed too, before they are computed: a legend on a
+  // column that the chain computes later (a profile's "weights", a stack's "_source_index") is checked by BokehJS
+  // when the page loads, while this.data is still empty.
+  columns(): string[] {
+    const known = super.columns()
+    return known.concat(this.column_names.filter((name: string) => !known.includes(name)))
   }
 
   shuffle_indices(){
@@ -124,7 +167,6 @@ export class DownsamplerCDS extends ColumnDataSource {
   update(){
     const {source, nPoints, selected, filter, _indices} = this
     const l = source.length
-    console.log(this.name)
     if(filter == null && (nPoints < 0 || nPoints >= l)){
       this._is_trivial = true
       this._needs_update = false
@@ -221,7 +263,12 @@ export class DownsamplerCDS extends ColumnDataSource {
     }
     const {data, source, _downsampled_indices, _is_trivial, _cached_columns} = this
     if(_is_trivial){
-      return source.get_column(columnName) 
+      if(this._stale()){
+        return this._stale_column(columnName)
+      }
+      const column = source.get_column(columnName)
+      this._served.set(columnName, column)
+      return column
     }
     if(_cached_columns.has(columnName)){
       return data[columnName]
@@ -234,7 +281,7 @@ export class DownsamplerCDS extends ColumnDataSource {
     if(new_column == null){
       new_column = Array(_downsampled_indices.length)
     }
-    if(new_column.length < _downsampled_indices.length) new_column.length = _downsampled_indices.length
+    new_column.length = _downsampled_indices.length      // PHASE_5 Batch 1 (DS-D1): also shorten after the selection shrinks
     for(let i=0; i <_downsampled_indices.length; i++){
       new_column[i] = column_orig[_downsampled_indices[i]]
     }
@@ -247,7 +294,15 @@ export class DownsamplerCDS extends ColumnDataSource {
       this.update()
     }
     if(this._is_trivial){
-      return this.source.get_length()
+      if(this._stale()){
+        return this._served_length
+      }
+      const n = this.source.get_length()
+      if(n !== this._served_length){
+        this._served.clear()
+      }
+      this._served_length = n ?? null
+      return n
     }
     return this._downsampled_indices.length
   }

@@ -10,16 +10,17 @@ from bokeh.transform import factor_mark, factor_cmap
 from RootInteractive.InteractiveDrawing.bokeh.ConcatenatedString import ConcatenatedString
 from RootInteractive.InteractiveDrawing.bokeh.compileVarName import getOrMakeColumns
 from RootInteractive.Tools.pandaTools import initMetadata
-from bokeh.models.layouts import TabPanel
+from bokeh.models.layouts import TabPanel, GridBox
+from bokeh.models import Legend
 from bokeh.layouts import row, column, gridplot
 import logging
 from IPython import get_ipython
 from bokeh.models.widgets import Select, Slider, RangeSlider, MultiSelect, TableColumn, TextAreaInput, Toggle, Spinner
-from bokeh.models import CustomJS, ColumnDataSource
+from bokeh.models import CustomJS, ColumnDataSource, InlineStyleSheet, CategoricalColorMapper
 from RootInteractive.InteractiveDrawing.bokeh.bokehVisJS3DGraph import BokehVisJSGraph3D
 from RootInteractive.InteractiveDrawing.bokeh.HistogramCDS import HistogramCDS
 from RootInteractive.InteractiveDrawing.bokeh.HistoNdCDS import HistoNdCDS
-from RootInteractive.Tools.compressArray import compressCDSPipe, removeInt64
+from RootInteractive.Tools.compressArray import checkSafeIntegers, compressCDSPipe, removeInt64
 from RootInteractive.InteractiveDrawing.bokeh.CDSCompress import CDSCompress
 from RootInteractive.InteractiveDrawing.bokeh.HistoStatsCDS import HistoStatsCDS
 from RootInteractive.InteractiveDrawing.bokeh.HistoNdProfile import HistoNdProfile
@@ -31,6 +32,11 @@ from RootInteractive.InteractiveDrawing.bokeh.MultiSelectFilter import MultiSele
 from RootInteractive.InteractiveDrawing.bokeh.LazyTabs import LazyTabs
 from RootInteractive.InteractiveDrawing.bokeh.RangeFilter import RangeFilter
 from RootInteractive.InteractiveDrawing.bokeh.ColumnFilter import ColumnFilter
+from RootInteractive.InteractiveDrawing.bokeh.BandPolygons import BandPolygons
+from RootInteractive.InteractiveDrawing.bokeh.HistogramQuantiles import HistogramQuantiles
+from RootInteractive.InteractiveDrawing.bokeh.LegendRows import LegendRows
+from RootInteractive.InteractiveDrawing.bokeh.QuantileCurveLabels import QuantileCurveLabels
+from bokeh.models import LabelSet
 from RootInteractive.InteractiveDrawing.bokeh.LazyIntersectionFilter import LazyIntersectionFilter
 from RootInteractive.InteractiveDrawing.bokeh.ClientLinearFitter import ClientLinearFitter
 from RootInteractive.InteractiveDrawing.bokeh.CDSStack import CDSStack
@@ -63,13 +69,84 @@ defaultHisto2DTooltips = [
     ("count", "@bin_count")
 ]
 
-BOKEH_DRAW_ARRAY_VAR_NAMES = ["X", "Y", "varZ", "colorZvar", "marker_field", "legend_field", "errX", "errY", "filter"]
+BOKEH_DRAW_ARRAY_VAR_NAMES = ["X", "Y", "varZ", "colorZvar", "marker_field", "legend_field", "errX", "errY", "filter",
+                              "upper"]   # PHASE_5_2 stage 3: the upper edge of a band (the Y column is the lower edge)
+
+# PHASE_5_2 stage 1: the figure types of a figure entry (BR-RI-1: the histogram types are in the two histogram helpers)
+LINE_TYPES = ("line", "scatter+line")
+FIGURE_TYPES = ("scatter", "heatmap") + LINE_TYPES + ("band",)
+BAND_STYLE_DEFAULTS = {"color": None, "alpha": 0.25, "legend_label": None}
+HISTOGRAM_1D_TYPES = ("points", "bars")
+HISTOGRAM_2D_TYPES = ("heatmap", "colZ")
+LINE_STYLE_DEFAULTS = {"dash": "solid", "width": 1, "color": None, "alpha": 1.0, "legend_label": None}
+LINE_DASHES = ("solid", "dashed", "dotted", "dotdash", "dashdot")      # Bokeh 3.3.2 DashPattern
 
 ALLOWED_WIDGET_TYPES = ["slider", "range", "select", "multiSelect", "toggle", "multiSelectBitmask", "spinner", "spinnerRange"]
 
 RE_CURLY_BRACE = re.compile(r"\{(.*?)\}")
 
 RE_VALID_NAME = re.compile(r"^[a-zA-Z_$][0-9a-zA-Z_$]*$")
+
+# PHASE_5 Group 6c (TQ-D3, the Architect, 2026-11-21): the state of a text field whose text becomes a function (a text
+# query, or the text widget of an alias), shown on the field. Normal: unchanged. Orange: typed, not applied yet.
+# Red: the function could not be used, or computing it failed; the title says why, in red, wrapped within the field's
+# width. A field switched off by its "disable" toggle shows no colour. Orange is listed last, so it wins while the user
+# types again after a failure.
+# Group 6c v0.3 (TQ-D5): the title line is shown while the field is red. Bokeh hides that line when a field has no
+# title of its own at load (display: none, written on the element), and a later title changes only its text; so the
+# reason was not shown on the three text queries of the dashboard template. Only a rule marked !important wins over a
+# style written on the element. Back to normal, the rule no longer applies and the line is hidden again.
+TEXT_FUNCTION_CSS = """
+:host(.ri-problem:not(.ri-off)) .bk-input { border: 2px solid #d32f2f; background-color: #ffebee; }
+:host(.ri-problem:not(.ri-off)) label { color: #d32f2f; white-space: normal; overflow-wrap: anywhere; display: block !important; }
+:host(.ri-pending:not(.ri-off)) .bk-input { border: 2px solid #f57c00; background-color: #fff3e0; }
+"""
+
+# Orange while the text typed differs from the text applied. Enter applies the text, Shift+Enter adds a new line; the
+# key listener is attached at the first keystroke, on the field's own view (Bokeh has no event for it). Leaving the
+# field applies the text too, as before.
+TEXT_FUNCTION_TYPING_JS = """
+const classes = this.css_classes.filter((c) => c !== "ri-pending")
+this.css_classes = this.value_input !== this.value ? [...classes, "ri-pending"] : classes
+if (!this.__ri_enter) {
+  this.__ri_enter = true
+  try {
+    for (const view of Bokeh.index.query((v) => v.model === this)) {
+      view.input_el.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+          event.preventDefault()
+          this.value = view.input_el.value
+        }
+      })
+    }
+  } catch (error) {
+    console.warn("RootInteractive: Enter cannot apply the text of this field; leaving the field applies it", error)
+  }
+}
+"""
+
+TEXT_FUNCTION_APPLIED_JS = """
+this.css_classes = this.css_classes.filter((c) => c !== "ri-pending")
+"""
+
+# Red, and the reason in the title, while one of the functions built from the field has a problem
+TEXT_FUNCTION_PROBLEM_JS = """
+const text = transforms.map((t) => t.problem).find((p) => p) ?? ""
+const classes = area.css_classes.filter((c) => c !== "ri-problem")
+area.css_classes = text ? [...classes, "ri-problem"] : classes
+area.title = text ? (title ? title + ": " : "") + text : title
+"""
+
+
+def markTextFunctionField(area, transforms):
+    """PHASE_5 Group 6c (TQ-D3): show on the text field `area` the state of the functions built from its text."""
+    # a style sheet of its own per field: a Bokeh model belongs to one page only
+    area.stylesheets = list(area.stylesheets) + [InlineStyleSheet(css=TEXT_FUNCTION_CSS)]
+    area.js_on_change("value_input", CustomJS(code=TEXT_FUNCTION_TYPING_JS))
+    area.js_on_change("value", CustomJS(code=TEXT_FUNCTION_APPLIED_JS))
+    for transform in transforms:
+        transform.js_on_change("problem", CustomJS(args={"area": area, "transforms": transforms, "title": area.title},
+                                                   code=TEXT_FUNCTION_PROBLEM_JS))
 
 RE_MATHFORMULA = re.compile(r"\$\$|\\\(|\\\[")
 
@@ -123,6 +200,10 @@ def processBokehLayoutArrayRenderers(widgetLayoutDesc, widgetArray: list, widget
             'sizing_mode': 'scale_width',
             'legend_visible': True
         }
+    if isinstance(widgetLayoutDesc, dict) and "facetGrid" in widgetLayoutDesc:
+        # PHASE_5_2 stage 5 (FR-RI-5): a facet grid with its titles, headings, one legend and a footer
+        grid, cells = buildFacetGrid(widgetLayoutDesc, widgetArray, widgetDict)
+        return grid, [i.data_source for f in cells for i in f.renderers if isinstance(i.data_source, DownsamplerCDS)]
     if isinstance(widgetLayoutDesc, dict):
         tabsModel = LazyTabs(sizing_mode=options.get("sizing_mode", "scale_width"))
         tabs = []
@@ -138,7 +219,7 @@ def processBokehLayoutArrayRenderers(widgetLayoutDesc, widgetArray: list, widget
     widgetRows = []
     nRows = len(widgetArray)
     # get/apply global options if exist
-    if len(widgetLayoutDesc) > 0 and isinstance(widgetLayoutDesc[-1], dict):
+    if len(widgetLayoutDesc) > 0 and isinstance(widgetLayoutDesc[-1], dict) and "facetGrid" not in widgetLayoutDesc[-1]:
         nRows -= 1
         optionLocal = options.copy()
         optionLocal.update(widgetLayoutDesc[-1])
@@ -192,6 +273,410 @@ def processBokehLayoutArrayRenderers(widgetLayoutDesc, widgetArray: list, widget
     if isHorizontal:
         return row(widgetRows, sizing_mode=options['sizing_mode']), renderers
     return column(widgetRows, sizing_mode=options['sizing_mode']), renderers  
+
+
+FACET_GRID_KEYS = ("cells", "title", "xTitle", "yTitle", "columnHeadings", "rowHeadings", "cellTitles", "legend",
+                   "commonX", "commonY", "footer", "plot_height", "sizing_mode", "min_border_left", "min_border_bottom",
+                   "cellTexts")
+
+
+def _facetText(text, vertical=False, size="10pt", bold=False, align="center"):
+    """A text panel of a facet grid: a Div; vertical text reads upwards (as Matplotlib's Y title). The text is escaped
+    (TeX between $$ stays: Bokeh's Div draws it)."""
+    import html
+    lines = text if isinstance(text, list) else str(text).split("\n")
+    styles = {"font-size": size, "text-align": align, "white-space": "nowrap", "line-height": "1.3"}
+    if bold:
+        styles["font-weight"] = "bold"
+    if vertical:
+        styles.update({"writing-mode": "vertical-rl", "transform": "rotate(180deg)", "margin": "auto"})
+    return Div(text="<br>".join(html.escape(str(line)) for line in lines), styles=styles,
+               sizing_mode="stretch_height" if vertical else "stretch_width", disable_math=False)
+
+
+GLYPH_VISUAL_PREFIXES = ("line_", "fill_", "hatch_", "text_")
+
+
+TRANSFORM_IDENTITY_PROPERTIES = ("name", "tags", "id", "syncable", "subscribed_events", "js_property_callbacks",
+                                 "js_event_callbacks")
+
+
+def _transformLook(spec):
+    """Stage 8: what a field's transform (a colour or marker map) does, by content: its type and its properties
+    (factors, palette, colour of an unknown factor, ...), not which object it is. None without a transform.
+    Stage 10 (review G7-R1-P2): a categorical map is described by what it gives each factor, in any order: the factors
+    (b, a) with the palette (blue, red) are the same look as (a, b) with (red, blue).
+    Stage 11 (review S10-F1, decision D1 b): a factor listed twice counts with its first listing, as Bokeh draws it."""
+    from bokeh.model import Model
+    try:                                                         # a dict or Bokeh's Field
+        transform = spec["transform"]
+    except (TypeError, KeyError, IndexError):
+        transform = getattr(spec, "transform", None)
+    if not isinstance(transform, Model):
+        return None
+    properties = {k: v for k, v in transform.properties_with_values(include_defaults=True).items()
+                  if k not in TRANSFORM_IDENTITY_PROPERTIES}
+    kind = type(transform).__name__
+    if kind in CATEGORICAL_MAP_VALUES and transform.start == 0 and transform.end is None:
+        values = list(properties.pop(CATEGORICAL_MAP_VALUES[kind]))
+        unknown = getattr(transform, "nan_color", getattr(transform, "default_value", None))
+        first = {}
+        for j, f in enumerate(properties["factors"]):
+            first.setdefault(repr(f), repr(values[j] if j < len(values) else unknown))
+        properties["factors"] = sorted(first.items())
+    return kind, tuple(sorted((k, repr(v)) for k, v in properties.items()))
+
+
+def _glyphSpecs(glyph):
+    """A glyph's data specs as Bokeh sends them: {name: ("field", column, look of its transform) or ("value", its
+    repr)}. Stage 6: Bokeh's own serialisation tells a column from a value (a string like "dash", "square" or "bevel"
+    can be either). Stage 8 (review LG-A): a field's transform is part of its look, by content."""
+    from bokeh.core.serialization import Serializer
+    specs = {}
+    for name in sorted(glyph.dataspecs()):
+        value = getattr(glyph, name)
+        encoded = Serializer().encode(glyph.lookup(name).property.to_serializable(glyph, name, value))
+        if isinstance(encoded, dict) and encoded.get("type") == "field":
+            specs[name] = ("field", encoded["field"], _transformLook(value))
+        else:
+            specs[name] = ("value", repr(encoded))
+    return specs
+
+
+def _isVisualSpec(name):
+    return name.startswith(GLYPH_VISUAL_PREFIXES) or name == "marker"
+
+
+CATEGORICAL_MAP_VALUES = {"CategoricalColorMapper": "palette", "CategoricalMarkerMapper": "markers",
+                          "CategoricalPatternMapper": "patterns"}
+
+
+def _labelLooks(renderer, label_field):
+    """Stage 9 (review LG-B): what each label of a legend on a column is drawn as, from the glyph's categorical maps:
+    {spec: (map type, ((label, value), ...), value of an unknown label)}. A map on the label's column maps the label
+    itself; a map on "weights" with the label on "weights" or "weights_label" maps each weight column to its display
+    name (the profile's weights_labels). None when it cannot be told (another column, two values for one label, a
+    hierarchical map), and the cells are then compared by their maps (stage 8).
+    Stage 11: the labels in the order of the map's factors; a factor listed twice counts with its first listing, as
+    Bokeh draws it (review S10-F1, decision D1 b). Two factors with one display name and two values still give None."""
+    from bokeh.model import Model
+    labels = {}
+    if label_field == "weights_label":
+        source = renderer.data_source
+        while source is not None and not isinstance(source, HistoNdProfile):
+            source = getattr(source, "source", None)
+        labels = dict(getattr(source, "weights_labels", None) or {})
+    looks = {}
+    for name in sorted(renderer.glyph.dataspecs()):
+        if not _isVisualSpec(name):
+            continue
+        spec = getattr(renderer.glyph, name)
+        try:                                                     # a dict or Bokeh's Field
+            field, transform = spec["field"], spec["transform"]
+        except (TypeError, KeyError, IndexError):
+            field, transform = getattr(spec, "field", None), getattr(spec, "transform", None)
+        if field is None or not isinstance(transform, Model):
+            continue
+        kind = type(transform).__name__
+        if kind not in CATEGORICAL_MAP_VALUES or transform.start != 0 or transform.end is not None:
+            return None
+        if field == label_field:
+            name_of = lambda f: f
+        elif field == "weights" and label_field in ("weights", "weights_label"):
+            name_of = lambda f: labels.get(f, f)
+        else:
+            return None
+        values = list(getattr(transform, CATEGORICAL_MAP_VALUES[kind]))
+        unknown = getattr(transform, "nan_color", getattr(transform, "default_value", None))
+        mapping, listed = {}, set()
+        for j, f in enumerate(str(f) for f in transform.factors):
+            if f in listed:                                     # Bokeh draws a factor with its first listing
+                continue
+            listed.add(f)
+            value = values[j] if j < len(values) else unknown
+            if mapping.get(name_of(f), value) != value:
+                return None
+            mapping[name_of(f)] = value
+        # stage 10 (review G7-R1-P2): compared as a mapping, in any order (stage 11: _gridLegend compares the labels)
+        looks[name] = (kind, tuple(mapping.items()), unknown)
+    return looks or None
+
+
+def _standinGlyph(glyph, label_field, looks):
+    """Stage 9: the glyph of a grid legend entry identified by its labels' looks: a copy of the cell's glyph whose
+    categorical maps map the label itself (so a row of any cell gets its colour and marker, also a weight column the
+    first cell's maps do not know)."""
+    from bokeh.models import CategoricalColorMapper, CategoricalMarkerMapper, CategoricalPatternMapper
+    kinds = {"CategoricalColorMapper": CategoricalColorMapper, "CategoricalMarkerMapper": CategoricalMarkerMapper,
+             "CategoricalPatternMapper": CategoricalPatternMapper}
+    standin = type(glyph)(**glyph.properties_with_values(include_defaults=False))
+    for name, (kind, mapping, unknown) in looks.items():
+        extra = {"nan_color": unknown} if kind == "CategoricalColorMapper" else {}
+        transform = kinds[kind](factors=[k for k, _ in mapping], **{CATEGORICAL_MAP_VALUES[kind]: [v for _, v in mapping]},
+                                **extra)
+        setattr(standin, name, {"field": label_field, "transform": transform})
+    return standin
+
+
+def _weightLooks(param, labels, lookIndex, values, unknown):
+    """Stage 10 (review G7-R1-P1, G7-R1-P2; PHASE_3 request PH3-2): the default look (a colour or a marker) of each
+    weight column a weighted profile can show, the same whatever is selected: (columns, their values).
+    - The columns are all the options of the figure's own weight parameter (its value when it has no options), so a
+      map built from them is not rebuilt when the selection changes, and the grid legend's swatches stay right.
+    - A column with a display name (labels: <column>.AxisTitle, the profile's weights_labels) takes the look of that
+      name, from one list for the whole page (lookIndex: the k-th name met gets the k-th value), so a group looks the
+      same in every figure, in whatever order a figure lists it. A column without one takes the look of its position in
+      the figure's list (as since stage 9: the k-th weight of each figure gets the k-th value).
+    - Beyond the given values, the look of an unknown value (a colour map's grey), as before."""
+    columns = [str(w) for w in param.get("options", param["value"])]
+    values = [values] if isinstance(values, str) else list(values)        # one marker given for all
+    looks = []
+    for k, w in enumerate(columns):
+        index = lookIndex.setdefault(("name", labels[w]) if w in labels else ("position", k), len(lookIndex))
+        looks.append(values[index] if index < len(values) else unknown)
+    return columns, looks
+
+
+def _gridLegend(figures, sizing_mode):
+    """PHASE_5_2 stage 5: one legend for the grid, in a strip of its own above the cells. Its entries are the legend
+    entries of the cells, once per label and look (a colour map is compared by content, stage 8; a legend on a column
+    by what each label is drawn as, stage 9: cells mapping their own weight columns to the same groups are one), each drawn
+    by a stand-in renderer that shares the first such cell renderer's glyph (so the colours it is given later are the
+    same) and draws nothing in the strip: its rows (LegendRows) are one per value of a legend's column in all the
+    cells with that entry (a group missing in the first cell is listed too), following them, or one row for a fixed
+    text, with NaN positions. An entry follows the visibility of its cell entry (a weight series
+    hidden in the cells is hidden here). The cells' own legends are hidden.
+    Stage 11 (request PH3-1): an entry identified by its labels' looks joins the first earlier such entry that agrees
+    on everything but the labels and draws every label both have the same way (cells taken row by row); the labels
+    only it has are added to that entry's stand-in, in the order first seen. Cells {high, low} and {high, low, mid} are
+    one entry; a cell drawing a shared label differently stays apart (stage 8's protection, finding LG-A)."""
+    from bokeh.models import GlyphRenderer, LegendItem, Range1d
+    strip = figure(height=40, sizing_mode=sizing_mode, toolbar_location=None, x_range=Range1d(0, 1),
+                   y_range=Range1d(0, 1), outline_line_color=None, min_border=0, name="facet_grid_legend")
+    strip.axis.visible = False
+    strip.grid.visible = False
+    items, seen, joinable = [], {}, []           # entries by exact key; entries identified by their labels' looks
+    for fig in figures:
+        for legend in fig.legend:
+            for item in legend.items:
+                # one entry per label and look: entries of differently drawn renderers (curves of other colours) stay
+                # apart (stage 6), those of the same label and look in several cells are one; a colour map is part of
+                # the look, by content (stage 8: two palettes are two entries, two equal maps are one)
+                # a legend on a column is identified by what each of its labels is drawn as, when that can be told
+                # (stage 9: the compiler's cells map their own weight columns to the same groups and colours)
+                try:                                             # a dict or Bokeh's Field
+                    label_field = item.label["field"]
+                except (TypeError, KeyError, IndexError):
+                    label_field = None
+                glyph_renderers = [r for r in item.renderers if isinstance(r, GlyphRenderer)]
+                looks = [_labelLooks(r, label_field) if label_field else None for r in glyph_renderers]
+                if not item.renderers:
+                    continue
+                if glyph_renderers and all(looks):
+                    # stage 11 (request PH3-1): the entry joins the first earlier entry that draws every label both
+                    # have the same way and agrees on everything else; its labels are added (in the order first seen)
+                    base = repr(item.label) + repr([
+                        sorted((n, v) for n, v in _glyphSpecs(r.glyph).items() if _isVisualSpec(n) and n not in lk)
+                        + sorted((n, (kind, repr(unknown))) for n, (kind, _, unknown) in lk.items())
+                        for r, lk in zip(glyph_renderers, looks)])
+                    mappings = [{n: dict(mapping) for n, (_, mapping, _) in lk.items()} for lk in looks]
+                    # the same base means the same mapped properties; a label both have must have the same value
+                    entry = next((e for e in joinable if e["base"] == base and all(
+                        old[n].get(label, value) == value for old, new in zip(e["mappings"], mappings)
+                        for n in new for label, value in new[n].items())), None)
+                    if entry is not None:
+                        for i, (old, new) in enumerate(zip(entry["mappings"], mappings)):
+                            entry["rows"][i].sources = entry["rows"][i].sources + [glyph_renderers[i].data_source]
+                            for n, mapping in new.items():          # the union, in the order first seen
+                                for label, value in mapping.items():
+                                    old[n].setdefault(label, value)
+                                transform = getattr(entry["standins"][i].glyph, n)["transform"]
+                                transform.factors = list(old[n])
+                                setattr(transform, CATEGORICAL_MAP_VALUES[type(transform).__name__], list(old[n].values()))
+                        continue
+                    entry = {"base": base, "mappings": mappings, "rows": [], "standins": []}
+                    joinable.append(entry)
+                else:
+                    key = repr(item.label) + repr([
+                        sorted((n, v) for n, v in _glyphSpecs(r.glyph).items() if _isVisualSpec(n) and n not in (lk or {}))
+                        + sorted((lk or {}).items())
+                        for r, lk in zip(glyph_renderers, looks)])
+                    if key in seen:                              # the same entry in another cell: its rows count too
+                        for rows, r in zip(seen[key]["rows"], glyph_renderers):
+                            rows.sources = rows.sources + [r.data_source]
+                        continue
+                    entry = seen[key] = {"rows": [], "standins": []}
+                standins = []
+                for r, lk in zip(glyph_renderers, looks):
+                    glyph = _standinGlyph(r.glyph, label_field, lk) if lk else r.glyph
+                    fields = [(n, v[1]) for n, v in _glyphSpecs(glyph).items() if v[0] == "field" and v[1] != label_field]
+                    names = list(dict.fromkeys(c for n, c in fields if not _isVisualSpec(n)))
+                    copied = list(dict.fromkeys(c for n, c in fields if _isVisualSpec(n) and c not in names))
+                    rows = LegendRows(sources=[r.data_source], field=label_field, names=names, copied=copied,
+                                      column_names=([label_field] if label_field else []) + names + copied)
+                    standin = GlyphRenderer(data_source=rows, glyph=glyph)
+                    entry["rows"].append(rows)
+                    entry["standins"].append(standin)
+                    strip.renderers.append(standin)
+                    standins.append(standin)
+                if standins:
+                    copy = LegendItem(label=item.label, renderers=standins, visible=item.visible)
+                    item.js_link("visible", copy, "visible")    # an entry hidden in the cell (its series) is hidden here
+                    items.append(copy)
+            legend.visible = False
+    legend = Legend(items=items, orientation="horizontal", location="center", border_line_color=None,
+                    background_fill_alpha=0, click_policy="none", name="facet_grid_legend")
+    strip.add_layout(legend, "center")
+    return strip, len(items)
+
+
+def _cellText(fig, text):
+    """Stage 11 (request PH3-5): a text in the middle of a cell's plot area. A Label in screen units (relative to the
+    plot area), set to the middle of the plot area when the cell's size changes (inner_width, inner_height): the
+    middle of the data range is not the middle on a log axis, and a zoom or pan must not move it (finding S11-F1)."""
+    from bokeh.models import CustomJS, Label
+    label = Label(x=0, y=0, x_units="screen", y_units="screen", text=text, text_align="center", text_baseline="middle",
+                  text_color="gray", text_font_size="11pt", name="facet_cell_text")
+    fig.add_layout(label)
+    centre = CustomJS(args={"label": label, "fig": fig},
+                      code="label.x = fig.inner_width / 2; label.y = fig.inner_height / 2;")
+    fig.js_on_change("inner_width", centre)
+    fig.js_on_change("inner_height", centre)
+    return label
+
+
+def _replaceRange(fig, old, new):
+    """Stage 7: a cell's range shared with the grid. The models of the cell that read its range (stage 4's quantile
+    lines, stage 7's curve labels: the shown range decides what they draw) read the shared one too; else they would
+    read a range no plot computes, and draw nothing."""
+    for model in fig.references():
+        if model is fig:
+            continue
+        for name in model.properties_with_refs():
+            if getattr(model, name, None) is old:
+                setattr(model, name, new)
+    if fig.x_range is old:
+        fig.x_range = new
+    if fig.y_range is old:
+        fig.y_range = new
+
+
+def buildFacetGrid(description, widgetArray, widgetDict):
+    """PHASE_5_2 stage 5 (FR-RI-5): figures in a grid, as dfdraw draws a facet grid (its default page):
+    - a title over the whole grid ("title", lines split at "\\n");
+    - one legend for the grid, in a strip above the cells ("legend": "top", the default); with "none" no grid legend
+      and every cell keeps its own legend;
+    - column headings over the top row ("columnHeadings"), row headings left of each row ("rowHeadings", vertical), or
+      a title per cell ("cellTitles"); otherwise the cells have no title;
+    - one X title under the grid and one Y title left of it, vertical ("xTitle", "yTitle"); the cells show none;
+    - the same ranges in every cell ("commonX", "commonY", both on by default); tick labels only on the outer cells;
+    - an optional footer under the grid ("footer": a text or a list of lines, e.g. the meaning of each variable);
+    - stage 11 (request PH3-5): a text inside a cell ("cellTexts", rows of texts in the shape of "cells"; None or ""
+      for none), e.g. "(no data)" where a facet value has no rows, as dfdraw writes it. It is given, not computed from
+      the selection. It is drawn in grey in the middle of the cell's plot area, in screen units, and moved there when
+      the cell's size changes: on a log axis the middle of the data range is not the middle of the plot area, and a
+      zoom or pan does not move it (review of the proposal, finding S11-F1).
+    "cells" is the list of rows of figure indices (or names). Every key and count is checked; a wrong one is refused
+    by name. Returns the GridBox and its figures."""
+    d = description["facetGrid"]
+    if not isinstance(d, dict):
+        raise ValueError("facetGrid must be a dict with the keys " + ", ".join(repr(k) for k in FACET_GRID_KEYS))
+    for key in d:
+        if key not in FACET_GRID_KEYS:
+            raise ValueError(f"facetGrid: unknown key {key!r}; the accepted keys are "
+                             + ", ".join(repr(k) for k in FACET_GRID_KEYS))
+    cells = d.get("cells")
+    if not isinstance(cells, list) or not cells or not all(isinstance(r, list) and r for r in cells):
+        raise ValueError(f"facetGrid: cells must be a list of rows of figure indices; got {cells!r}")
+    nrows, ncols = len(cells), max(len(r) for r in cells)
+    figures = []
+    for r in cells:
+        row_figures = []
+        for c in r:
+            f = widgetArray[c] if isinstance(c, int) and 0 <= c < len(widgetArray) else widgetDict.get(c)
+            if not isinstance(f, Plot):
+                raise ValueError(f"facetGrid: the cell {c!r} is not a figure of the page")
+            row_figures.append(f)
+        figures.append(row_figures)
+    for key, n in (("columnHeadings", ncols), ("rowHeadings", nrows)):
+        if d.get(key) is not None and (not isinstance(d[key], list) or len(d[key]) != n):
+            raise ValueError(f"facetGrid: {key} must be a list of {n} texts; got {d[key]!r}")
+    cell_titles = d.get("cellTitles")
+    if cell_titles is not None and (not isinstance(cell_titles, list) or len(cell_titles) != nrows
+                                    or any(not isinstance(t, list) or len(t) != len(r) for t, r in zip(cell_titles, cells))):
+        raise ValueError(f"facetGrid: cellTitles must have the shape of cells; got {cell_titles!r}")
+    cell_texts = d.get("cellTexts")
+    if cell_texts is not None:
+        if (not isinstance(cell_texts, list) or len(cell_texts) != nrows
+                or any(not isinstance(t, list) or len(t) != len(r) for t, r in zip(cell_texts, cells))):
+            raise ValueError(f"facetGrid: cellTexts must have the shape of cells (one text or None per cell); "
+                             f"got {cell_texts!r}")
+        for i, row_texts in enumerate(cell_texts):
+            for j, text in enumerate(row_texts):
+                if text is not None and not isinstance(text, str):
+                    raise ValueError(f"facetGrid: cellTexts: the cell in row {i}, column {j} must be given a text or "
+                                     f"None; got {text!r}")
+    legend_mode = d.get("legend", "top")
+    if legend_mode not in ("top", "none"):
+        raise ValueError(f"facetGrid: unknown legend {legend_mode!r}; the accepted values are 'top', 'none'")
+    sizing_mode = d.get("sizing_mode", "stretch_width")
+    flat = [f for r in figures for f in r]
+    first = flat[0]
+    for f in flat:
+        if d.get("commonX", True) and f.x_range is not first.x_range:
+            _replaceRange(f, f.x_range, first.x_range)
+        if d.get("commonY", True) and f.y_range is not first.y_range:
+            _replaceRange(f, f.y_range, first.y_range)
+        f.sizing_mode = "stretch_width"
+        if d.get("plot_height") is not None:
+            f.height = d["plot_height"]
+        f.title.text = " "               # a title line in every cell (empty where none), so that the frames line up
+        for axis in f.xaxis + f.yaxis:
+            axis.axis_label = None
+    for i, r in enumerate(figures):
+        for j, f in enumerate(r):
+            # tick labels only on the bottom row and the left column; every cell keeps the same border for them
+            # (min_border_left, min_border_bottom), so that all frames have the same size
+            if i < nrows - 1:
+                f.xaxis.major_label_text_font_size = "0px"
+            if j > 0:
+                f.yaxis.major_label_text_font_size = "0px"
+            f.min_border_left = d.get("min_border_left", 60)
+            f.min_border_bottom = d.get("min_border_bottom", 40)
+            if cell_texts is not None and cell_texts[i][j]:
+                _cellText(f, cell_texts[i][j])
+            if cell_titles is not None:
+                f.title.text = str(cell_titles[i][j]) or " "
+            elif d.get("columnHeadings") is not None and i == 0:
+                f.title.text = str(d["columnHeadings"][j]) or " "
+            f.title.align = "center"
+    # the grid: column 0 the Y title, column 1 the row headings, columns 2.. the cells
+    children = []
+    row0 = 0
+    if d.get("title"):
+        children.append((_facetText(d["title"], size="12pt", bold=True), 0, 0, 1, ncols + 2))
+        row0 += 1
+    n_legend = 0
+    if legend_mode == "top":
+        strip, n_legend = _gridLegend(flat, "stretch_width")
+        if n_legend:
+            children.append((strip, row0, 2, 1, ncols))
+            row0 += 1
+    if d.get("yTitle"):
+        children.append((_facetText(d["yTitle"], vertical=True, size="11pt"), row0, 0, nrows, 1))
+    for i, r in enumerate(figures):
+        if d.get("rowHeadings") is not None:
+            children.append((_facetText(d["rowHeadings"][i], vertical=True), row0 + i, 1, 1, 1))
+        for j, f in enumerate(r):
+            children.append((f, row0 + i, 2 + j, 1, 1))
+    last = row0 + nrows
+    if d.get("xTitle"):
+        children.append((_facetText(d["xTitle"], size="11pt"), last, 2, 1, ncols))
+        last += 1
+    if d.get("footer"):
+        children.append((_facetText(d["footer"], size="8pt", align="left"), last, 0, 1, ncols + 2))
+    cols = ["30px" if d.get("yTitle") else "0px", "30px" if d.get("rowHeadings") is not None else "0px"] + ["1fr"] * ncols
+    return GridBox(children=children, cols=cols, sizing_mode=sizing_mode, name="facet_grid"), flat
 
 
 def gridplotRow(figList0, **options):
@@ -336,6 +821,11 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
             * source
             * plotArray
 
+        PHASE_5 group 6: the full return value is (pAll, the selection source of the last figure's table, plotArray,
+        colorMapperDict, the main table's source, histoList, cdsHistoSummary, [], paramDict, aliasDict, plotDict).
+        The main table's source is None when the page builds no source for the main table (for example a page
+        that only shows other tables of sourceArray, register R-4); callers must not assume it exists.
+
     See example test:
         RootInteractive/InteractiveDrawing/bokeh/test_bokehDrawSA.py
     """
@@ -393,6 +883,10 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
 
     paramDict = {}
     for param in parameterArray:
+        if not str(param["name"]).isascii():
+            # PHASE_5 Group 5a (review finding F1): the Architect's rule of 2026-11-18, parameter names are plain ASCII
+            raise ValueError(f"The parameter name {param['name']!r} is not plain ASCII; parameter names must be plain "
+                             f"ASCII")
         paramDict[param["name"]] = param.copy()
         paramDict[param["name"]]["subscribed_events"] = []
 
@@ -405,6 +899,7 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
     cdsDict = makeCDSDict(sourceArray, paramDict, options=options)
 
     jsFunctionDict = {}
+    fitterColumns = []      # PHASE_5 Group 4 (ST-D1): (table, columns) that each linear fit reads itself
     for i in jsFunctionArray:
         customJsArgList = {}
         transformType = i.get("type", "customJS")
@@ -425,6 +920,14 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
             else:
                 varX = i["varX"]
             iFitter.varX = varX
+            # The fitter reads its response, weight and predictor columns from the table itself, so they must be
+            # sent although no figure may show them; with a predictor parameter, every column it can select.
+            fitColumns = [i["varY"]] + list(varX)
+            if i.get("weights", None) is not None:
+                fitColumns.append(i["weights"])
+            if isinstance(i["varX"], str) and i["varX"] in paramDict:
+                fitColumns += [j for j in paramDict[i["varX"]].get("options", []) if isinstance(j, str)]
+            fitterColumns.append((i.get("source", None), list(dict.fromkeys(fitColumns))))
             continue
         if isinstance(i["parameters"], list):
             for j in i["parameters"]:
@@ -443,9 +946,20 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
     aliasDict = {None:{}}
     aliasSet = set()
     for i in aliasArray:
+        customJsArgList = {}
+        variableParameters = []
         if isinstance(i, dict):
             variables = i.get("variables", [])
-        customJsArgList = {}
+            # PHASE_5 group 6 (answer G11 a): a variable of a function alias that is a parameter (not a column of the
+            # alias's table, not an alias, not a column selector) takes the parameter's value and follows its widget,
+            # as in an expression alias; before, it was looked up as a column and the page failed with a TypeError
+            if isinstance(variables, list) and ("func" in i or "v_func" in i):
+                variableParameters = [v for v in variables if isinstance(v, str) and v in paramDict
+                                      and "options" not in paramDict[v] and v not in aliasSet
+                                      and not _isTableColumn(cdsDict, i.get("context", None), v)]
+                variables = [v for v in variables if v not in variableParameters]
+                for j in variableParameters:
+                    customJsArgList[j] = paramDict[j]["value"]
         transform = None
         out = None
         if not isinstance(i, dict):
@@ -470,6 +984,8 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
         elif "func" in i:
             if i["func"] in paramDict:
                 transform = CustomJSNAryFunction(parameters=customJsArgList, fields=variables, func=paramDict[i["func"]]["value"])
+                # PHASE_5 Group 6c (TQ-D3): the text widget of this parameter shows the state of this function
+                paramDict[i["func"]].setdefault("text_function_transforms", []).append(transform)
                 paramDict[i["func"]]["subscribed_events"].append(["value", CustomJS(args={"mapper":transform}, code="""
         mapper.func = this.value
         mapper.update_func()
@@ -481,18 +997,23 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
             context = i.get("context", None)
             evaluator = ColumnEvaluator(context, cdsDict, paramDict, jsFunctionDict, i["expr"], aliasDict)
             result = evaluator.visit(exprTree.body)
-            if result["type"] == "javascript":
+            # PHASE_5 Batch 3 (A-D2): a plain column, another alias, a constant or a parameter is an alias too; before,
+            # it stopped the processing of every later alias (break)
+            if result["type"] in ("javascript", "column", "alias", "constant", "parameter"):
                 func = evaluator.make_vfunc(result["implementation"])
                 fields = list(evaluator.aliasDependencies.values())
                 parameters = [i for i in evaluator.paramDependencies if "options" not in paramDict[i]]
                 variablesParam = [i for i in evaluator.paramDependencies if "options" in paramDict[i]]
-                customJsArgList = {i:paramDict[i]["value"] for i in evaluator.paramDependencies}
+                # PHASE_5 Batch 3 (A-D3): a column selector is a field of the function, not also a scalar parameter (the
+                # browser refused the function: "Duplicate parameter name"), as getOrMakeColumns already does
+                customJsArgList = {i:paramDict[i]["value"] for i in evaluator.paramDependencies if "options" not in paramDict[i]}
                 nvars_local = len(fields)
                 variablesAlias = list(evaluator.aliasDependencies.keys())
                 for j in variablesParam:
                     if "subscribed_events" not in paramDict[j]:
                         paramDict[j]["subscribed_events"] = []
-                    paramDict[j]["subscribed_events"].append(["value", CustomJS(args={"idx":nvars_local, "column_name":i["name"], "table":cdsDict[context]["cdsFull"]}, code="""
+                    # PHASE_5 Batch 3 (A-D3): the table's alias model is made here if it does not exist yet (KeyError before)
+                    paramDict[j]["subscribed_events"].append(["value", CustomJS(args={"idx":nvars_local, "column_name":i["name"], "table":getOrMakeCdsFull(cdsDict, paramDict, context)}, code="""
                                         table.mapping[column_name].fields[idx] = this.value
                                         table.invalidate_column(column_name)
                                                 """)])
@@ -500,16 +1021,22 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                     fields.append(j)
                     nvars_local = nvars_local+1
                 transform = CustomJSNAryFunction(parameters={**customJsArgList, **{i[0]:getOrMakeCdsFull(cdsDict, paramDict, i[0]) for i in evaluator.dependencies_table.keys()}}, fields=fields.copy(), v_func=func)
+                # PHASE_5 Batch 3 (A-D4, A-D3): what the expression reads beyond this table's own columns - other tables'
+                # columns and aliases, the options of column selectors - read by compileVarName when the alias is used
+                transform._ri_dependencies = sorted(evaluator.dependencies, key=repr)
                 fields = variablesAlias
             else:
-                aliasDict[i["name"]] = result["name"]
-                break
+                raise NotImplementedError(f"alias {i['name']!r}: the expression {i['expr']!r} is not a column expression "
+                                          f"({result['type']})")
         else:
             parameters = i.get("parameters", None)
             fields = i.get("variables", None)
+            if variableParameters:
+                fields = variables          # PHASE_5 group 6 (G11 a): the parameters are arguments, not columns
             if isinstance(fields, str):
                 if fields in paramDict:
-                    paramDict[fields]["subscribed_events"].append(["value", CustomJS(args={"column_name":i["name"], "table":cdsDict[context]["cdsFull"]}, code="""
+                    # PHASE_5 Batch 3 (A-D3): the alias's own table (before: `context` left over from an earlier alias)
+                    paramDict[fields]["subscribed_events"].append(["value", CustomJS(args={"column_name":i["name"], "table":getOrMakeCdsFull(cdsDict, paramDict, i.get("context", None))}, code="""
                         table.mapping[column_name].fields = this.value
                         table.invalidate_column(column_name)
                         """)])
@@ -527,10 +1054,19 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
             mapper.parameters[param] = this.value
             mapper.update_args()
                     """)])
+        # PHASE_5 group 6 (G11 a): a parameter among the variables follows its widget; the alias is computed again
+        for j in variableParameters:
+            paramDict[j]["subscribed_events"].append(["value", CustomJS(args={"mapper": transform, "param": j,
+                "table": getOrMakeCdsFull(cdsDict, paramDict, i.get("context", None)), "column_name": i["name"]}, code="""
+            mapper.parameters[param] = this.value
+            mapper.update_args()
+            table.invalidate_column(column_name)
+                    """)])
 
     plotArray = []
     colorAll = all_palettes[options['colors']] if isinstance(options['colors'], str) else options['colors']
     colorMapperDict = {}
+    weightLookIndex = {}                     # stage 10: the default look of each weight's display name on this page
     cdsHistoSummary = None
 
     memoized_columns = {}
@@ -666,8 +1202,24 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
             if variables[0] == 'range':
                 localWidget = makeBokehSliderWidget(fakeDf, True, variables[1], paramDict, **optionWidget)
                 if optionWidget["callback"] == "selection":
-                    widgetFilter = RangeFilter(range=localWidget.value, field=variables[1][0], name=variables[1][0])
-                    localWidget.js_link("value", widgetFilter, "range")
+                    # PHASE_5 Batch 1 (WT-D6, H01-D1): a range widget whose limits come from the data keeps every exported
+                    # row while it is at its limits - also when the page receives rounded (compressed) values. A value
+                    # nearer to a limit than half the distance to the next slider position is that limit (v0.2, review
+                    # C4: no slider position is ever swallowed; arrow keys can stop a few float spacings short of it).
+                    openEnds = len(variables[1]) == 1 and optionWidget.get("type", "auto") in ("auto", "minmax", "unique")
+                    initialRange = [float("-inf"), float("inf")] if openEnds else list(localWidget.value)
+                    widgetFilter = RangeFilter(range=initialRange, field=variables[1][0], name=variables[1][0])
+                    localWidget.js_on_change("value", CustomJS(args={"target": widgetFilter, "open_ends": openEnds}, code="""
+                        const w = cb_obj, span = w.end - w.start
+                        const ulp = x => Math.max(Math.abs(x) * 2.220446049250313e-16, 5e-324)   // float spacing at x
+                        const s = (w.step > 0 && w.step <= span) ? w.step : span
+                        let gap = span - Math.floor(span / s) * s       // from the end to the last slider position below it
+                        if (!(gap > 4 * ulp(w.end))) gap = s
+                        const tol_lo = Math.max(0.5 * s, 4 * ulp(w.start)), tol_hi = Math.max(0.5 * gap, 4 * ulp(w.end))
+                        const lo = w.value[0] <= w.start + tol_lo ? (open_ends ? -Infinity : w.start) : w.value[0]
+                        const hi = w.value[1] >= w.end - tol_hi ? (open_ends ? Infinity : w.end) : w.value[1]
+                        target.range = [lo, hi]
+                    """))
                 widgetFull = localWidget
             if variables[0] == 'select':
                 localWidget, widgetFilter, newColumn = makeBokehSelectWidget(fakeDf, variables[1], paramDict, **optionWidget)
@@ -781,20 +1333,39 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
             # By default, uses all named variables from the data source - but they can't be known at this point yet
             localWidget = TextAreaInput(sizing_mode="scale_width", **optionWidget.get("options", {}))
             widgetName = optionWidget.get("name", f"$widget_{len(plotArray)}")
-            transform = CustomJSNAryFunction(parameters=customJsArgList, fields=[], func=optionWidget.get("value", "return true"))
+            # PHASE_5 Group 4 (TQ-D1): the query's function gets every parameter of the page, and follows its changes.
+            # Before, it got the parameter list left over from the last alias, with its values at build time.
+            # (TQ-D2): an empty text is no condition ("return true"); before, it dropped the function, the previous
+            # selection stayed, and the next query logged a TypeError.
+            queryParameters = {j: paramDict[j]["value"] for j in paramDict}
+            queryText = optionWidget.get("value", "return true")
+            transform = CustomJSNAryFunction(parameters=queryParameters, fields=[], func=queryText if queryText.strip() else "return true")
             localWidget.js_on_change("value", CustomJS(args={"mapper":transform}, code="""
-                mapper.func = this.value
+                mapper.func = this.value.trim() === "" ? "return true" : this.value
                 mapper.update_func()
                         """))
+            for j in queryParameters:
+                # a boolean parameter is controlled by a toggle, whose property is "active", not "value"
+                attr = "active" if isinstance(queryParameters[j], bool) else "value"
+                paramDict[j]["subscribed_events"].append([attr, CustomJS(args={"mapper":transform, "param":j, "attr":attr}, code="""
+                mapper.parameters[param] = this[attr]
+                if (mapper.uses_parameter(param)) {    // PHASE_5 Group 5c: read as the function reads it
+                    mapper.update_args()
+                }
+                        """)])
             aliasDict[cds_used][widgetName] = {"fields": None, "transform": transform}
             memoized_columns[cds_used][widgetName] = {"type":"alias", "name":widgetName}
             widgetFilter = ColumnFilter(field=widgetName, name=widgetName)
+            markTextFunctionField(localWidget, [transform])   # PHASE_5 Group 6c (TQ-D3)
             if "toggleable" in optionWidget:
                 widgetToggle = Toggle(label="disable", active=True, width=70, sizing_mode="stretch_width")
                 localWidget.disabled = True
+                localWidget.css_classes = list(localWidget.css_classes) + ["ri-off"]    # Group 6c: no colour while off
                 widgetFilter.active = False
                 widgetToggle.js_on_change("active", CustomJS(args={"widget":localWidget, "filter":widgetFilter}, code="""
                     widget.disabled = this.active
+                    widget.css_classes = this.active ? [...widget.css_classes.filter((c) => c !== "ri-off"), "ri-off"]
+                                                     : widget.css_classes.filter((c) => c !== "ri-off")
                     filter.active = !this.active
                     widget.properties.value.change.emit()
                 """))
@@ -811,6 +1382,9 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                 optionWidget.update(variables[-1])
             value = paramDict[variables[1][0]]["value"]
             localWidget = TextAreaInput(value=value, sizing_mode="scale_width", **optionWidget)
+            # PHASE_5 Group 6c (TQ-D3): the state of the functions built from this text, if any
+            if paramDict[variables[1][0]].get("text_function_transforms"):
+                markTextFunctionField(localWidget, paramDict[variables[1][0]]["text_function_transforms"])
             plotArray.append(localWidget)
             if "name" in optionWidget:
                 plotDict[optionWidget["name"]] = localWidget
@@ -908,6 +1482,7 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
             if cds_name != "$IGNORE":
                 cds_used = makeCdsSel(cdsDict, paramDict, cds_name, varNameFilter)
             varColor = variables_dict["colorZvar"]
+            weightsColour = None                 # stage 10: a weighted profile's default colour map, for its lines too
             if varColor is not None:
                 if mapperC is not None:
                     color = mapperC
@@ -957,8 +1532,12 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                         paramDict[stack_sources]["subscribed_events"].append(("value", color["transform"], "factors"))
             elif cds_name in cdsDict and isinstance(cds_used.source.source, HistoNdProfile) and isinstance(cds_used.source.source.weights, list):
                 weights = cdsDict[cds_name]["weights"]
-                color = factor_cmap("weights", colorAll[10], [str(i) for i in paramDict["weights"]["value"]])
-                paramDict[weights]["subscribed_events"].append(("value", color["transform"], "factors"))    
+                # stage 10 (review G7-R1-P1, G7-R1-P2): over the figure's own weight parameter, all its options, each
+                # weight in the colour of its display name, not rebuilt when the selection changes (_weightLooks)
+                columns, colours = _weightLooks(paramDict[weights], cdsDict[cds_name]["cdsOrig"].weights_labels or {},
+                                                weightLookIndex, colorAll[10], "gray")
+                color = factor_cmap("weights", colours, columns)
+                weightsColour = color
             else:
                 color = colorAll[max(length, 4)][i]
             markerSize = optionLocal['size']
@@ -987,8 +1566,12 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                         paramDict[stack_sources]["subscribed_events"].append(("value", marker["transform"], "factors"))
             elif cds_name in cdsDict and isinstance(cds_used.source.source, HistoNdProfile) and isinstance(cds_used.source.source.weights, list):
                 weights = cdsDict[cds_name]["weights"]
-                marker = factor_mark("weights", markersAll, [str(i) for i in paramDict["weights"]["value"]])
-                paramDict[weights]["subscribed_events"].append(("value", marker["transform"], "factors"))            
+                # stage 9 (review LG-B): over the figure's own weight parameter (the page's "weights" may list the
+                # weight columns of all cells); stage 10: all its options, each weight in the marker of its display
+                # name, not rebuilt when the selection changes (_weightLooks)
+                columns, markers = _weightLooks(paramDict[weights], cdsDict[cds_name]["cdsOrig"].weights_labels or {},
+                                                weightLookIndex, markersAll, "circle")
+                marker = factor_mark("weights", markers, columns)
             else:
                 try:
                     marker = optionLocal['markers'][i]
@@ -1003,22 +1586,56 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                     x_label = f"{{{histoHandle['variables'][0]}}}"
                     y_label = "entries"
                     addHistogramGlyph(figureI, histoHandle, marker, colorHisto, markerSize, optionLocal)
+                    if optionLocal.get("quantile_lines") is not None:
+                        addQuantileLines(figureI, histoHandle, optionLocal["quantile_lines"],
+                                         optionLocal.get("color", colorHisto), optionLocal["flip_histogram_axes"])
+                    if optionLocal.get("quantile_curves") is not None:
+                        raise ValueError(f"quantile_curves: the histogram {varY!r} is 1-D; quantile curves are drawn "
+                                         f"on a 2-D histogram (quantile_lines on a 1-D one)")
                 elif histoHandle["type"] == "histo2d":
+                    if optionLocal.get("quantile_lines") is not None:
+                        raise ValueError(f"quantile_lines: the histogram {varY!r} is 2-D; quantile lines are drawn on a "
+                                         f"1-D histogram")
                     x_label = f"{{{histoHandle['variables'][0]}}}"
                     y_label = f"{{{histoHandle['variables'][1]}}}"
                     addHisto2dGlyph(figureI, histoHandle, marker, optionLocal)
+                    if optionLocal.get("quantile_curves") is not None:
+                        addQuantileCurves(figureI, histoHandle, optionLocal["quantile_curves"], optionLocal)
             else:
                 drawnGlyph = None
                 colorMapperCallback = """
                 glyph.fill_color={...glyph.fill_color, field:this.value}
                 glyph.line_color={...glyph.line_color, field:this.value}
                 """
-                visualization_type = optionLocal.get("visualization_type")
+                # PHASE_5_2 stage 3: visualization_type, line_style and band_style may be lists, one per Y column, so
+                # that one figure holds bands (outer first) and a line on top
+                visualization_type = perColumn(optionLocal.get("visualization_type"), i)
                 if visualization_type is None:
                     if isinstance(variables_dict["X"], tuple):
                         visualization_type = "heatmap"
                     else:
                         visualization_type = "scatter"
+                if visualization_type == "band":
+                    # PHASE_5_2 stage 3 (FR-RI-2): checked before anything is drawn
+                    bandStyleChecked = checkBandStyle(perColumn(optionLocal.get("band_style"), i))
+                    checkLineSource(cdsDict, cds_name, visualization_type)
+                    checkLineSeries(cdsDict, cds_name, visualization_type, optionLocal["legend_field"], bandStyleChecked)
+                    if variables_dict["upper"] is None:
+                        raise ValueError("visualization_type 'band': the option upper (the upper edge's column) is "
+                                         "missing; the Y column is the lower edge")
+                    if varColor is not None:
+                        raise ValueError("visualization_type 'band': a band has one colour; colorZvar is not supported")
+                    if x_transform or y_transform:
+                        raise ValueError("visualization_type 'band': x_transform and y_transform are not supported on "
+                                         "a band; give the transformed columns")
+                if visualization_type in LINE_TYPES:
+                    # PHASE_5_2 stage 1 (FR-RI-1): checked before anything is drawn
+                    lineStyleChecked = checkLineStyle(perColumn(optionLocal.get("line_style"), i))
+                    checkLineSource(cdsDict, cds_name, visualization_type)
+                    if visualization_type == "line" and varColor is not None:
+                        raise ValueError("visualization_type 'line': a line has one colour; colorZvar is not supported, "
+                                         "use 'scatter+line' for markers coloured by a column")
+                    checkLineSeries(cdsDict, cds_name, visualization_type, optionLocal["legend_field"], lineStyleChecked)
                 if visualization_type == "heatmap":
                     left = variables_dict["X"][0]["name"]
                     right = variables_dict["X"][1]["name"]
@@ -1045,7 +1662,7 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                     else:
                         drawnGlyph = figureI.quad(top=dataSpecTop, bottom=dataSpecBottom, left=dataSpecLeft, right=dataSpecRight,
                         fill_alpha=1, source=cds_used, color=color, legend_label=''.join(legend_label.components))
-                elif visualization_type == "scatter":
+                elif visualization_type in ("scatter", "scatter+line"):
                     varNameX = variables_dict["X"]["name"]
                     varNameY = variables_dict["Y"]["name"]
                     x_transform_modified = modify_2d_transform(x_transform_parsed, x_transform_customjs, variables_dict["Y"]["name"], cds_used) if x_transform else None
@@ -1053,6 +1670,13 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                     dataSpecX = {"field":varNameX, "transform":x_transform_modified} if x_transform else varNameX
                     dataSpecY = {"field":varNameY, "transform":y_transform_modified} if y_transform else varNameY
                     if optionLocal["legend_field"] is not None:
+                        x_label = getHistogramAxisTitle(cdsDict, varNameX, cds_name)
+                        if x_transform:
+                            x_label = f"{{{x_transform}}} {x_label}"
+                        y_label = getHistogramAxisTitle(cdsDict, varNameY, cds_name)
+                        if y_transform:
+                            y_label = f"{{{y_transform}}} {y_label}"
+                        declareLegendColumn(cds_used, optionLocal["legend_field"])
                         drawnGlyph = figureI.scatter(x=dataSpecX, y=dataSpecY, fill_alpha=1, source=cds_used, size=markerSize,
                                     color=color, marker=marker, legend_field=optionLocal["legend_field"])
                     elif isinstance(cdsDict[cds_name]["cdsOrig"], CDSStack):
@@ -1063,6 +1687,7 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                         y_label = getHistogramAxisTitle(cdsDict, varNameY, cds_name)
                         if y_transform:
                             y_label = f"{{{y_transform}}} {y_label}"
+                        declareLegendColumn(cds_used, "_source_index")
                         drawnGlyph = figureI.scatter(x=dataSpecX, y=dataSpecY, fill_alpha=1, source=cds_used, size=markerSize,
                                     color=color, marker=marker, legend_field="_source_index")
                     elif isinstance(cdsDict[cds_name]["cdsOrig"], HistoNdProfile) and isinstance(cdsDict[cds_name]["cdsOrig"].weights, list):
@@ -1072,8 +1697,10 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                         y_label = getHistogramAxisTitle(cdsDict, varNameY, cds_name)
                         if y_transform:
                             y_label = f"{{{y_transform}}} {y_label}"
+                        legendColumn = "weights_label" if cdsDict[cds_name]["cdsOrig"].weights_labels else "weights"
+                        declareLegendColumn(cds_used, legendColumn)
                         drawnGlyph = figureI.scatter(x=dataSpecX, y=dataSpecY, fill_alpha=1, source=cds_used, size=markerSize,
-                                    color=color, marker=marker, legend_field="weights")                                        
+                                    color=color, marker=marker, legend_field=legendColumn)
                     else:
                         x_label = getHistogramAxisTitle(cdsDict, varNameX, cds_name)
                         if x_transform:
@@ -1090,8 +1717,42 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                                 color=color, marker=marker, legend_label=''.join(legend_label.components))
                     if optionLocal['size'] in paramDict:
                         paramDict[optionLocal['size']]["subscribed_events"].append(["value", drawnGlyph.glyph, "size"])
+                elif visualization_type in ("line", "band"):
+                    varNameX = variables_dict["X"]["name"]
+                    varNameY = variables_dict["Y"]["name"]
+                    x_transform_modified = modify_2d_transform(x_transform_parsed, x_transform_customjs, variables_dict["Y"]["name"], cds_used) if x_transform else None
+                    y_transform_modified = modify_2d_transform(y_transform_parsed, y_transform_customjs, variables_dict["X"]["name"], cds_used) if y_transform else None
+                    dataSpecX = {"field":varNameX, "transform":x_transform_modified} if x_transform else varNameX
+                    dataSpecY = {"field":varNameY, "transform":y_transform_modified} if y_transform else varNameY
+                    x_label = getHistogramAxisTitle(cdsDict, varNameX, cds_name)
+                    if x_transform:
+                        x_label = f"{{{x_transform}}} {x_label}"
+                    y_label = getHistogramAxisTitle(cdsDict, varNameY, cds_name)
+                    if y_transform:
+                        y_label = f"{{{y_transform}}} {y_label}"
                 else:
-                    raise NotImplementedError(f"Visualization type not supported: {visualization_type}")
+                    raise NotImplementedError(f"Visualization type not supported: {visualization_type}; the accepted "
+                                              f"types are " + ", ".join(repr(t) for t in FIGURE_TYPES))
+                lineRenderers = []
+                if visualization_type == "band":
+                    lineRenderers = addBands(figureI, cdsDict, paramDict, cds_name, cds_used, varNameX, varNameY,
+                                             variables_dict["upper"]["name"], bandStyleChecked,
+                                             color if isinstance(color, str) else colorAll[max(length, 4)][i],
+                                             list(colorAll[10]), optionLocal.get("color", weightsColour))
+                    drawnGlyph = lineRenderers[0]
+                if visualization_type in LINE_TYPES:
+                    lineLegend = None
+                    if visualization_type == "line":
+                        lineLegend = makeAxisLabelFromTemplate(f"{y_label} vs {x_label}", paramDict, meta)
+                        if not isinstance(lineLegend, str):
+                            lineLegend = ''.join(lineLegend.components)
+                    if lineStyleChecked["legend_label"] is not None:
+                        lineLegend = lineStyleChecked["legend_label"]
+                    lineRenderers = addLines(figureI, cdsDict, paramDict, cds_name, cds_used, dataSpecX, dataSpecY,
+                                             lineStyleChecked, color if isinstance(color, str) else colorAll[max(length, 4)][i],
+                                             list(colorAll[10]), lineLegend, optionLocal.get("color", weightsColour))
+                    if drawnGlyph is None:
+                        drawnGlyph = lineRenderers[0]
                 if varColor is not None and varColor["name"] in paramDict:
                     if len(color["transform"].domain) == 0:
                         color["transform"].domain = [(drawnGlyph, color["field"])]
@@ -1103,11 +1764,17 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                     paramDict[varColor["name"]]["subscribed_events"].append(["value", CustomJS(args={"glyph": drawnGlyph.glyph}, code=colorMapperCallback)])
                 if cds_name not in hover_tool_renderers:
                     hover_tool_renderers[cds_name] = []
-                hover_tool_renderers[cds_name].append(drawnGlyph)
+                if visualization_type == "line":
+                    hover_tool_renderers[cds_name].extend(lineRenderers)
+                elif visualization_type == "band":
+                    pass                                         # the band's polygons have no rows to hover over
+                else:
+                    hover_tool_renderers[cds_name].append(drawnGlyph)
                 if variables_dict['errX'] is not None:
                     if isinstance(variables_dict['errX'], dict):
                         if x_transform:
-                            barLower, barUpper = errorBarWidthAsymmetric((variables_dict['errX'],variables_dict['errX']), variables_dict['X'], cds_used, x_transform_parsed, paramDict)
+                            barLower, barUpper = errorBarWidthAsymmetric((variables_dict['errX'],variables_dict['errX']), variables_dict['X'], cds_used, x_transform_parsed, paramDict,
+                                                                         varOther=variables_dict['Y'], orientation=0)
                             errorX = Quad(top=dataSpecY, bottom=dataSpecY, left=barLower, right=barUpper, line_color=color)                          
                         else:
                             errWidthX = errorBarWidthTwoSided(variables_dict['errX'], paramDict)
@@ -1119,13 +1786,15 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                 if variables_dict['errY'] is not None:
                     if isinstance(variables_dict['errY'], dict):
                         if y_transform:
-                            barLower, barUpper = errorBarWidthAsymmetric((variables_dict['errY'],variables_dict['errY']), variables_dict['Y'], cds_used, y_transform_parsed, paramDict)
+                            barLower, barUpper = errorBarWidthAsymmetric((variables_dict['errY'],variables_dict['errY']), variables_dict['Y'], cds_used, y_transform_parsed, paramDict,
+                                                                         varOther=variables_dict['X'], orientation=1)
                             errorY = Quad(top=barUpper, bottom=barLower, left=dataSpecX, right=dataSpecX, line_color=color)
                         else:
                             errWidthY = errorBarWidthTwoSided(variables_dict['errY'], paramDict)
                             errorY = HBar(left=dataSpecX, right=dataSpecX, height=errWidthY, y=varNameY, line_color=color)
                     elif isinstance(variables_dict['errY'], tuple):
-                        barLower, barUpper = errorBarWidthAsymmetric(variables_dict['errY'], variables_dict['Y'], cds_used, y_transform_parsed, paramDict)
+                        barLower, barUpper = errorBarWidthAsymmetric(variables_dict['errY'], variables_dict['Y'], cds_used, y_transform_parsed, paramDict,
+                                                                     varOther=variables_dict['X'], orientation=1)
                         errorY = Quad(top=barUpper, bottom=barLower, left=dataSpecX, right=dataSpecX, line_color=color)
                     figureI.add_glyph(cds_used, errorY)
                 if 'tooltips' in optionLocal and cds_names[i] is None:
@@ -1188,6 +1857,10 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
         plotArray.append(figureI)
         if "name" in optionLocal:
             plotDict[optionLocal["name"]] = figureI
+    # PHASE_5 Group 4 (ST-D1): the columns the linear fits read are used columns of their tables
+    for fitSource, fitColumns in fitterColumns:
+        _, _, memoized_columns, fit_sources = getOrMakeColumns(fitColumns, fitSource, cdsDict, paramDict, jsFunctionDict, memoized_columns, aliasDict, cdsFullGetter=getOrMakeCdsFull)
+        sources.update(fit_sources)
     histoList = []
     for cdsKey, cdsValue in cdsDict.items():
         # Ignore unused data sources
@@ -1203,10 +1876,13 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                     elif value["type"] == "column":
                         sent_data[value["name"]] = cdsValue["data"][value["name"]]
             cdsOrig = cdsValue["cdsOrig"]
+            for i, iColumn in sent_data.items():   # PHASE_5 v0.2 (review F2): beyond 2^53 refused, compressed or not
+                checkSafeIntegers(np.asarray(iColumn), i)
             if cdsValue['arrayCompression'] is not None:
-                print("compressCDSPipe")
-                sent_data = {i:removeInt64(iColumn) for i, iColumn in sent_data.items()}
-                cdsCompress0, sizeMap= compressCDSPipe(sent_data, options["arrayCompression"],1)
+                # PHASE_5 Batch 2A (B7, TR-D3): integer columns are never rounded; beyond 2^53 they are refused
+                integerColumns = {i for i, iColumn in sent_data.items() if np.asarray(iColumn).dtype.kind in "iu"}
+                sent_data = {i:removeInt64(iColumn, i) for i, iColumn in sent_data.items()}
+                cdsCompress0, sizeMap= compressCDSPipe(sent_data, options["arrayCompression"],1, integerColumns=integerColumns)
                 for keyCompressed, valueCompressed in cdsCompress0.items():
                     if isinstance(valueCompressed["array"], bytes):
                         cdsCompress0[keyCompressed]["array"] = base64.b64encode(valueCompressed["array"]).decode("utf-8")
@@ -1214,6 +1890,9 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                         cdsCompress0[keyCompressed]["decodeProgram"].insert(0,"base64_decode")
                 cdsOrig.inputData = cdsCompress0
                 cdsOrig.sizeMap = sizeMap
+                # PHASE_5 group 6: the table's own row count; before, the first decoded column set the length, so a
+                # corrupted first column made the good columns be refused
+                cdsOrig.nRows = _tableRowCount(sent_data, cdsValue["data"])
             else:
                 cdsOrig.data = sent_data
         elif cdsValue["type"] in ["histogram", "histo2d", "histoNd"]:
@@ -1233,7 +1912,11 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
         weakAll = []
         for key, value in memoized_columns[cdsKey].items():
             columnKey = value["name"]
-            if re.match(RE_VALID_NAME, columnKey):
+            # PHASE_5 Group 6 (F1, the Architect, 2026-11-21: column names are plain ASCII, and this is enforced): a
+            # column whose name is a variable name but not plain ASCII, such as sigma-cut, is listed too, so that a
+            # function which uses it is refused by name (CustomJSNAryFunction); the function never gets it. Before, it
+            # was left out, and such a function failed with a ReferenceError. Pages without such columns are unchanged.
+            if re.match(RE_VALID_NAME, columnKey) or (columnKey.isidentifier() and not columnKey.isascii()):
                 if (cdsKey, columnKey) in sources:
                     weakAll.append(columnKey)
                 elif cdsKey in aliasDict and columnKey in aliasDict[cdsKey] and aliasDict[cdsKey][columnKey].get("fields", []) is not None:
@@ -1317,7 +2000,16 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                 widgetNames.append(iCds if iCds is not None else "")
                 widgetFields.append(iWidget["filter"].field)
                 iFilter = iWidget["filter"]
-                if isinstance(iFilter, RangeFilter):
+                if isinstance(iFilter, RangeFilter) and iWidget.get("type") == "range" and isinstance(iWidget.get("widget"), RangeSlider):
+                    # PHASE_5 Batch 1: a range slider's filter is open (+-Infinity) at automatic limits, so the table shows
+                    # the slider's value - what it showed before, when the filter range was linked to that value
+                    widgetTypes.append("range")
+                    widgetValues.append(f"[{iWidget['widget'].value[0]}, {iWidget['widget'].value[1]}]")
+                    if selectionCDS is not None:
+                        iWidget["widget"].js_on_change("value", CustomJS(args={"target":selectionCDS, "i":i}, code="""
+                            target.patch({"value": [[i, "["+cb_obj.value.join(', ')+ "]" ]]},{});
+                        """))
+                elif isinstance(iFilter, RangeFilter):
                     widgetTypes.append("range")
                     widgetValues.append(f"[{iFilter.range[0]}, {iFilter.range[1]}]")
                     if selectionCDS is not None:
@@ -1351,13 +2043,15 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
         pAll = processBokehLayoutArray(options['layout'], plotArray, plotDict)
     if options['doDraw']:
         show(pAll)
-    return pAll, makeCdsSel(cdsDict, paramDict, cds_name), plotArray, colorMapperDict, cdsDict[None]["cdsOrig"], histoList, cdsHistoSummary, [], paramDict, aliasDict, plotDict
+    # PHASE_5 Group 4 (R-4): the main table's model exists only if something on the page uses the main table
+    return pAll, makeCdsSel(cdsDict, paramDict, cds_name), plotArray, colorMapperDict, cdsDict.get(None, {}).get("cdsOrig"), histoList, cdsHistoSummary, [], paramDict, aliasDict, plotDict
 
 
 def addHisto2dGlyph(fig, histoHandle, marker, options):
     visualization_type = "heatmap"
     if "visualization_type" in options:
         visualization_type = options["visualization_type"]
+    checkHistogramType(visualization_type, HISTOGRAM_2D_TYPES, "2-D", histoHandle)
     cdsHisto = histoHandle["cdsSel"][None]
 
     tooltips = None
@@ -1406,6 +2100,7 @@ def addHistogramGlyph(fig, histoHandle, marker, colorHisto, size, options):
     histoGlyphRenderer = None
     if "visualization_type" in options:
         visualization_type = options["visualization_type"]
+    checkHistogramType(visualization_type, HISTOGRAM_1D_TYPES, "1-D", histoHandle)
     if visualization_type == "bars":
         if options['flip_histogram_axes']:
             histoGlyph = Quad(left=0, right="bin_count", bottom="bin_bottom", top="bin_top", fill_color=colorHisto)
@@ -1505,6 +2200,12 @@ def makeSliderParameters(df: pd.DataFrame, params: list, **kwargs):
             step = (end-start) / options["bins"]
         else:
             step = params[3]
+    elif df is not None and name in df and not _hasFiniteValue(df[name]):
+        # PHASE_5 group 6 (answer G5 a): a table without rows (or a column without a finite value) is a normal state
+        # of an analysis; the automatic slider gets the neutral range 0 to 1. Before, NumPy stopped the page build
+        # with "zero-size array to reduction operation minimum which has no identity".
+        start, end = 0, 1
+        step = (end - start) / options['bins']
     elif (options['type'] == 'auto') or (options['type'] == 'minmax'):
         if df is not None and name in df:
             start = np.nanmin(df[name])
@@ -1581,7 +2282,6 @@ def makeBokehSelectWidget(df: pd.DataFrame, params: list, paramDict: dict, defau
     mapping = {}
     for i, val in enumerate(optionsPlot):
         mapping[val] = i
-    print(len(optionsPlot))
     filterLocal = MultiSelectFilter(selected=[optionsPlot[default_value]], field=params[0]+".factor()", how="whitelist", mapping=mapping)
     widget_local.js_on_change("value", CustomJS(args={"target":filterLocal}, code=js_callback_code))
     newColumn = {"name": params[0]+".factor()", "type": "server_derived_column", "value": codes.astype(np.int32)}
@@ -1626,7 +2326,6 @@ def makeBokehMultiSelectWidget(df: pd.DataFrame, params: list, paramDict: dict, 
         mapping = {}
         for i, val in enumerate(optionsPlot):
             mapping[val] = i
-        print(len(optionsPlot))
         filterLocal = MultiSelectFilter(selected=optionsPlot, field=params[0]+".factor()", how="whitelist", mapping=mapping)
         widget_local.js_link("value", filterLocal, "selected")
         newColumn = {"name": params[0]+".factor()", "type": "server_derived_column", "value": codes.astype(np.int32)}
@@ -1717,8 +2416,33 @@ def errorBarWidthTwoSided(varError: dict, paramDict: dict, transform=None):
         return {"field": paramDict[varError["name"]]["value"], "transform": transform}
     return {"field": varError["name"], "transform": transform}
 
-def errorBarWidthAsymmetric(varError: tuple, varX: dict, data_source, transform=None, paramDict = None):
+def _errorBarFunction(option: dict, sign: str, orientation: int) -> str:
+    """PHASE_5 group 8 revision 1 (TF-D2): the body of an error bar's end under an axis transform. A function of one
+    value gets the plotted value plus or minus the error; a function of both coordinates (a lambda x,y) gets the
+    point's (X, Y) in this order, as the points themselves (make_transform), with the error on the bar's own axis:
+    orientation 1 (a bar along Y) f(X, Y +- err), orientation 0 (a bar along X) f(X +- err, Y). Before, it got one
+    value, its y was undefined, and no bar was drawn."""
+    implementation = option["implementation"]
+    if option.get("n_args", 1) == 2:
+        point = f"(other[i], x{sign}xs[i])" if orientation == 1 else f"(x{sign}xs[i], other[i])"
+        return f"""
+                const column = [...source.get_column(key)]
+                const other = source.get_column(other_key)
+                return column.map((x, i) => ({implementation}){point})
+            """
+    return f"""
+                const column = [...source.get_column(key)]
+                return column.map((x, i) => {implementation}(x{sign}xs[i]))
+            """
+
+
+def errorBarWidthAsymmetric(varError: tuple, varX: dict, data_source, transform=None, paramDict = None, varOther=None,
+                            orientation=1):
+    """The two ends of an error bar around the plotted column varX. varOther: the column of the other axis (the
+    point's other coordinate), needed by a transform of both coordinates; orientation: 1 for a bar along Y, 0 along X
+    (group 8 revision 1)."""
     varNameX = varX["name"]
+    other_key = varOther["name"] if varOther is not None else None
     # This JS callback can be optimized if needed
     if paramDict is None:
         paramDict = {}
@@ -1740,15 +2464,11 @@ def errorBarWidthAsymmetric(varError: tuple, varX: dict, data_source, transform=
             if iOption is None:
                 continue
             iParameters = iOption.get("parameters", {})
-            transform_lower_i = CustomJSTransform(args={"source":data_source, "key":varNameX, **iParameters}, v_func=f"""
-                const column = [...source.get_column(key)]
-                return column.map((x, i) => {iOption["implementation"]}(x-xs[i]))
-            """)
+            transform_lower_i = CustomJSTransform(args={"source":data_source, "key":varNameX, "other_key":other_key,
+                                                        **iParameters}, v_func=_errorBarFunction(iOption, "-", orientation))
             options_lower[i] = transform_lower_i
-            transform_upper_i = CustomJSTransform(args={"source":data_source, "key":varNameX, **iParameters}, v_func=f"""
-                const column = [...source.get_column(key)]
-                return column.map((x, i) => {iOption["implementation"]}(x+xs[i]))
-            """)
+            transform_upper_i = CustomJSTransform(args={"source":data_source, "key":varNameX, "other_key":other_key,
+                                                        **iParameters}, v_func=_errorBarFunction(iOption, "+", orientation))
             options_upper[i] = transform_upper_i
             for j in iParameters:
                 paramDict[j]["subscribed_events"].append(["value", CustomJS(args={"mapper_lower":transform_lower_i, "mapper_upper":transform_upper_i,
@@ -1778,15 +2498,9 @@ def errorBarWidthAsymmetric(varError: tuple, varX: dict, data_source, transform=
         """)])
     else:
         args = transform["parameters"].copy()
-        args.update({"source":data_source, "key":varNameX})
-        transform_lower = CustomJSTransform(args=args, v_func=f"""
-            const column = [...source.get_column(key)]
-            return column.map((x, i) => {transform["implementation"]}(x-xs[i]))
-        """)
-        transform_upper = CustomJSTransform(args=args, v_func=f"""
-            const column = [...source.get_column(key)]
-            return column.map((x, i) => {transform["implementation"]}(x+xs[i]))
-        """)        
+        args.update({"source":data_source, "key":varNameX, "other_key":other_key})
+        transform_lower = CustomJSTransform(args=args, v_func=_errorBarFunction(transform, "-", orientation))
+        transform_upper = CustomJSTransform(args=args, v_func=_errorBarFunction(transform, "+", orientation))
         for j in transform["parameters"]:
             if j in paramDict:
                 paramDict[j]["subscribed_events"].append(["value", CustomJS(args={"mapper":transform_lower, "param":j}, code="""
@@ -1925,7 +2639,8 @@ def makeCDSDict(sourceArray, paramDict, options={}):
                 if f"{cds_name}_{str(j)}" not in cdsDict:
                     cdsDict[f"{cds_name}_{str(j)}"] = {"type": "projection", "name": f"{cds_name}_{str(j)}", "source":cds_name, "weights":iSource.get("weights", None), 
                             "quantiles": iSource.get("quantiles", []), "sum_range": iSource.get("sum_range", []), "axis":j,
-                            "sources":iSource.get("sources", None), "unbinned":iSource.get("unbinned_projections", False)}
+                            "sources":iSource.get("sources", None), "unbinned":iSource.get("unbinned_projections", False),
+                            "quantile_method": checkQuantileMethod(iSource)}
 
     for cds_name, iSource in cdsDict.items():
         if iSource["type"] == "source":
@@ -1970,6 +2685,7 @@ def getOrMakeCdsOrig(cdsDict: dict, paramDict: dict, key: str):
             weightsOrig = cdsDict[source].get("weights", None)
             weightsNew = iCds.get("weights", None)
             unbinned = iCds.get("unbinned", False)
+            quantile_method = iCds.get("quantile_method", "subbin")
             quantiles = iCds.get("quantiles", [])
             sum_range = iCds.get("sum_range", [])
             axis_idx = iCds.get("axis", iCds.get("axis_idx", 0))
@@ -1981,8 +2697,11 @@ def getOrMakeCdsOrig(cdsDict: dict, paramDict: dict, key: str):
                 # Query optimizer - eliminate join if not needed
                 if weightsOrig in paramDict and isinstance(paramDict[weightsOrig]["value"], list):
                     weightsValue = paramDict[weightsOrig]["value"]
+                    weightsLabels = getWeightsLabels(cdsDict, cdsDict[source].get("source", None),
+                                                     paramDict[weightsOrig].get("options", weightsValue))
                     cdsProfile = HistoNdProfile(source=cdsOrig.sources[0], axis_idx=axis_idx, quantiles=quantiles, weights=weightsValue,
-                            sum_range=sum_range, name=cdsName, unbinned=unbinned)
+                            sum_range=sum_range, name=cdsName, unbinned=unbinned, weights_labels=weightsLabels,
+                            quantile_method=quantile_method)
                     paramDict[weightsOrig]["subscribed_events"].append(["value", CustomJS(args={"cds":cdsProfile}, code="""
                         cds.weights=this.value.map(x => x === "None" ? null : x)
                                                                                           """)])
@@ -1994,7 +2713,8 @@ def getOrMakeCdsOrig(cdsDict: dict, paramDict: dict, key: str):
                     for i in cdsOrig.sources:
                         weights = i.weights if weightsOrig == weightsNew else weightsNew
                         cdsProfile = HistoNdProfile(source=i, axis_idx=axis_idx, quantiles=quantiles, weights=weights,
-                                                    sum_range=sum_range, name=f"{cdsName}_{i.name}", unbinned=unbinned)
+                                                    sum_range=sum_range, name=f"{cdsName}_{i.name}", unbinned=unbinned,
+                                                    quantile_method=quantile_method)
                         if weightsOrig == weightsNew:
                             i.js_link("weights", cdsProfile, "weights")
                         projections.append(cdsProfile)
@@ -2008,7 +2728,8 @@ def getOrMakeCdsOrig(cdsDict: dict, paramDict: dict, key: str):
             else:
                 weightsValue = weightsNew if weightsNew not in paramDict else paramDict[weightsNew]["value"]
                 cdsProfile = HistoNdProfile(source=cdsOrig, axis_idx=axis_idx, quantiles=quantiles, weights=weightsValue,
-                                            sum_range=sum_range, name=cdsName, unbinned=unbinned)
+                                            sum_range=sum_range, name=cdsName, unbinned=unbinned,
+                                            quantile_method=quantile_method)
                 if weightsNew in paramDict:
                     paramDict[weightsNew]["subscribed_events"].append(("value", cdsProfile, "weights"))
                 iCds["cdsOrig"] = cdsProfile
@@ -2201,8 +2922,52 @@ def getOrMakeCdsFull(cdsDict: dict, paramDict: dict, key: str):
         cdsDict[key]["cdsFull"] = CDSAlias(source=getOrMakeCdsOrig(cdsDict, paramDict, key), mapping={}, name=name_full)
         return cdsDict[key]["cdsFull"]
 
+RE_TEX_SEGMENT = re.compile(r"\$\$.*?\$\$|\\\(.*?\\\)|\\\[.*?\\\]", re.S)
+
+
+def splitTitleTemplate(template: str) -> list:
+    """PHASE_5_2 stage 2 (FR-RI-4): a title or axis title, split into [text, name, text, name, ..., text].
+
+    The rules (design D2 (a) of the PHASE_5_2 proposal, as in Python's str.format, plus TeX kept as written):
+    - {name} is a name: a parameter's value (which follows its widget), else the name's AxisTitle from the metadata,
+      else the name itself;
+    - {{ and }} are one written brace each;
+    - TeX ($$...$$, \\(...\\), \\[...\\]) is kept exactly as written, braces included;
+    - a brace without a partner stays as written.
+    Before, every {...} was replaced, so TeX lost its braces and a brace could not be written."""
+    texts, names, text, i, n = [], [], [], 0, len(template)
+    while i < n:
+        tex = RE_TEX_SEGMENT.match(template, i)
+        if tex:
+            text.append(tex.group(0))
+            i = tex.end()
+        elif template.startswith("{{", i):
+            text.append("{")
+            i += 2
+        elif template.startswith("}}", i):
+            text.append("}")
+            i += 2
+        elif template[i] == "{":
+            close, reopen = template.find("}", i + 1), template.find("{", i + 1)
+            if close != -1 and (reopen == -1 or reopen > close):
+                texts.append("".join(text))
+                names.append(template[i + 1:close])
+                text, i = [], close + 1
+            else:
+                text.append("{")
+                i += 1
+        else:
+            text.append(template[i])
+            i += 1
+    texts.append("".join(text))
+    out = [texts[0]]
+    for name, after in zip(names, texts[1:]):
+        out += [name, after]
+    return out
+
+
 def makeAxisLabelFromTemplate(template:str, paramDict:dict, meta: dict):
-    components = re.split(RE_CURLY_BRACE, template)
+    components = splitTitleTemplate(template)
     label = ConcatenatedString()
     has_tex= True
     for i in range(1, len(components), 2):
@@ -2249,14 +3014,24 @@ def make_transform(transform, paramDict, aliasDict, cdsDict, jsFunctionDict, par
         transform_parameters = {i:paramDict[i]["value"] for i in evaluator.paramDependencies}
         transform_parsed["parameters"] = transform_parameters
         if transform_parsed["type"] == "js_lambda":
+            # PHASE_5 group 8 (TF-D1): make_scalar_func gives the statements of a function body ending with
+            # "return <the function>;" - run once to get the function, then map it over the values (before, the
+            # statements were put inside xs.map(...): a syntax error on the page for every choice)
+            make_function = f"""const $transform = (() => {{
+                    {evaluator.make_scalar_func(transform_parsed["implementation"])}
+                    }})();"""
             if transform_parsed["n_args"] == 1:
                 transform_customjs = CustomJSTransform(args=transform_parameters, v_func=f"""
-                    return xs.map({evaluator.make_scalar_func(transform_parsed["implementation"])});
+                    {make_function}
+                    return xs.map((x) => $transform(x));
                 """)
             elif transform_parsed["n_args"] == 2:
+                # a function of the point's two coordinates (x, y): the values transformed are X (orientation 0) or
+                # Y (orientation 1); ys is the other axis's column
                 transform_customjs = CustomJSTransform(args=transform_parameters, v_func=f"""
+                    {make_function}
                     const ys = data_source.get_column(varY);
-                    return xs.map((x, i) => ({evaluator.make_scalar_func(transform_parsed["implementation"])}{"(x, ys[i])" if orientation==1 else "(ys[i],x)"}));
+                    return xs.map((x, i) => $transform{"(ys[i], x)" if orientation==1 else "(x, ys[i])"});
                 """)
         elif transform_parsed["type"] == "parameter":
             if "options" not in paramDict[transform_parsed["name"]]:
@@ -2314,6 +3089,451 @@ def modify_2d_transform(transform_orig_parsed, transform_orig_js, varY, data_sou
         transform_new.args["options"] = options_new
         transform_orig_js.js_on_change("change", CustomJS(args={"mapper_new": transform_new}, code="mapper_new.args.current = this.args.current; mapper_new.change.emit()"))
         return transform_new
+
+def _hasFiniteValue(column):
+    """True if a numeric column has at least one finite value; columns of other kinds are left to the caller."""
+    values = np.asarray(column)
+    if values.dtype.kind not in "fiub":
+        return values.size > 0
+    return bool(np.isfinite(values).any())
+
+
+def _isTableColumn(cdsDict, table, name):
+    """True if `name` is a column of the table's data (a DataFrame or a dict of columns) - PHASE_5 group 6."""
+    data = (cdsDict.get(table) or {}).get("data", None)
+    if data is None:
+        return False
+    try:
+        return name in data
+    except TypeError:
+        return False
+
+
+def _tableRowCount(sent_data, data):
+    """The number of rows of a table sent with the page (PHASE_5 group 6): the length of its sent columns, which must
+    agree, or the length of the table itself when no column is sent."""
+    lengths = {len(np.asarray(column)) for column in sent_data.values()}
+    if len(lengths) > 1:
+        raise ValueError(f"the columns sent with the page have different lengths: {sorted(lengths)}")
+    if lengths:
+        return lengths.pop()
+    return len(data) if isinstance(data, pd.DataFrame) else 0
+
+
+QUANTILE_METHODS = ("subbin", "linear", "inverted_cdf")
+
+
+def checkQuantileMethod(histogram):
+    """PHASE_5_2 stage 3: the option quantile_method of a histogram, for the quantiles of its projections (profiles).
+    "subbin" (the default) is RootInteractive's present method (DEC-10); "linear" and "inverted_cdf" are dfdraw's
+    estimators over all the rows of a cell (NumPy's linear without weights; with weights the weighted linear and the
+    weighted inverted_cdf), and need unbinned_projections, because they read the rows."""
+    method = histogram.get("quantile_method", "subbin")
+    if method not in QUANTILE_METHODS:
+        raise ValueError(f"histogram {histogram.get('name', '?')!r}: unknown quantile_method {method!r}; the accepted "
+                         f"methods are " + ", ".join(repr(m) for m in QUANTILE_METHODS))
+    if method != "subbin" and not histogram.get("unbinned_projections", False):
+        raise ValueError(f"histogram {histogram.get('name', '?')!r}: quantile_method {method!r} reads the rows of a "
+                         f"cell, so it needs \"unbinned_projections\": True")
+    return method
+
+
+def checkHistogramType(visualization_type, accepted, dimension, histoHandle):
+    """PHASE_5_2 stage 1 (BR-RI-1): an unknown type of a histogram figure is refused by name, before anything is drawn
+    (it used to fail with an error that did not name it, or to build a page without the histogram)."""
+    if visualization_type not in accepted:
+        raise ValueError(f"Histogram figure of {histoHandle.get('name', '?')!r}: visualization_type {visualization_type!r} "
+                         f"is not supported; a {dimension} histogram accepts " + " or ".join(repr(t) for t in accepted))
+
+
+def checkLineStyle(style):
+    """PHASE_5_2 stage 1 (FR-RI-1): the option line_style of a figure entry, checked; every wrong key or value is
+    refused by name. Returns the style with its defaults (dash solid, width 1, the series' colour, alpha 1)."""
+    if style is None:
+        style = {}
+    if not isinstance(style, dict):
+        raise ValueError(f"line_style must be a dict with the keys " + ", ".join(repr(k) for k in LINE_STYLE_DEFAULTS)
+                         + f"; got {style!r}")
+    for key in style:
+        if key not in LINE_STYLE_DEFAULTS:
+            raise ValueError(f"line_style: unknown key {key!r}; the accepted keys are "
+                             + ", ".join(repr(k) for k in LINE_STYLE_DEFAULTS))
+    out = {**LINE_STYLE_DEFAULTS, **style}
+    if out["dash"] not in LINE_DASHES:
+        raise ValueError(f"line_style: unknown dash {out['dash']!r}; the accepted dashes are "
+                         + ", ".join(repr(d) for d in LINE_DASHES))
+    width = out["width"]
+    if isinstance(width, bool) or not isinstance(width, (int, float)) or not np.isfinite(width) or width <= 0:
+        raise ValueError(f"line_style: the width must be a number above 0; got {width!r}")
+    alpha = out["alpha"]
+    if isinstance(alpha, bool) or not isinstance(alpha, (int, float)) or not 0 <= alpha <= 1:
+        raise ValueError(f"line_style: the alpha must be a number from 0 to 1; got {alpha!r}")
+    if out["color"] is not None and not isinstance(out["color"], str):
+        raise ValueError(f"line_style: the color must be a colour name or code; got {out['color']!r}")
+    if out["legend_label"] is not None and not isinstance(out["legend_label"], str):
+        raise ValueError(f"line_style: the legend_label must be a text; got {out['legend_label']!r}")
+    return out
+
+
+def perColumn(value, i):
+    """PHASE_5_2 stage 3: an option given as a list holds one value per Y column of the figure entry (cycled)."""
+    return value[i % len(value)] if isinstance(value, list) and len(value) > 0 else value
+
+
+def checkBandStyle(style):
+    """PHASE_5_2 stage 3 (FR-RI-2): the option band_style of a band, checked; every wrong key or value is refused by
+    name. Returns it with its defaults (the series' colour, alpha 0.25 as dfdraw's band, no legend entry)."""
+    if style is None:
+        style = {}
+    if not isinstance(style, dict):
+        raise ValueError("band_style must be a dict with the keys " + ", ".join(repr(k) for k in BAND_STYLE_DEFAULTS)
+                         + f"; got {style!r}")
+    for key in style:
+        if key not in BAND_STYLE_DEFAULTS:
+            raise ValueError(f"band_style: unknown key {key!r}; the accepted keys are "
+                             + ", ".join(repr(k) for k in BAND_STYLE_DEFAULTS))
+    out = {**BAND_STYLE_DEFAULTS, **style}
+    alpha = out["alpha"]
+    if isinstance(alpha, bool) or not isinstance(alpha, (int, float)) or not 0 <= alpha <= 1:
+        raise ValueError(f"band_style: the alpha must be a number from 0 to 1; got {alpha!r}")
+    if out["color"] is not None and not isinstance(out["color"], str):
+        raise ValueError(f"band_style: the color must be a colour name or code; got {out['color']!r}")
+    if out["legend_label"] is not None and not isinstance(out["legend_label"], str):
+        raise ValueError(f"band_style: the legend_label must be a text; got {out['legend_label']!r}")
+    return out
+
+
+def isWeightSeries(cdsDict, cds_name):
+    """True for a profile of several weights: its series are row blocks told apart by the column "weights"."""
+    cdsOrig = (cdsDict.get(cds_name) or {}).get("cdsOrig")
+    return isinstance(cdsOrig, HistoNdProfile) and isinstance(cdsOrig.weights, list)
+
+
+def checkLineSeries(cdsDict, cds_name, visualization_type, legend_field, style):
+    """PHASE_5_2 stage 1b (FR-RI-1 item 2): a line is split into series only by the weights of a profile (the way
+    the compiler gives its groups). Groups told apart by another legend_field column would be joined by one line, so
+    they are refused by name; a legend label of one's own is for a single line (the series take their weights'
+    labels)."""
+    series = isWeightSeries(cdsDict, cds_name)
+    if legend_field is not None and not (series and legend_field in ("weights", "weights_label")):
+        raise ValueError(f"visualization_type {visualization_type!r}: the groups of legend_field {legend_field!r} "
+                         f"would be joined by one line; lines are split only by the weights of a profile "
+                         f"(give each group as a weight), or use 'scatter' for markers alone")
+    if series and style["legend_label"] is not None:
+        raise ValueError(f"visualization_type {visualization_type!r}: a legend_label of one's own (line_style, "
+                         f"band_style) is for a single line or band; each weight series takes its weight's label "
+                         f"(the weight column's AxisTitle)")
+
+
+def checkLineSource(cdsDict, cds_name, visualization_type):
+    """PHASE_5_2 stage 1 (FR-RI-1): a line is drawn only through the rows of a histogram projection (a profile): its
+    rows are the bins in order and are never downsampled. The rows of a table are downsampled when drawn, so a line
+    through them would silently skip rows."""
+    kind = (cdsDict.get(cds_name) or {}).get("type")
+    if kind != "projection":
+        name = "the main table" if cds_name is None else repr(cds_name)
+        raise ValueError(f"visualization_type {visualization_type!r}: a line or a band is drawn only on a histogram projection "
+                         f"(a profile, whose rows are the bins in order); the source {name} is of type {kind!r}, "
+                         f"whose rows are downsampled when drawn, so a line through them would skip rows")
+
+
+QUANTILE_LINES_DEFAULTS = {"levels": None, "method": "default", "text": "none", "color": None, "legend": True,
+                           "width": 1.5}
+QUANTILE_CURVES_DEFAULTS = {"levels": None, "method": "default", "colors": None, "dashes": None, "labels": "boxed",
+                            "label_x": 0.4, "legend": True, "width": 1.5}
+QUANTILE_CURVES_COLORS = ["#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#7f7f7f", "#bcbd22",
+                          "#17becf"]             # Matplotlib's tab10 from its 2nd colour, as dfdraw's curves
+QUANTILE_CURVES_DASHES = ["dashed", "dashdot", "dotted"]      # dfdraw's cycle
+
+
+def _percent(q):
+    return f"{float(f'{q * 100:.6g}'):g}%"
+
+
+def addQuantileCurves(fig, histoHandle, options, figure_options):
+    """PHASE_5_2 stage 7 (the Architect's option (y)): on a 2-D histogram drawn as a heatmap, a curve per level: the
+    level's quantile of the second variable in each bin of the first (a profile, HistoNdProfile, with these levels),
+    over the selected rows, as dfdraw draws a heatmap with quantile curves; a boxed label per curve ("5%", "50%") in
+    its colour, all at the X bin nearest label_x of the shown X range; a legend entry per level ("q=5%", "median").
+    Option keys: levels (required), method ("default": the histogram's quantile_method; "subbin"; "linear" and
+    "inverted_cdf" need unbinned_projections), colors, dashes (dfdraw's: tab10 from orange, and the cycle dashed,
+    dashdot, dotted), labels ("boxed" or "none"), label_x (0 to 1), legend, width. A heatmap only; a histogram of
+    several curves (a list of weights) is refused by name. Returns the line renderers."""
+    if not isinstance(options, dict):
+        raise ValueError("quantile_curves must be a dict with the keys "
+                         + ", ".join(repr(k) for k in QUANTILE_CURVES_DEFAULTS))
+    for key in options:
+        if key not in QUANTILE_CURVES_DEFAULTS:
+            raise ValueError(f"quantile_curves: unknown key {key!r}; the accepted keys are "
+                             + ", ".join(repr(k) for k in QUANTILE_CURVES_DEFAULTS))
+    o = {**QUANTILE_CURVES_DEFAULTS, **options}
+    levels = o["levels"]
+    if not isinstance(levels, (list, tuple)) or len(levels) == 0 or \
+            not all(isinstance(q, (int, float)) and not isinstance(q, bool) and 0 <= q <= 1 for q in levels):
+        raise ValueError(f"quantile_curves: levels must be a list of numbers from 0 to 1; got {levels!r}")
+    name = histoHandle.get("name", "?")
+    method = checkQuantileMethod(histoHandle) if o["method"] == "default" else o["method"]
+    if method not in QUANTILE_METHODS:
+        raise ValueError(f"quantile_curves: unknown method {method!r}; the accepted methods are 'default', "
+                         + ", ".join(repr(m) for m in QUANTILE_METHODS))
+    if method != "subbin" and not histoHandle.get("unbinned_projections", False):
+        raise ValueError(f"quantile_curves: the method {method!r} reads the rows of a cell, so the histogram {name!r} "
+                         f"needs \"unbinned_projections\": True")
+    if o["labels"] not in ("boxed", "none"):
+        raise ValueError(f"quantile_curves: unknown labels {o['labels']!r}; the accepted values are 'boxed', 'none'")
+    if not isinstance(o["label_x"], (int, float)) or isinstance(o["label_x"], bool) or not 0 <= o["label_x"] <= 1:
+        raise ValueError(f"quantile_curves: label_x must be a number from 0 to 1; got {o['label_x']!r}")
+    for key in ("colors", "dashes"):
+        if o[key] is not None and (not isinstance(o[key], list) or len(o[key]) != len(levels)):
+            raise ValueError(f"quantile_curves: {key} must be a list of {len(levels)} values, one per level; "
+                             f"got {o[key]!r}")
+    visualization_type = figure_options.get("visualization_type", "heatmap")
+    if visualization_type != "heatmap":
+        raise ValueError(f"quantile_curves are drawn on a heatmap; the figure's visualization_type is "
+                         f"{visualization_type!r}")
+    histogram = histoHandle["cdsOrig"]
+    if not isinstance(histogram, HistoNdCDS):
+        raise ValueError(f"quantile_curves: the histogram {name!r} has several curves; quantile curves are drawn on "
+                         f"a heatmap of one curve")
+    colors = o["colors"] or [QUANTILE_CURVES_COLORS[k % len(QUANTILE_CURVES_COLORS)] for k in range(len(levels))]
+    dashes = o["dashes"] or [QUANTILE_CURVES_DASHES[k % len(QUANTILE_CURVES_DASHES)] for k in range(len(levels))]
+    profile = HistoNdProfile(source=histogram, axis_idx=1, quantiles=[float(q) for q in levels], sum_range=[],
+                             weights=histogram.weights, unbinned=histoHandle.get("unbinned_projections", False),
+                             quantile_method=method, name=f"{histogram.name}#quantile_curves")
+    histogram.js_link("weights", profile, "weights")
+    # a renderer's source needs Bokeh's data property, which a profile does not have: drawn through a DownsamplerCDS
+    # of all its rows, as RootInteractive draws every profile
+    drawn = DownsamplerCDS(source=profile, nPoints=-1, name=f"{histogram.name}#quantile_curves_drawn")
+    renderers = []
+    for k, q in enumerate(levels):
+        legend = {"legend_label": "median" if q == 0.5 else f"q={_percent(q)}"} if o["legend"] else {}
+        renderers.append(fig.line(x="bin_center_0", y=f"quantile_{k}", source=drawn, line_color=colors[k],
+                                  line_dash=dashes[k], line_width=o["width"], **legend))
+    if o["labels"] == "boxed":
+        source = QuantileCurveLabels(source=profile, x="bin_center_0", curves=[f"quantile_{k}" for k in range(len(levels))],
+                                     texts=[_percent(q) for q in levels], colors=list(colors),
+                                     levels=[float(q) for q in levels], x_range=fig.x_range,
+                                     fraction=float(o["label_x"]), name=f"{histogram.name}#quantile_curve_labels")
+        fig.add_layout(LabelSet(x="x", y="y", text="text", source=source, text_color={"field": "color"},
+                                text_font_size="8pt", text_font_style="bold", text_align="center",
+                                text_baseline="middle", background_fill_color="white", background_fill_alpha=0.9))
+    return renderers
+
+
+def addQuantileLines(fig, histoHandle, options, colour, flipped):
+    """PHASE_5_2 stage 4 (FR-RI-3): vertical lines at the exact quantiles of a 1-D histogram's column over its
+    selected rows (HistogramQuantiles), drawn only when the value lies inside the shown range; a horizontal line
+    with flipped axes. The median solid, the other levels dashed, in the curve's colour; a legend entry per level
+    ("median", "q=10%") and an optional text at the top ("10%: 0.2899"). Option keys: levels (required), method
+    ("default": linear without weights, inverted_cdf with weights; or "linear", "inverted_cdf"), text ("none",
+    "level", "value", "both"), color, legend, width.
+    Stage 6 (FR-RI-3 (c)): a histogram of several curves (a stack, one histogram per weight or variable chosen by a
+    multiSelect) gets the lines of each curve, from its own rows, never of the pooled rows: one HistogramQuantiles per
+    curve, its labels and texts starting with the curve ("wa, median"), with no row while the curve is not selected;
+    its colour the option's color, else the figure's colour mapper on "_source_index" (the curve), else the
+    histogram's colour; a legend entry of its own per curve. Returns the renderers."""
+    if not isinstance(options, dict):
+        raise ValueError("quantile_lines must be a dict with the keys " + ", ".join(repr(k) for k in QUANTILE_LINES_DEFAULTS))
+    for key in options:
+        if key not in QUANTILE_LINES_DEFAULTS:
+            raise ValueError(f"quantile_lines: unknown key {key!r}; the accepted keys are "
+                             + ", ".join(repr(k) for k in QUANTILE_LINES_DEFAULTS))
+    o = {**QUANTILE_LINES_DEFAULTS, **options}
+    levels = o["levels"]
+    if not isinstance(levels, (list, tuple)) or len(levels) == 0 or \
+            not all(isinstance(q, (int, float)) and not isinstance(q, bool) and 0 <= q <= 1 for q in levels):
+        raise ValueError(f"quantile_lines: levels must be a list of numbers from 0 to 1; got {levels!r}")
+    if o["method"] not in ("default", "linear", "inverted_cdf"):
+        raise ValueError(f"quantile_lines: unknown method {o['method']!r}; the accepted methods are 'default', "
+                         f"'linear', 'inverted_cdf'")
+    if o["text"] not in ("none", "level", "value", "both"):
+        raise ValueError(f"quantile_lines: unknown text {o['text']!r}; the accepted texts are 'none', 'level', "
+                         f"'value', 'both'")
+    histogram = histoHandle["cdsOrig"]
+    if isinstance(histogram, HistogramCDS):
+        curves = [("", histogram)]
+    elif isinstance(histogram, CDSStack) and all(isinstance(h, HistogramCDS) for h in histogram.sources):
+        by_index = {i: key for key, i in histogram.mapping.items()}
+        curves = [(str(by_index[i]), h) for i, h in enumerate(histogram.sources)]
+    else:
+        raise ValueError(f"quantile_lines: the histogram {histoHandle.get('name', '?')!r} is not a 1-D histogram "
+                         f"or a stack of 1-D histograms")
+    mapper = None                                    # the figure's colour mapper on the curves ("_source_index")
+    try:                                             # a dict or Bokeh's Field (what factor_cmap returns)
+        if colour["field"] == "_source_index" and isinstance(colour["transform"], CategoricalColorMapper):
+            mapper = colour["transform"]
+    except (TypeError, KeyError, IndexError):
+        pass
+    renderers = []
+    for prefix, h in curves:
+        if o["color"]:
+            curve_colour = o["color"]
+        elif mapper is not None:
+            factors = [str(f) for f in mapper.factors]
+            j = factors.index(prefix) if prefix in factors else -1
+            curve_colour = mapper.palette[j] if 0 <= j < len(mapper.palette) else mapper.nan_color
+        else:
+            curve_colour = colour if isinstance(colour, str) else "black"
+        source = HistogramQuantiles(histogram=h, levels=[float(q) for q in levels], method=o["method"],
+                                    text=o["text"], x_range=fig.y_range if flipped else fig.x_range, prefix=prefix,
+                                    active=prefix == "" or prefix in [str(a) for a in histogram.activeSources],
+                                    edge_range=fig.x_range if flipped else fig.y_range, name=f"{h.name}#quantiles")
+        legend = {"legend_field": "label"} if o["legend"] else {}
+        if flipped:
+            renderer = fig.hspan(y="x", source=source, line_color=curve_colour, line_dash="dash",
+                                 line_width=o["width"], **legend)
+        else:
+            renderer = fig.vspan(x="x", source=source, line_color=curve_colour, line_dash="dash",
+                                 line_width=o["width"], **legend)
+        renderers.append(renderer)
+        if o["text"] != "none":
+            if flipped:      # above the horizontal line, ending at the right edge
+                labels = LabelSet(y="x", x="edge", text="text", source=source, text_color=curve_colour,
+                                  text_font_size="9pt", text_align="right", text_baseline="bottom", x_offset=-4,
+                                  y_offset=2)
+            else:            # left of the vertical line, read upwards, ending at the top
+                labels = LabelSet(x="x", y="edge", text="text", source=source, text_color=curve_colour,
+                                  text_font_size="9pt", angle=90, angle_units="deg", text_align="right",
+                                  text_baseline="bottom", x_offset=-2, y_offset=-4)
+            fig.add_layout(labels)
+    if len(curves) > 1:
+        # a curve is selected or not: its lines follow (no row while it is not selected)
+        histogram.js_on_change("activeSources", CustomJS(args={"sources": [r.data_source for r in renderers]}, code="""
+            const active = this.activeSources.map(String)
+            for (const s of sources) s.active = active.includes(s.prefix)
+        """))
+        if o["legend"]:
+            # Bokeh puts every renderer with legend_field "label" in one entry, which lists only its first renderer's
+            # rows: each curve gets an entry of its own, in its colour
+            from bokeh.models import LegendItem
+            for legend in fig.legend:
+                for item in list(legend.items):
+                    ours = [r for r in item.renderers if r in renderers]
+                    if not ours or len(item.renderers) == 1:
+                        continue
+                    rest = [r for r in item.renderers if r not in ours]
+                    item.renderers = rest or ours[:1]
+                    legend.items.extend(LegendItem(label=item.label, renderers=[r]) for r in (ours if rest else ours[1:]))
+    return renderers
+
+
+def addLines(fig, cdsDict, paramDict, cds_name, cds_used, dataSpecX, dataSpecY, style, color, palette, legend_label,
+             figure_color=None):
+    """PHASE_5_2 stage 1 (FR-RI-1): the line(s) of a figure entry, through the rows of `cds_used` in row order.
+    One line per weight series of a profile (see addSeriesGlyphs). `legend_label` is None when the figure has markers
+    too: the markers' legend stands. Returns the renderers."""
+    kw = {"line_dash": style["dash"], "line_width": style["width"], "line_alpha": style["alpha"]}
+    return addSeriesGlyphs(fig, "line", ["line_color"], {"x": dataSpecX, "y": dataSpecY}, kw, style["color"],
+                           cdsDict, paramDict, cds_name, cds_used, color, palette, legend_label, figure_color)
+
+
+def addBands(fig, cdsDict, paramDict, cds_name, cds_used, dataSpecX, dataSpecLower, dataSpecUpper, style, color,
+             palette, figure_color=None):
+    """PHASE_5_2 stage 3 (FR-RI-2): the filled band(s) of a figure entry between a lower and an upper column, at the X
+    of its rows in row order; one band per weight series of a profile (see addSeriesGlyphs). Bands are drawn in the
+    order of the figure entries, so nested bands are given outer first; a NaN in either edge breaks a band: the band is
+    drawn as polygons (BandPolygons, Patches), because Bokeh 3.3.2's VArea joins the neighbours of a NaN. Returns
+    the renderers."""
+    kw = {"fill_alpha": style["alpha"], "line_alpha": 0}
+    make_source = lambda rows: BandPolygons(source=rows, x=dataSpecX, lower=dataSpecLower, upper=dataSpecUpper,
+                                            name=f"{rows.name}#band")
+    return addSeriesGlyphs(fig, "patches", ["fill_color"], {"xs": "xs", "ys": "ys"}, kw, style["color"], cdsDict,
+                           paramDict, cds_name, cds_used, color, palette, style["legend_label"], figure_color,
+                           make_source)
+
+
+def addSeriesGlyphs(fig, method, colour_props, specs, kw, fixed, cdsDict, paramDict, cds_name, cds_used, color,
+                    palette, legend_label, figure_color, make_source=lambda rows: rows):
+    """PHASE_5_2: glyphs of a connected kind (a line, a band) through the rows of `cds_used` in row order.
+
+    A profile of several weights holds its series as consecutive row blocks in one source; Bokeh 3.3.2 refuses a
+    filtered view on a line (validation error 1024), so each weight option gets its own small source: a
+    DownsamplerCDS that keeps all rows of `cds_used` (already filtered by the figure's filter) whose "weights" column
+    is that option (ColumnFilter with a value). The glyphs follow the weight selection: shown while their weight is
+    selected, in the colour its markers get, unless the style gives a colour (`fixed`):
+    - with the figure option color given as a colour mapper on "weights" (the compiler's fixed factor_cmap), or
+      without it the profile's default colour map (stage 10, one colour per weight, see _weightLooks), the weight's
+      colour in that mapper, the same whatever is selected (stage 1b);
+    - otherwise RootInteractive's own order: the k-th selected weight takes the k-th colour of the palette.
+    Without weight series there is one glyph, in `fixed` or `color`. With a `legend_label`, a single glyph gets that
+    legend entry and each series its weight's label; the entries of hidden series are hidden."""
+    draw = getattr(fig, method)
+    colours = lambda c: {prop: c for prop in colour_props}
+    cdsOrig = cdsDict[cds_name]["cdsOrig"]
+    if not (isinstance(cdsOrig, HistoNdProfile) and isinstance(cdsOrig.weights, list)):
+        legend = {} if legend_label is None else {"legend_label": legend_label}
+        return [draw(source=make_source(cds_used), **specs, **colours(fixed or color), **kw, **legend)]
+    param = paramDict[cdsDict[cds_name]["weights"]]
+    series = [str(w) for w in param.get("options", param["value"])]
+    selected = [str(w) for w in param["value"]]
+    labels = cdsOrig.weights_labels or {}
+    nan_color = "gray"                                           # factor_cmap's colour of a factor beyond the palette
+    mapper = None                                                # the figure's own fixed colour mapper on "weights"
+    try:                                                         # a dict or Bokeh's Field (what factor_cmap returns)
+        field, transform = figure_color["field"], figure_color["transform"]
+    except (TypeError, KeyError, IndexError):
+        field, transform = None, None
+    if field == "weights" and isinstance(transform, CategoricalColorMapper):
+        mapper = transform
+        nan_color = mapper.nan_color
+    renderers = []
+    for w in series:
+        k = selected.index(w) if w in selected else -1
+        source = DownsamplerCDS(source=cds_used, nPoints=-1, name=f"{cds_used.name}#{method} {w}",
+                                filter=ColumnFilter(source=cds_used, field="weights", value=w))
+        legend = {} if legend_label is None else {"legend_label": labels.get(w, w)}
+        if mapper is not None:
+            factors = [str(f) for f in mapper.factors]
+            j = factors.index(w) if w in factors else -1
+            colour = fixed or (mapper.palette[j] if 0 <= j < len(mapper.palette) else nan_color)
+        else:
+            colour = fixed or (palette[k] if 0 <= k < len(palette) else nan_color)
+        renderers.append(draw(source=make_source(source), **specs, **colours(colour), visible=k >= 0, **kw, **legend))
+    items = [None] * len(renderers)
+    if legend_label is not None:
+        for legend in fig.legend:
+            for item in legend.items:
+                for j, r in enumerate(renderers):
+                    if r in item.renderers:
+                        items[j] = item
+        for item in {id(it): it for it in items if it is not None}.values():
+            item.visible = any(r.visible for r in item.renderers)
+    param["subscribed_events"].append(["value", CustomJS(
+        args={"renderers": renderers, "series": series, "palette": palette, "fixed": fixed, "nan_color": nan_color,
+              "items": items, "mapper": mapper, "colour_props": colour_props}, code="""
+        // PHASE_5_2: the glyph of each weight series follows the weight selection, in its markers' colour
+        const selected = this.value.map(String)
+        const shown = new Map()
+        for (let k = 0; k < renderers.length; k++) {
+            const j = selected.indexOf(series[k])
+            renderers[k].visible = j >= 0
+            if (fixed == null && j >= 0 && mapper == null) {
+                for (const prop of colour_props) renderers[k].glyph[prop] = j < palette.length ? palette[j] : nan_color
+            }
+            const item = items[k]
+            if (item != null) shown.set(item, (shown.get(item) ?? false) || j >= 0)
+        }
+        for (const [item, visible] of shown) item.visible = visible
+    """)])
+    return renderers
+
+
+def declareLegendColumn(cds, column):
+    """A legend on a column that the page computes only when it draws (a profile's "weights", a stack's
+    "_source_index") is declared to the downsampler that the glyph draws from, so that Bokeh's legend checks find it
+    when the page is built and when it loads (DownsamplerCDS.column_names)."""
+    if isinstance(cds, DownsamplerCDS) and column not in cds.column_names:
+        cds.column_names = [*cds.column_names, column]
+
+
+def getWeightsLabels(cdsDict, table, weights):
+    """The display text of each weight column that has one in its table's metadata (<column>.AxisTitle, the text that
+    axis titles use too), as {column: text}; None when no weight column has one, so that the legend shows the column
+    names as before."""
+    meta = (cdsDict.get(table) or {}).get("meta") or {}
+    labels = {str(w): str(meta[f"{w}.AxisTitle"]) for w in weights if w is not None and f"{w}.AxisTitle" in meta}
+    return labels or None
+
 
 def makeCdsSel(cdsDict, paramDict, key, filter=None):
     cds_used = cdsDict[key]

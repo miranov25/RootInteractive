@@ -1,19 +1,10 @@
-"""The first Node families (proposal v0.3 §7 items D, E, H, J; stage 4.2c-2a, v0.2 after the review).
+"""The first Node families (stage 4.2c-2a), migrated to the strict RB-2 bin-edge contract.
 
-Histograms (widget-free pages, mass cases by template substitution — erratum V-1). One CASE is one data table put
-into a page with a 1-D, a 2-D and a weighted 1-D histogram; Node builds the page, Python compares every bin.
-  - per configuration: single-row NAMED cases at every bin edge and its rounding neighbours, the range limits,
-    +-Infinity and far values, each with y = 0.5 and with y = 1.0 (the last bin of y); GENERATED cases from the
-    edge-value column kind;
-  - check 1, the implementation: the page equals the oracle that copies RootInteractive's arithmetic, in every cell;
-  - check 2, the RULE (oracles.histograms.rule_bounds, the per-cell rule): every finite value inside the ranges is
-    counted once, in a cell that contains it (interior-edge values may go to either side). The rule's violations
-    must be exactly the B10 rows (a value one rounding step below the top edge of x): in 1-D they are dropped, in 2-D
-    they move to bin 0 of x in the NEXT bin of y, or are dropped when y is in its last bin. Each B10 row is
-    classified by its destination, repaired, and the repaired page must satisfy the rule — else FAIL;
-  - the gate of V-1 (substituted documents equal fresh builds as model graphs, references kept); isolation; timings.
-Filters (document cases): B1 with the refined rule (b1_first_changed) swept over 1-200 rows; 2 to 5 filters in every
-  move order; the 20 000 / 20 001-row pair. Every expected B1 step is computed from the rule, every other must PASS.
+Every named and generated case stays in FAST/FULL. Production 1-D, 2-D and
+weighted results are compared per cell to an explicit-binary64-edge oracle,
+with a second rule check using independent edge-comparison predicates.
+B10 fault sessions deliberately reintroduce only the upper-edge spill/drop,
+not all historical interior-edge arithmetic errors. Filter/B1 tests unchanged.
 """
 import json
 import os
@@ -27,6 +18,7 @@ import pandas as pd
 import pytest
 
 from RootInteractive.InteractiveDrawing.bokeh.headless.engine import data as data_mod
+from RootInteractive.InteractiveDrawing.bokeh.headless.engine import faults
 from RootInteractive.InteractiveDrawing.bokeh.headless.engine import sweep
 from RootInteractive.InteractiveDrawing.bokeh.headless.engine.expect import EqualsSelection, expected_failure
 from RootInteractive.InteractiveDrawing.bokeh.headless.engine.report import ScenarioResult
@@ -44,6 +36,35 @@ MODELS = ("h1", "h2", "hw")                      # documents hold only these mod
 READ = """() => [window.__riH.col('h1', 'bin_count', ['HistogramCDS']), window.__riH.col('h2', 'bin_count', ['HistoNdCDS']),
                  window.__riH.col('hw', 'bin_count', ['HistogramCDS'])]"""
 B1_RULE = "b1_later_filters_keep_rows_excluded_at_load"
+CODES = [pytest.param(False, id="fixed"), pytest.param(True, id="b1_put_back")]   # PHASE_5 Batch 1
+B10_CONFIG = CONFIGS[1]                          # the configuration with edge rows (B10's rows); PHASE_5 Batch 2A
+
+
+@pytest.fixture(scope="module")
+def b1_back_session(node_session, node_bundle_root):
+    """A Node session whose bundle copy has B1 put back (engine/faults.py B1_REINTRODUCED). One window for all its
+    documents, isolated per document as the healthy session is (timers, channels, every added global - the fault
+    counter too): a fresh window per document, the default of fault sessions, exhausts Node's memory over these
+    families' hundreds of documents (measured: the process ended after about 170)."""
+    from RootInteractive.InteractiveDrawing.bokeh.headless.engine.node_session import NodeSession
+    s = NodeSession(node_bundle_root, fault=faults.B1_REINTRODUCED, fresh_window=False)
+    yield s
+    s.close()
+
+
+@pytest.fixture(scope="module")
+def b10_back_session(node_session, node_bundle_root):
+    """A Node session whose bundle copy has B10 put back (engine/faults.py B10_REINTRODUCED), one window as above."""
+    from RootInteractive.InteractiveDrawing.bokeh.headless.engine.node_session import NodeSession
+    s = NodeSession(node_bundle_root, fault=faults.B10_REINTRODUCED, fresh_window=False)
+    yield s
+    s.close()
+
+
+def _filter_run(b1_live, node_session, b1_back_session, sc, out):
+    if b1_live:
+        return run(b1_back_session, sc, out / "b1_put_back", test_ref=__file__, fault=faults.B1_REINTRODUCED)
+    return run(node_session, sc, out, test_ref=__file__)
 
 
 def _page(name, nb, lo, hi):
@@ -56,8 +77,7 @@ def _page(name, nb, lo, hi):
 
 
 def _named_frames(nb, lo, hi):
-    edges = lo + (hi - lo) * np.arange(nb + 1) / nb
-    edges[-1] = hi
+    edges = ho.canonical_edges(nb, lo, hi)
     values = [np.inf, -np.inf, lo - 1.0, hi + 1.0]
     for e in edges:
         values += [e, np.nextafter(e, -np.inf), np.nextafter(e, np.inf)]
@@ -76,26 +96,33 @@ def _generated_frames(nb, lo, hi, count):
 @dataclass
 class Judgement:
     """The verdict on one case."""
-    implementation_equal: bool          # check 1: page = implementation oracle in every cell (1-D, 2-D, weighted)
-    unexplained: List[str]              # check 2: rule violations left after repairing the B10 rows (must be empty)
-    b10_1d_dropped: int                 # B10 rows dropped by the 1-D histogram
+    implementation_equal: bool          # check 1: page = independent binary64-edge oracle, per cell
+    unexplained: List[str]              # check 2: independent explicit-edge predicate rule
+    edge_rows: int                      # rows one rounding step below the top edge whose bin computes as nbins
+    edge_rows_y_inside: int             # ... of them with y inside its range (the ones the 2-D histogram counts)
+    b10_1d_dropped: int                 # B10 put back: B10 rows dropped by the 1-D histogram
     b10_2d_moved: int                   # ... moved by the 2-D histogram to bin 0 of x in the next bin of y
     b10_2d_dropped: int                 # ... dropped by the 2-D histogram (y in its last bin)
 
 
-def judge(df, page, nb, lo, hi) -> Judgement:
+def judge(df, page, nb, lo, hi, b10_live: bool = False) -> Judgement:
+    """Compare every bin against canonical edges; under B10 mutation repair only
+    known upper-edge-spill rows before applying the second independent rule."""
     x, y, w = (df[c].to_numpy() for c in ("x", "y", "w"))
     p1, p2, pw = (np.asarray(p, dtype=np.float64) for p in page)
-    impl_equal = (np.array_equal(p1, ho.counts([x], [nb], [(lo, hi)]))
-                  and np.array_equal(p2, ho.counts([x, y], [nb, 4], [(lo, hi), (0.0, 1.0)]))
-                  and np.allclose(pw, ho.counts([x], [nb], [(lo, hi)], weights=w), rtol=1e-12, atol=1e-9))
+    impl_equal = (np.array_equal(p1, ho.counts([x], [nb], [(lo, hi)], b10=b10_live))
+                  and np.array_equal(p2, ho.counts([x, y], [nb, 4], [(lo, hi), (0.0, 1.0)], b10=b10_live))
+                  and np.allclose(pw, ho.counts([x], [nb], [(lo, hi)], weights=w, b10=b10_live), rtol=1e-12, atol=1e-9))
     with np.errstate(invalid="ignore"):
         scale = nb / (hi - lo)
         x_in = np.isfinite(x) & (x >= lo) & (x <= hi)
         y_in = np.isfinite(y) & (y >= 0.0) & (y <= 1.0)
         raw = np.where(x_in, x, lo) * scale - lo * scale                 # RootInteractive's arithmetic on axis x
         b10 = x_in & (x < hi) & (np.trunc(raw) == nb)                    # the B10 signature
+    edge, edge_y = int(b10.sum()), int((b10 & y_in).sum())
     iy = np.clip(ho.bin_index_1d(np.where(y_in, y, 0.0), 4, 0.0, 1.0), 0, 3)
+    if not b10_live:                                                     # the fixed code: nothing to repair
+        b10 = np.zeros_like(b10)
     moved = b10 & y_in & (iy < 3)
     dropped2 = b10 & y_in & (iy == 3)
     fix1, fixw, fix2 = p1.copy(), pw.copy(), p2.copy()                   # repair the B10 rows, then apply the rule
@@ -109,7 +136,7 @@ def judge(df, page, nb, lo, hi) -> Judgement:
                                               ("weighted", [x], [nb], [(lo, hi)], w, fixw)):
         lower, upper, total = ho.rule_bounds(cols, nbins, rng, weights=wt)
         problems += [f"{name}: {v}" for v in ho.rule_violations(fixed, lower, upper, total)]
-    return Judgement(impl_equal, problems, int(b10.sum()), int(moved.sum()), int(dropped2.sum()))
+    return Judgement(impl_equal, problems, edge, edge_y, int(b10.sum()), int(moved.sum()), int(dropped2.sum()))
 
 
 def _histogram_family_run(node_session, tpl, frames):
@@ -154,15 +181,15 @@ def test_histogram_family(config, size, node_session, headless_out):
         compared = len(verdicts)
         bad_impl = [i for i, v in enumerate(verdicts) if not v.implementation_equal]
         bad_rule = [i for i, v in enumerate(verdicts) if v.unexplained]
-        d1, m2, d2 = (sum(getattr(v, f) for v in verdicts) for f in ("b10_1d_dropped", "b10_2d_moved", "b10_2d_dropped"))
+        edge = sum(v.edge_rows for v in verdicts)
         failures += [(kind, i) for i in bad_impl + bad_rule]
-        res.add(0, name, f"{kind} cases ({compared}): page = implementation oracle (1-D, 2-D, weighted)",
+        res.add(0, name, f"{kind} cases ({compared}): page = independent explicit-edge oracle (1-D, 2-D, weighted)",
                 "PASS" if not bad_impl and compared == len(frames) else "FAIL",
                 f"{compared - len(bad_impl)} of {len(frames)} cases compared and equal in every cell"
                 + (f"; first failing case {bad_impl[0]}" if bad_impl else ""), feature="HIST.histogram_1d")
-        res.add(0, name, f"{kind} cases ({compared}): rule check, 1-D B10 dropped {d1}, 2-D B10 moved {m2} / dropped {d2}",
-                "FAIL" if bad_rule else ("XFAIL" if (d1 or m2 or d2) else "PASS"),
-                "the per-cell rule holds in all three histograms once the B10 rows are repaired"
+        res.add(0, name, f"{kind} cases ({compared}): rule check, edge rows {edge} counted in the last bin of x",
+                "FAIL" if bad_rule else "PASS",
+                "strict represented-edge membership holds in all three histograms"
                 + (f"; unexplained in case {bad_rule[0]}: {verdicts[bad_rule[0]].unexplained[:2]}" if bad_rule else ""),
                 feature="HIST.histogram_nd")
         timings[kind] = {"cases": len(frames), "compared": compared, "substitution_s": round(t_sub, 3),
@@ -180,6 +207,77 @@ def test_histogram_family(config, size, node_session, headless_out):
     (outdir / "timings.json").write_text(json.dumps(timings, indent=1))
     res.write()
     assert res.ok and not failures, res.text() + f"\nfailures (kind, case): {failures[:10]}"
+
+
+@pytest.mark.node_histograms
+def test_histogram_family_with_b10_put_back(b10_back_session, headless_out):
+    """Retain every named and generated B10 case. The targeted mutation must
+    recreate upper-edge spill/drop exactly without reviving unrelated interior
+    edge defects, and the repaired pages must match strict independent rules."""
+    name, nb, lo, hi = B10_CONFIG
+    sc = _page(name, nb, lo, hi)
+    tpl = sweep.Template(sc, data_mod.generate(sc.data.main), headless_out / f"b10_put_back_{name}_template.json",
+                         models_only=MODELS)
+    for kind, frames in (("named", _named_frames(nb, lo, hi)),
+                         ("generated", _generated_frames(nb, lo, hi, GENERATED_PER_CONFIG["fast"]))):
+        pages, _, _ = _histogram_family_run(b10_back_session, tpl, frames)
+        verdicts = [judge(df, p, nb, lo, hi, b10_live=True) for df, p in zip(frames, pages)]
+        bad = [(i, v) for i, v in enumerate(verdicts) if not v.implementation_equal or v.unexplained]
+        assert not bad, f"{kind}: {bad[:3]}"
+        edge, edge_y, d1, m2, d2 = (sum(getattr(v, f) for v in verdicts) for f in
+                                    ("edge_rows", "edge_rows_y_inside", "b10_1d_dropped", "b10_2d_moved", "b10_2d_dropped"))
+        assert edge > 0 and d1 == edge and m2 + d2 == edge_y and m2 > 0 and d2 > 0, (kind, edge, edge_y, d1, m2, d2)
+
+
+@pytest.mark.node_histograms
+def test_mutant_old_arithmetic_is_rejected_by_strict_1d_nd_weighted_checks(node_bundle_root, headless_out):
+    """Fault injection (not a Python-only simulation) must reproduce an
+    internal-edge error in both RootInteractive production histogram models.
+    A healthy page using the same data passes the strict independent oracle.
+    """
+    from RootInteractive.InteractiveDrawing.bokeh.headless.engine.node_session import NodeSession
+    nb, lo, hi = 8, 0.025, 0.975
+    edge = float(ho.canonical_edges(nb, lo, hi)[1])
+    df = pd.DataFrame({"x": [edge], "y": [0.5], "w": [1.5]})
+    assert ho.bin_index_1d([edge], nb, lo, hi)[0] == 1
+    sc = _page("interior_edge_mutant", nb, lo, hi)
+    tpl = sweep.Template(sc, data_mod.generate(sc.data.main),
+                         headless_out / "old_interior_edge_mutant_template.json", models_only=MODELS)
+    doc, _ = sweep.substitute_all(tpl, [df])
+    healthy = NodeSession(node_bundle_root, fresh_window=False)
+    mutant = NodeSession(node_bundle_root, fault=faults.LEGACY_EDGE_ARITHMETIC, fresh_window=False)
+    try:
+        healthy_pages, _ = sweep.run_batch(healthy, doc, READ)
+        faulty_pages, _ = sweep.run_batch(mutant, doc, READ)
+    finally:
+        healthy.close()
+        mutant.close()
+    good = judge(df, healthy_pages[0], nb, lo, hi)
+    bad = judge(df, faulty_pages[0], nb, lo, hi)
+    assert good.implementation_equal and not good.unexplained, good
+    assert not bad.implementation_equal and bad.unexplained, bad
+    assert np.asarray(faulty_pages[0][0])[0] == 1.0  # erroneous left bin
+    assert np.asarray(healthy_pages[0][0])[1] == 1.0  # canonical right bin
+
+
+@pytest.mark.node_histograms
+def test_mutant_weighted_single_cell_shift_is_detected(node_bundle_root, headless_out):
+    """The weighted histogram must be checked per cell, not merely by total."""
+    from RootInteractive.InteractiveDrawing.bokeh.headless.engine.node_session import NodeSession
+    nb, lo, hi = 8, 0.025, 0.975
+    df = pd.DataFrame({"x": [0.14375], "y": [0.5], "w": [3.5]})
+    sc = _page("weighted_mutant", nb, lo, hi)
+    tpl = sweep.Template(sc, data_mod.generate(sc.data.main),
+                         headless_out / "weighted_mutant_template.json", models_only=MODELS)
+    docs, _ = sweep.substitute_all(tpl, [df])
+    mutant = NodeSession(node_bundle_root, fault=faults.WEIGHTED_SINGLE_CELL_SHIFT, fresh_window=False)
+    try:
+        pages, _ = sweep.run_batch(mutant, docs, READ)
+    finally:
+        mutant.close()
+    verdict = judge(df, pages[0], nb, lo, hi)
+    assert not verdict.implementation_equal and verdict.unexplained, verdict
+    assert abs(np.asarray(pages[0][2]).sum() - 3.5) < 1e-12  # conservation alone is insufficient
 
 
 # ------------------------------------------------------------------- controls: the reviewers' counterexamples
@@ -222,17 +320,36 @@ def test_rule_tolerance_at_an_edge_at_zero():
         assert not v.unexplained, (xv, v)
 
 
+def _b10_pages(df, b10):
+    return [ho.counts([df.x], [6], [(-2.0, 2.28)], b10=b10),
+            ho.counts([df.x, df.y], [6, 4], [(-2.0, 2.28), (0.0, 1.0)], b10=b10),
+            ho.counts([df.x], [6], [(-2.0, 2.28)], weights=df.w, b10=b10)]
+
+
 @pytest.mark.node_histograms
 def test_b10_destination_in_2d_moved_or_dropped():
-    """GPT22/GPT23/GPT24/Claude10: a B10 value moves to bin 0 of x in the next bin of y, or is dropped when y is in
-    its last bin; both are classified, repaired, and leave no unexplained violation."""
+    """GPT22/GPT23/GPT24/Claude10: with B10 put back, a B10 value moves to bin 0 of x in the next bin of y, or is
+    dropped when y is in its last bin; both are classified, repaired, and leave no unexplained violation."""
     x = np.nextafter(2.28, -np.inf)
     for y, moved, dropped in ((0.5, 1, 0), (1.0, 0, 1)):
         df = pd.DataFrame({"x": [x], "y": [y], "w": [1.5]})
-        page = [ho.counts([df.x], [6], [(-2.0, 2.28)]), ho.counts([df.x, df.y], [6, 4], [(-2.0, 2.28), (0.0, 1.0)]),
-                ho.counts([df.x], [6], [(-2.0, 2.28)], weights=df.w)]
-        v = judge(df, page, 6, -2.0, 2.28)
+        v = judge(df, _b10_pages(df, True), 6, -2.0, 2.28, b10_live=True)
         assert (v.b10_2d_moved, v.b10_2d_dropped, v.b10_1d_dropped) == (moved, dropped, 1) and not v.unexplained, v
+
+
+@pytest.mark.node_histograms
+def test_b10_fixed_edge_row_is_in_the_last_bin_and_b10_is_a_violation():
+    """PHASE_5 Batch 2A: on the fixed code an edge row is counted in the last bin of x and satisfies the rule as it is;
+    a page with B10 (the edge row dropped or moved) judged as fixed code is a violation - nothing is repaired."""
+    x = np.nextafter(2.28, -np.inf)
+    for y in (0.5, 1.0):
+        df = pd.DataFrame({"x": [x], "y": [y], "w": [1.5]})
+        fixed = _b10_pages(df, False)
+        assert fixed[0][5] == 1 and fixed[2][5] == 1.5 and fixed[1][5 + 6 * (3 if y == 1.0 else 2)] == 1
+        v = judge(df, fixed, 6, -2.0, 2.28)
+        assert v.implementation_equal and not v.unexplained and v.edge_rows == 1 and v.b10_1d_dropped == 0, v
+        bad = judge(df, _b10_pages(df, True), 6, -2.0, 2.28)
+        assert not bad.implementation_equal and bad.unexplained, bad
 
 
 @pytest.mark.node_histograms
@@ -293,7 +410,7 @@ def test_batch_refuses_a_session_with_startup_errors(node_bundle_root, tmp_path)
 
 
 # ------------------------------------------------------------------------------------------- filters: B1 sweep
-def _b1_scenario(n, first_has_nan):
+def _b1_scenario(n, first_has_nan, b1_live=True):
     a_spec = "normal(0,1) + 10% NaN" if first_has_nan else "normal(0,1)"
     base = Scenario(
         id=f"families/b1_sweep_n{n}_{'first_nan' if first_has_nan else 'first_finite'}",
@@ -313,7 +430,7 @@ def _b1_scenario(n, first_has_nan):
                  [filt.range_mask(a, -1, 1), load_masks[1]],
                  [filt.range_mask(a, -1, 1), filt.range_mask(b, -1, 1)]]
     b1_steps = tuple(k for k, now in enumerate(steps_now)
-                     if not np.array_equal(filt.b1_selection(now, load_masks), now[0] & now[1]))
+                     if b1_live and not np.array_equal(filt.b1_selection(now, load_masks), now[0] & now[1]))
     expect = []
     if b1_steps:
         expect.append(expected_failure("B1", "h2.bin_count", b1_steps, EqualsSelection(B1_RULE)))
@@ -328,25 +445,29 @@ ROWS = {"fast": (1, 2, 3, 31, 32, 33, 63, 64, 65, 200), "full": tuple(range(1, 2
 
 @pytest.mark.parametrize("size", B1_SIZES)
 @pytest.mark.parametrize("first_has_nan", [False, True], ids=["first_filter_finite", "first_filter_with_nan"])
-def test_b1_row_count_sweep(first_has_nan, size, node_session, headless_out):
+@pytest.mark.parametrize("b1_live", CODES)
+def test_b1_row_count_sweep(b1_live, first_has_nan, size, node_session, b1_back_session, headless_out):
     out = headless_out / "b1_sweep"
     bad, with_b1, without, skipped, trigger = [], [], [], [], []
     t0 = time.perf_counter()
     for n in ROWS[size]:
-        sc, df = _b1_scenario(n, first_has_nan)
+        sc, df = _b1_scenario(n, first_has_nan, b1_live)
         if sc is None:
             skipped.append(n)
             continue
-        r = run(node_session, sc, out, test_ref=__file__)
+        r = _filter_run(b1_live, node_session, b1_back_session, sc, out)
         (with_b1 if sc.expect else without).append(n)
         trigger.append((n, bool(sc.expect), bool(np.isnan(df.b.to_numpy()).any())))
         if not r.ok:
             bad.append((n, [f"{o.step}:{o.check}={o.outcome}" for o in r.outcomes if o.outcome not in ("PASS", "XFAIL")][:3]))
     dt = time.perf_counter() - t0
-    (out / f"summary_{'first_nan' if first_has_nan else 'first_finite'}_{size}.json").write_text(json.dumps(
+    (out / f"summary_{'b1_put_back' if b1_live else 'fixed'}_{'first_nan' if first_has_nan else 'first_finite'}_"
+           f"{size}.json").write_text(json.dumps(
         {"with_b1": with_b1, "without_b1": without, "skipped_no_finite_value": skipped, "seconds": round(dt, 1)}))
     assert not bad, f"{len(bad)} row counts not as the refined rule predicts: {bad[:5]}"
-    if not first_has_nan:
+    if not b1_live:
+        assert not with_b1                                           # fixed code: no step expects B1
+    elif not first_has_nan:
         # the trigger of the refined rule: with a finite first filter, B1 shows exactly when the row count is not a
         # multiple of 32 AND the second filter excludes a row at load (its missing values)
         wrong = [(n, shows) for n, shows, b_nan in trigger if shows != (n % 32 != 0 and b_nan)]
@@ -357,7 +478,7 @@ def test_b1_row_count_sweep(first_has_nan, size, node_session, headless_out):
 COLS = "abcde"
 
 
-def _filters_scenario(n, k, order, first_has_nan=False, seed=None):
+def _filters_scenario(n, k, order, first_has_nan=False, seed=None, b1_live=True):
     """k range filters on columns a.. ; the first without missing values unless first_has_nan, the others with 10 %;
     each filter moved once to [-1, 1] in the given order. Expected B1 steps from the refined rule."""
     cols = {"x": "uniform(0,1)", "y": "normal(0,1)"}
@@ -382,7 +503,8 @@ def _filters_scenario(n, k, order, first_has_nan=False, seed=None):
         now[i] = filt.range_mask(vals[i], -1, 1)
         steps_now.append(list(now))
     correct = lambda masks: np.logical_and.reduce(masks)
-    b1_steps = tuple(s for s, m in enumerate(steps_now) if not np.array_equal(filt.b1_selection(m, load_masks), correct(m)))
+    b1_steps = tuple(s for s, m in enumerate(steps_now)
+                     if b1_live and not np.array_equal(filt.b1_selection(m, load_masks), correct(m)))
     expect = []
     if b1_steps:
         expect.append(expected_failure("B1", "h2.bin_count", b1_steps, EqualsSelection(B1_RULE)))
@@ -396,32 +518,37 @@ def _filters_scenario(n, k, order, first_has_nan=False, seed=None):
                                pytest.param(3, id="3_filters", marks=pytest.mark.node_filters),
                                pytest.param(4, id="4_filters", marks=[pytest.mark.slow, pytest.mark.node_filters_full]),
                                pytest.param(5, id="5_filters", marks=[pytest.mark.slow, pytest.mark.node_filters_full])])
-def test_filters_every_move_order(k, node_session, headless_out):
+@pytest.mark.parametrize("b1_live", CODES)
+def test_filters_every_move_order(b1_live, k, node_session, b1_back_session, headless_out):
     import itertools
     out, bad, counts = headless_out / "filter_orders", [], {"with_b1": 0, "without_b1": 0}
     for n in (32, 33):                                   # both triggers of the refined rule
         for order in itertools.permutations(range(k)):
-            sc = _filters_scenario(n, k, order)
+            sc = _filters_scenario(n, k, order, b1_live=b1_live)
             if sc is None:
                 continue
-            r = run(node_session, sc, out, test_ref=__file__)
+            r = _filter_run(b1_live, node_session, b1_back_session, sc, out)
             counts["with_b1" if sc.expect else "without_b1"] += 1
             if not r.ok:
                 bad.append((n, order, [f"{o.step}:{o.check}={o.outcome}" for o in r.outcomes if o.outcome not in ("PASS", "XFAIL")][:3]))
-    (out / f"summary_k{k}.json").write_text(json.dumps(counts))
+    (out / f"summary_k{k}_{'b1_put_back' if b1_live else 'fixed'}.json").write_text(json.dumps(counts))
     assert not bad, f"{len(bad)} move orders not as the refined rule predicts: {bad[:3]}"
+    assert counts["with_b1"] > 0 if b1_live else counts["with_b1"] == 0, counts
 
 
 @pytest.mark.node_filters
-def test_b1_twenty_thousand_rows_boundary(node_session, headless_out):
-    """Claude3's pair: first filter without missing values — 20 000 rows (a multiple of 32): no B1; 20 001: B1."""
+@pytest.mark.parametrize("b1_live", CODES)
+def test_b1_twenty_thousand_rows_boundary(b1_live, node_session, b1_back_session, headless_out):
+    """Claude3's pair: first filter without missing values — 20 000 rows (a multiple of 32): no B1; 20 001: B1.
+    PHASE_5 Batch 1: on the fixed code both select the intersection; with B1 put back, the pair behaves as before."""
     out = headless_out / "filter_orders"
     results = {}
     for n in (20_000, 20_001):
-        sc = _filters_scenario(n, 2, (0, 1), seed=47)
-        r = run(node_session, sc, out, test_ref=__file__)
+        sc = _filters_scenario(n, 2, (0, 1), seed=47, b1_live=b1_live)
+        r = _filter_run(b1_live, node_session, b1_back_session, sc, out)
         results[n] = (bool(sc.expect), r.ok)
-    assert results == {20_000: (False, True), 20_001: (True, True)}, results
+    want = {20_000: (False, True), 20_001: (True, True)} if b1_live else {20_000: (False, True), 20_001: (False, True)}
+    assert results == want, results
 
 
 @pytest.mark.node_histograms

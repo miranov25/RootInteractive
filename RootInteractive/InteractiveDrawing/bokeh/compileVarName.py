@@ -59,7 +59,7 @@ math_functions = {
     "sqrt": np.sqrt,
     "abs": np.absolute,
     "sinh": np.sinh,
-    "cosh": np.sinh,
+    "cosh": np.cosh,                 # PHASE_5 Batch 3 (A-D9): was np.sinh
     "arctan2": np.arctan2,
     "arccosh": np.arccosh,
     "arcsinh": np.arcsinh,
@@ -225,11 +225,19 @@ class ColumnEvaluator:
                                 self.dependencies.add((value, j))
                         else:
                             self.dependencies.add((value, i))
-                        
-            self.aliasDependencies[node.attr] = tmp_name
+            # PHASE_5 Batch 3 (A-D4, A-D3): the columns the alias's expression reads in other tables, and the options of
+            # its column selectors, recorded when the alias was compiled (bokehTools.py) - so they are sent to the page
+            for i in getattr(self.aliasDict[value][node.attr].get("transform", None), "_ri_dependencies", ()):
+                self.dependencies.add(tuple(i))
+            if value == self.context:
+                self.aliasDependencies[node.attr] = tmp_name
+            else:
+                # PHASE_5 Batch 3 (A-D5): an alias of another table is read from that table ($tmp_n, make_vfunc), not as a
+                # column of this one
+                self.dependencies.add((value, node.attr))
             return {
                 "name": node.attr,
-                "implementation": tmp_name,
+                "implementation": tmp_name + "{index_suffix}",    # PHASE_5 Batch 3 (A-D1): the row's value, not the column
                 "type": "alias",
                 "table": value
             }
@@ -252,9 +260,15 @@ class ColumnEvaluator:
             cds_used = 0
             if attrChain[0] == self.context:
                 cds_used = 1
-            if(cds_used < len(attrChain)):
-                if attrChain[cds_used] in [cds["left"], cds["right"]]:
-                    self.dependencies.add((attrChain[cds_used], node.attr))
+            if cds_used < len(attrChain) and attrChain[cds_used] in [cds["left"], cds["right"]]:
+                self.dependencies.add((attrChain[cds_used], node.attr))
+            else:
+                # PHASE_5 Batch 4 (B1): a column read through the join without naming its side also depends on the
+                # table that holds it, so that the column is sent to the page. Before, it arrived only if a figure or
+                # a widget of its own table used it; without that the join was empty or refused.
+                side = joinSideOfColumn(self.cdsDict, self.aliasDict, cds, node.attr)
+                if side is not NO_TABLE:
+                    self.dependencies.add((side, node.attr))
             if attrChain[0] == "self":
                 attrChainStr = '.'.join(attrChain[1:] + [node.attr])
             else:
@@ -590,6 +604,36 @@ def checkColumn(columnKey, tableKey, cdsDict):
 
 def defaultCdsFullGetter(cdsDict, _, key):
     return cdsDict.get(key, None)
+
+NO_TABLE = object()    # "no table holds this column"; None cannot say it, because None names the main table
+
+
+def tableHasColumn(cdsDict: dict, aliasDict: dict, table, name: str) -> bool:
+    """Whether the table can give the column to the page: from its own data, as one of its aliases, or - a join -
+    from either of its two sides."""
+    cds = cdsDict.get(table)
+    if cds is None:
+        return False
+    if cds["type"] == "join":
+        return (tableHasColumn(cdsDict, aliasDict, cds["left"], name)
+                or tableHasColumn(cdsDict, aliasDict, cds["right"], name))
+    if aliasDict is not None and name in aliasDict.get(table, {}):
+        return True
+    data = cds.get("data")
+    try:
+        return data is not None and name in data
+    except TypeError:
+        return False
+
+
+def joinSideOfColumn(cdsDict: dict, aliasDict: dict, join: dict, name: str):
+    """The side of a join that holds a column read without naming the side: the left table first, then the right
+    one - the order in which the page looks (CDSJoin.get_column). NO_TABLE if neither holds it."""
+    for side in (join["left"], join["right"]):
+        if tableHasColumn(cdsDict, aliasDict, side, name):
+            return side
+    return NO_TABLE
+
 
 def getOrMakeColumns(variableNames, context = None, cdsDict: dict = {}, paramDict: dict = {}, funcDict: dict = {},
                      memoizedColumns: dict = None, aliasDict: dict = None, forbiddenColumns: set = set(), cdsFullGetter = defaultCdsFullGetter):

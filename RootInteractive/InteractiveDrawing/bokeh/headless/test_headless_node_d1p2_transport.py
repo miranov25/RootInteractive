@@ -22,6 +22,11 @@ Target node_transport. Changes to GPT28's v0.1a, all test-only:
   That check found a second defect:
     TR-D2  a column refused for its wrong length is cached before the length check (CDSCompress.ts get_column), so
            the SECOND read returns the 7-entry column without any error.
+           Fixed in PHASE_5 Group 1: the strict mark is off, the signature test is removed, and the exact signature
+           is a regression (an ordinary failure).
+- PHASE_5 group 6 (answer G8 a): TR-D1 is FIXED. Replacing inputData drops every decoded column (CDSCompress.ts
+  replace_data), so all columns and the histogram come from the new data. The strict mark is off; the signature test
+  is now a regression check of the same page (the histogram decodes x and w first).
 - Review F4: a cold-cache test shows the decoding is lazy (nothing decoded at load in Node, reading x decodes x).
 - Review F3: narrower feature ids instead of ENC.compression.roundtrip, which stays planned: lossless decoding is
   not the whole compression pipeline (no lossy codes here).
@@ -324,7 +329,6 @@ def test_d1p2_real_compressed_source_histogram_filter_restoration(node_session, 
 @pytest.mark.backend("node")
 @pytest.mark.layer("integration")
 @pytest.mark.feature("ENC.cds_compress.data_replace")
-@pytest.mark.xfail(**STRICT, reason="TR-D1: decoded columns keep their old values after inputData is replaced")
 def test_d1p2_real_compressed_source_inputdata_replacement_invalidates_cache(node_session, headless_out):
     """Deliberately red if CDSCompress retains stale decoded columns after replacement.
 
@@ -342,8 +346,9 @@ def test_d1p2_real_compressed_source_inputdata_replacement_invalidates_cache(nod
     result = _eval(node_session, REPLACE, payload)
     assert result["updated"] is True
     observed = _eval(node_session, READ)
-    known_defect(_is_tr_d1(result, observed, d, replacement, ["w", "x", "y"]),
-                 "TR-D1: x, y and w were decoded before the replacement and keep their old values")
+    if _is_tr_d1(result, observed, d, replacement, ["w", "x", "y"]):
+        raise AssertionError("REGRESSION, a fixed defect is back: "
+                             "TR-D1: x, y and w were decoded before the replacement and keep their old values")
     _num_equal(observed["x"], replacement.x)
     _num_equal(observed["w"], replacement.w)
     _num_equal(observed["bins"], _hist_ref(replacement))
@@ -353,9 +358,9 @@ def test_d1p2_real_compressed_source_inputdata_replacement_invalidates_cache(nod
 @pytest.mark.backend("node")
 @pytest.mark.layer("integration")
 @pytest.mark.feature("ENC.cds_compress.data_replace")
-def test_signature_tr_d1_decoded_columns_stay_old_undecoded_columns_come_out_new(node_session, headless_out):
-    """TR-D1, exact: the histogram decodes x and w (not y); after the replacement x and w are still the old columns,
-    y (decoded only afterwards) is the new one, and the histogram keeps the old bins: the table mixes old and new."""
+def test_tr_d1_columns_decoded_before_a_replacement_come_out_new(node_session, headless_out):
+    """TR-D1 (fixed in PHASE_5 group 6): the histogram decodes x and w (not y); after the replacement every column and
+    the histogram are the new ones. Its exact signature - x and w old, y new, the old bins - is a regression."""
     d = _frame()
     replacement = _replacement(d)
     replacement["y"] = d.y.to_numpy()[::-1].copy()
@@ -367,7 +372,12 @@ def test_signature_tr_d1_decoded_columns_stay_old_undecoded_columns_come_out_new
     assert first["cached"] == ["w", "x"], first
     result = _eval(node_session, REPLACE, payload)
     observed = _eval(node_session, READ)
-    assert _is_tr_d1(result, observed, d, replacement, ["w", "x"]), (result, observed)
+    if _is_tr_d1(result, observed, d, replacement, ["w", "x"]):
+        raise AssertionError("REGRESSION, a fixed defect is back: TR-D1: x and w keep their old values, y is new")
+    assert result["cachedBefore"] == ["w", "x"] and result["cachedAfter"] == [], result
+    for col in ("x", "y", "w"):
+        _num_equal(observed[col], replacement[col])
+    _num_equal(observed["bins"], _hist_ref(replacement))
 
 
 @pytest.mark.node_transport
@@ -456,17 +466,6 @@ def _corrupt_page(headless_out, stem):
 @pytest.mark.backend("node")
 @pytest.mark.layer("integration")
 @pytest.mark.feature("ENC.cds_compress.length_guard")
-def test_signature_tr_d2_a_refused_column_is_returned_on_the_second_read(node_session, headless_out):
-    """TR-D2, exact (found by the review-F4 cache check): refused once, then returned with 7 entries, no error."""
-    _open(node_session, _corrupt_page(headless_out, "d1p2_trd2_sig"))
-    got = _eval(node_session, READ_TWICE)
-    assert _is_tr_d2(got), got
-
-
-@pytest.mark.node_transport
-@pytest.mark.backend("node")
-@pytest.mark.layer("integration")
-@pytest.mark.feature("ENC.cds_compress.length_guard")
 def test_control_tr_d2_a_column_of_the_right_length_is_cached_and_reused(node_session, headless_out):
     """TR-D2's control, on the same corrupted page: x (8 rows) is decoded once and the same array comes back."""
     _open(node_session, _corrupt_page(headless_out, "d1p2_trd2_ctl"))
@@ -480,11 +479,12 @@ def test_control_tr_d2_a_column_of_the_right_length_is_cached_and_reused(node_se
 @pytest.mark.backend("node")
 @pytest.mark.layer("integration")
 @pytest.mark.feature("ENC.cds_compress.length_guard")
-@pytest.mark.xfail(**STRICT, reason="TR-D2: a column refused for its length is returned on the second read")
 def test_strict_a_column_of_the_wrong_length_is_refused_on_every_read(node_session, headless_out):
-    """The guard's contract: every read of the corrupted w is refused with the same error, and w is not cached."""
+    """The guard's contract: every read of the corrupted w is refused with the same error, and w is not cached.
+    (TR-D2, fixed in PHASE_5 Group 1: its exact signature is a regression.)"""
     _open(node_session, _corrupt_page(headless_out, "d1p2_trd2_strict"))
     got = _eval(node_session, READ_TWICE)
-    known_defect(_is_tr_d2(got), "TR-D2: the second read returns the 7-entry w without error")
+    if _is_tr_d2(got):
+        raise AssertionError("REGRESSION, a fixed defect is back: TR-D2: the second read returns the 7-entry w without error")
     assert got["tries"] == [{"rejected": True, "error": LENGTH_ERROR}] * 2, got
     assert "w" not in got["cached"], got

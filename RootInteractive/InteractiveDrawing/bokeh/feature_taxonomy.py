@@ -151,7 +151,8 @@ FEATURE_TAXONOMY = {
     "ENC.cds_compress.length_guard": {
         "name": "Compressed table: a column of the wrong length is refused",
         "description": "Reading a column whose decoded length differs from the table's raises 'Corrupted length of "
-                       "column ...' (known defect TR-D2: refused only on the first read, returned on the second)",
+                       "column ...' on every read (the defect TR-D2, refused only on the first read, is fixed in "
+                       "PHASE_5 Group 1)",
         "priority": "P2",
         "backends": ["node"],
         "layer": "integration",
@@ -342,7 +343,7 @@ FEATURE_TAXONOMY = {
         "name": "Filter intersection",
         "description": "Intersection of several filters on one table (LazyIntersectionFilter)",
         "priority": "P1",
-        "backends": ["browser"],
+        "backends": ["node"],                # PHASE_5 Batch 1 (A4 review F2): every test of it runs in Node
         "layer": "integration",
         "proof": None,
         "planned": True,
@@ -379,7 +380,8 @@ FEATURE_TAXONOMY = {
                        "selects, bin spinner, A slider keys, restore): the selected rows, both sides' weighted 2-D "
                        "counts, the analysis and reference profiles (entries, mean, std, quantiles), all drawn series, "
                        "the comparison curves and the error bars of the means equal numpy at every step, by the "
-                       "Architect's decisions; known defects WT-D6, WR-D1, WT-D14; live faults are caught",
+                       "Architect's decisions; known defects WR-D1, WT-D14 (WT-D6 fixed in PHASE_5 Batch 1); "
+                       "live faults are caught",
         "priority": "P0",
         "backends": ["browser"],
         "layer": "e2e",
@@ -404,6 +406,89 @@ FEATURE_TAXONOMY = {
         "layer": "integration",
         "proof": "headless/test_headless_display.py",
     },
+    "DISPLAY.legend": {
+        "name": "Legend on a column (legend_field)",
+        "description": "The legend of a profile of several weights, of a stacked histogram and of a figure with the "
+                       "option legend_field: built and loaded without a Bokeh validation error, the entries follow "
+                       "the selection with the colours of their series, a weight's display text from its column's "
+                       "metadata (AxisTitle)",
+        "priority": "P2",
+        "backends": ["node"],
+        "layer": "integration",
+        "proof": "headless/test_headless_legend_computed_columns.py",
+    },
+    "DISPLAY.line": {
+        "name": "Line through the points of a profile (visualization_type line, scatter+line)",
+        "description": "A line through the bins of a histogram projection in bin order, alone or with markers and "
+                       "error bars; the filter drops bins and the line joins the rest, NaN breaks it; one line per "
+                       "weight series that follows the weight selection, coloured as its markers; line_style (dash, "
+                       "width, colour, alpha); a wrong style or a line on a table is refused by name; also BR-RI-1, "
+                       "an unknown histogram type refused by name (PHASE_5_2 stage 1)",
+        "priority": "P2",
+        "backends": ["node", "browser"],
+        "layer": "integration",
+        "proof": "headless/test_headless_phase5_2_lines.py",
+    },
+    "DISPLAY.text_braces": {
+        "name": "Text with braces in titles and axis titles (as written)",
+        "description": "{name} is replaced as before (parameter value that follows its widget, AxisTitle, name); "
+                       "{{ and }} are written braces; TeX ($$...$$, \\(...\\), \\[...\\]) is kept as written; "
+                       "unpaired braces stay; figures, histogram figures, both axes, in Python, Node and Chromium "
+                       "(PHASE_5_2 stage 2)",
+        "priority": "P2",
+        "backends": ["node", "browser"],
+        "layer": "integration",
+        "proof": "headless/test_headless_phase5_2_braces.py",
+    },
+    "DISPLAY.band": {
+        "name": "Filled band between two columns of a profile (visualization_type band)",
+        "description": "The area between the Y column and the option upper, at the X of the rows in row order; the "
+                       "filter drops bins, NaN breaks it; one band per weight series following the selection; "
+                       "band_style (colour, alpha, legend label); per-column types and styles so nested bands and a "
+                       "line share a figure, drawn in the order given; a wrong band refused by name "
+                       "(PHASE_5_2 stage 3)",
+        "priority": "P2",
+        "backends": ["node", "browser"],
+        "layer": "integration",
+        "proof": "headless/test_headless_phase5_2_band.py",
+    },
+    "DISPLAY.quantile_lines": {
+        "name": "Lines at the exact quantiles of a histogram's selected rows (quantile_lines)",
+        "description": "Vertical lines at dfdraw's quantiles (linear; weighted inverted_cdf or linear) of all the "
+                       "selected finite rows, independent of the histogram's bins and range; only inside the shown "
+                       "range; median solid, others dashed; legend per level; optional text; horizontal with "
+                       "flipped axes; 2-D and wrong options refused by name (PHASE_5_2 stage 4); the lines of each "
+                       "curve of a histogram of several curves, from its own rows, while it is selected, in its "
+                       "colour, and in a facet grid's legend (stage 6)",
+        "priority": "P2",
+        "backends": ["node", "browser"],
+        "layer": "integration",
+        "proof": "headless/test_headless_phase5_2_quantile_lines.py, headless/test_headless_phase5_2_quantile_lines_curves.py",
+    },
+    "DISPLAY.quantile_curves": {
+        "name": "Quantile curves on a 2-D heatmap with boxed labels (quantile_curves)",
+        "description": "Per level, the quantile of the second variable in each bin of the first over the selected rows "
+                       "(a profile with these levels; exact with unbinned_projections), drawn over the heatmap in "
+                       "dfdraw's colours and dashes, with a legend entry and a label in a white box at one X; wrong "
+                       "options, a 1-D histogram, another drawing and several curves refused by name (PHASE_5_2 "
+                       "stage 7, option (y))",
+        "priority": "P2",
+        "backends": ["node", "browser"],
+        "layer": "integration",
+        "proof": "headless/test_headless_phase5_2_quantile_curves.py",
+    },
+    "DISPLAY.facet_grid": {
+        "name": "A facet grid with its titles, one legend and a footer (facetGrid layout element)",
+        "description": "Cells in rows and columns with shared ranges and equal frames; a title over the grid, a strip "
+                       "legend for the whole grid (cell legends hidden; entries follow the selection), column and "
+                       "row headings or cell titles, one X title under and one vertical Y title left of the grid, "
+                       "tick labels on the outer cells only, a footer; wrong keys and counts refused by name "
+                       "(PHASE_5_2 stage 5)",
+        "priority": "P2",
+        "backends": ["python", "browser"],
+        "layer": "integration",
+        "proof": "headless/test_headless_phase5_2_facet_grid.py",
+    },
     "DISPLAY.axis_label": {
         "name": "Parametric axis label (ConcatenatedString)",
         "description": "Axis title from a template with a parameter, option metadata (AxisTitle) and None; follows "
@@ -412,6 +497,16 @@ FEATURE_TAXONOMY = {
         "backends": ["node", "browser"],
         "layer": "integration",
         "proof": "headless/test_headless_display.py",
+    },
+    "DISPLAY.axis_transform": {
+        "name": "Axis transform (x_transform, y_transform; the template's tab Transform)",
+        "description": "A function of the plotted values chosen live for X or Y (square root, log, a lambda with a "
+                       "parameter, a lambda of both coordinates): every transformed plot draws numpy's function of "
+                       "its column, in Chromium (group 8)",
+        "priority": "P1",
+        "backends": ["browser"],
+        "layer": "integration",
+        "proof": "headless/test_headless_invariance_template.py",
     },
 
     # =========================================================================

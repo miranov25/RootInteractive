@@ -12,12 +12,13 @@ import * as p from "core/properties"
 
 declare namespace vis {
   class Graph3d {
-    constructor(el: HTMLElement | DocumentFragment, data: object, OPTIONS: object)
+    constructor(el: HTMLElement | DocumentFragment, data: object | undefined, OPTIONS: object)
     setData(data: vis.DataSet): void
     setOptions(options: object): void
   }
 
   class DataSet {
+    length: number
     add(data: unknown): void
   }
 }
@@ -47,7 +48,7 @@ const OPTIONS = {
 export class BokehVisJSGraph3DView extends LayoutDOMView {
   model: BokehVisJSGraph3D
 
-  private _graph: vis.Graph3d
+  private _graph: vis.Graph3d | null = null
 
   initialize(): void {
     super.initialize()
@@ -69,22 +70,49 @@ export class BokehVisJSGraph3DView extends LayoutDOMView {
     // Many Bokeh views ignore this default <div>, and instead do things like
     // draw to the HTML canvas. In this case though, we use the <div> to attach
     // a Graph3d to the DOM.
-    this._graph = new vis.Graph3d(this.shadow_el, this.get_data(), OPTIONS)
-    if(this.model.options3D !== null){
-      this.model.options3D.xLabel=this.model.x
-      this.model.options3D.yLabel=this.model.y
-      this.model.options3D.zLabel=this.model.z
-      this.model.options3D.legendLabel=this.model.style
-      this._graph.setOptions(this.model.options3D)
+    // An empty table: vis.js 4.16.1 stops with "Cannot read properties of null (reading 'length')" when it is
+    // created with an empty data set, and a graph created without data throws "Cannot read properties of undefined
+    // (reading 'x')" at every mouse move or wheel step over it. PHASE_5 group 6 (group 2 review G2-S1): the view is
+    // connected to its table at once, and the vis.js graph is created when the first rows arrive.
+    const data = this.get_data()
+    if(data.length > 0){
+      this._create_graph(data)
     }
 
     // Set a listener so that when the Bokeh data source has a change
     // event, we can process the new data
     this.connect(this.model.data_source.change, () => {
-      this._graph.setData(this.get_data())
+      const data = this.get_data()
+      if(this._graph == null){
+        if(data.length > 0){
+          this._create_graph(data)
+        }
+        return
+      }
+      // vis.js 4.16.1 ignores an empty data set: it keeps the table it had and draws it again, so the points of the
+      // last selection stayed on the screen. With nothing selected, give it an empty table first; it then draws the
+      // empty graph.
+      const graph = this._graph as unknown as {dataTable?: unknown[] | null}
+      if(data.length === 0){
+        graph.dataTable = []
+      }
+      this._graph.setData(data)
       this._graph.setOptions(this.model.options3D)
     })
 
+  }
+
+  private _create_graph(data: vis.DataSet): void {
+    // Without a colour variable (PHASE_5 Group 4, G3-D1) the points are drawn in the style "dot", coloured by z.
+    const options = this.model.style == null ? {...OPTIONS, style: 'dot'} : OPTIONS
+    this._graph = new vis.Graph3d(this.shadow_el, data, options)
+    if(this.model.options3D !== null){
+      this.model.options3D.xLabel=this.model.x
+      this.model.options3D.yLabel=this.model.y
+      this.model.options3D.zLabel=this.model.z
+      this.model.options3D.legendLabel=this.model.style ?? this.model.z
+      this._graph.setOptions(this.model.options3D)
+    }
   }
 
   // This is the callback executed when the Bokeh data has an change. Its basic
@@ -95,16 +123,11 @@ export class BokehVisJSGraph3DView extends LayoutDOMView {
     const x = source.get_column(this.model.x)
     const y = source.get_column(this.model.y)
     const z = source.get_column(this.model.z)
-    const style = source.get_column(this.model.style)
+    const style = this.model.style == null ? null : source.get_column(this.model.style)
     const n = source.get_length()
-    if(x != null && y != null && z != null && style != null && n != null)
+    if(x != null && y != null && z != null && n != null && (style != null || this.model.style == null))
     for (let i = 0; i < n; i++) {
-      data.add({
-        x: x[i],
-        y: y[i],
-        z: z[i],
-        style: style[i],
-      })
+      data.add(style == null ? {x: x[i], y: y[i], z: z[i]} : {x: x[i], y: y[i], z: z[i], style: style[i]})
     }
     return data
   }
@@ -126,7 +149,7 @@ export namespace BokehVisJSGraph3D {
     x: p.Property<string>
     y: p.Property<string>
     z: p.Property<string>
-    style: p.Property<string>
+    style: p.Property<string | null>
     options3D:  p.Property<Record<string, any>>
     data_source: p.Property<ColumnarDataSource>
   }
@@ -158,11 +181,11 @@ export class BokehVisJSGraph3D extends LayoutDOM {
     // types have counterparts, e.g. ``bokeh.core.properties.String`` will be
     // ``p.String`` in the JS implementatin. Where the JS type system is not yet
     // as rich, you can use ``p.Any`` as a "wildcard" property type.
-    this.define<BokehVisJSGraph3D.Props>(({String, Any}) => ({
+    this.define<BokehVisJSGraph3D.Props>(({String, Any, Nullable}) => ({
       x:            [ String   ],
       y:            [ String   ],
       z:            [ String   ],
-      style:        [ String   ],
+      style:        [ Nullable(String), null ],
       options3D:    [ Any ],
       data_source:  [ Any ],
     }))

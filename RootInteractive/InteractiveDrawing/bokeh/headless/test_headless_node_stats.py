@@ -24,14 +24,25 @@ Run on the pinned toolchain: 20 of 31 cases passed as delivered. Changes, each m
   * four defects found, each with an exact signature, a strict expected-failure partner and a healthy control:
     ST-D1  a linear fit does not send its response or weight column to the page (bokehTools.py builds the
            ClientLinearFitter without registering varY/weights as used columns): reading the fitted alias throws
-           "Cannot read properties of undefined (reading 'decodeProgram')" in CDSCompress.get_column;
+           "Cannot read properties of undefined (reading 'decodeProgram')" in CDSCompress.get_column.
+           Fixed in PHASE_5 Group 4: the page builder registers every column a fit reads; the signature test is
+           removed, the strict test (response and weight column) is an ordinary test, the signature a REGRESSION;
     ST-D2  with two or more predictors the fit is wrong: MathUtils.ts chol updates every off-diagonal element of the
-           packed matrix twice (once in each inner loop); one predictor (2 x 2) is correct;
+           packed matrix twice (once in each inner loop); one predictor (2 x 2) is correct.
+           Fixed in PHASE_5 Group 1: the signature test is removed, the strict tests are ordinary tests, and the exact
+           signature (the fit equals the transcription of the old solver) is a REGRESSION check;
     ST-D3  an alias whose variables are chosen by a parameter fails the page build: bokehTools.py bokehDrawArray reads
            `context` in the function-form alias branch, where it is set only by an earlier expression alias
-           (UnboundLocalError);
+           (UnboundLocalError). Fixed in PHASE_5 Batch 3 (with A-D3): the signature test is removed, the exact signature
+           is a REGRESSION check, and the strict test now waits for ST-D2, which the page shows once it builds;
+    ST-D5  (PHASE_5 Group 1, new) the solver treats a diagonal element below the absolute number 1e-6 as zero, so a
+           fit with small predictors is wrong without a message, also with one predictor. Fixed in PHASE_5 Group 1
+           with ST-D2: a diagonal element must be positive, there is no threshold, and a system that cannot be solved
+           gives NaN for every coefficient.
     ST-D4  the statistics table computes quantiles in one pass that assumes an ascending list; a list in another order
            (the table keeps the order the histograms request) gives wrong values under the right titles.
+           Fixed in PHASE_5 Batch 2B: the signature test is removed, the strict test is an ordinary test, and the exact
+           signature is a REGRESSION check.
   The fit tests show the fit's columns in a second figure (ST-D1 workaround), as A1 does for A-D4.
 """
 from __future__ import annotations
@@ -146,6 +157,13 @@ def known_defect(condition: bool, message: str) -> None:
         raise KnownDefect(message)
 
 
+def regression(condition: bool, message: str) -> None:
+    """PHASE_5 Batch 2A/2B fix commit: the exact signature of a fixed defect is a regression - an ordinary failure
+    that names it."""
+    if condition:
+        raise AssertionError("REGRESSION, a fixed defect is back: " + message)
+
+
 STRICT = dict(strict=True, raises=KnownDefect)
 
 
@@ -216,9 +234,9 @@ def _is_st_d2(vals, df, predictors, weight=None, alpha=0.) -> bool:
 
 
 def _check_fit(vals, df, predictors, weight=None, alpha=0.):
-    """The oracle (numpy), after the ST-D2 signature."""
-    known_defect(_is_st_d2(vals, df, predictors, weight, alpha),
-                 f"ST-D2: the fit with predictors {list(predictors)} equals the double-update solver prediction")
+    """The oracle (numpy), after the ST-D2 signature (fixed in PHASE_5 Group 1: a regression)."""
+    regression(_is_st_d2(vals, df, predictors, weight, alpha),
+               f"ST-D2: the fit with predictors {list(predictors)} equals the double-update solver prediction")
     _values_equal(vals, _fit_ref(df, predictors, weight=weight, alpha=alpha)[0])
 
 
@@ -574,14 +592,6 @@ def _is_st_d4(d, got) -> bool:
 
 @NODE
 @pytest.mark.feature("STAT.histogram_table")
-def test_signature_st_d4_an_unsorted_quantile_list_gives_one_pass_values(node_session,tmp_path):
-    d, got = _quantile_table(node_session, tmp_path, MIXED_QUANTILES, "quantile_order_signature")
-    assert got["extra"]["quantiles"] == [.75, .25, .5, .125], got["extra"]["quantiles"]   # the requested order, kept
-    assert _is_st_d4(d, got), got
-
-
-@NODE
-@pytest.mark.feature("STAT.histogram_table")
 def test_control_st_d4_an_ascending_merged_list_is_correct(node_session,tmp_path):
     """The same two histograms and data; the requested lists merge into an ascending list: every value is right."""
     d, got = _quantile_table(node_session, tmp_path, ASCENDING_QUANTILES, "quantile_order_control")
@@ -594,11 +604,11 @@ def test_control_st_d4_an_ascending_merged_list_is_correct(node_session,tmp_path
 
 @NODE
 @pytest.mark.feature("STAT.histogram_table")
-@pytest.mark.xfail(**STRICT, reason="ST-D4: the statistics table assumes an ascending quantile list")
 def test_stat_table_mixed_quantile_requests_preserve_column_titles(node_session,tmp_path):
     d, got = _quantile_table(node_session, tmp_path, MIXED_QUANTILES, "quantile_order")
     assert got["data"]["name"] == ["ha","hb"]
-    known_defect(_is_st_d4(d, got), "ST-D4: one-pass quantile values for an unsorted list")
+    assert got["extra"]["quantiles"] == [.75, .25, .5, .125], got["extra"]["quantiles"]   # the requested order, kept
+    regression(_is_st_d4(d, got), "ST-D4: one-pass quantile values for an unsorted list")
     qlist=got["extra"]["quantiles"]
     assert len(qlist)==4 and set(qlist)=={.125,.25,.5,.75}
     for j,q in enumerate(qlist):
@@ -668,7 +678,6 @@ FIT_CASES = dict(argnames="weight,alpha", argvalues=[(None,0.),("wA",0.),("wA",.
 @NODE
 @pytest.mark.feature("STAT.linear_fit")
 @pytest.mark.parametrize(**FIT_CASES)
-@pytest.mark.xfail(**STRICT, reason="ST-D2: the fit is wrong with two or more predictors (MathUtils.ts chol)")
 def test_stat_client_linear_fit_matches_numpy(node_session,tmp_path,weight,alpha):
     d=_df()
     path=_fit_page(tmp_path,d,["x","z"],weight=weight,alpha=alpha,
@@ -684,21 +693,9 @@ def test_stat_client_linear_fit_matches_numpy(node_session,tmp_path,weight,alpha
 @NODE
 @pytest.mark.feature("STAT.linear_fit")
 @pytest.mark.parametrize(**FIT_CASES)
-def test_signature_st_d2_two_predictors_give_the_double_update_solution(node_session,tmp_path,weight,alpha):
-    """ST-D2: the fitted values AND the fitter's parameters equal the transcribed solver's, not numpy's."""
-    d=_df()
-    _node_open(node_session,_fit_page(tmp_path,d,["x","z"],weight=weight,alpha=alpha,suffix=f"fit_sig_{weight}_{alpha}"))
-    vals=_read(node_session,"CDSAlias",["fitted"],name="cdsFull")["data"]["fitted"]
-    assert _is_st_d2(vals,d,["x","z"],weight,alpha), vals
-    got=_read(node_session,"ClientLinearFitter",[])["extra"]
-    _values_equal(got["parameters"],_ri_fit_prediction(d,["x","z"],weight,alpha)[1])
-
-
-@NODE
-@pytest.mark.feature("STAT.linear_fit")
-@pytest.mark.parametrize(**FIT_CASES)
 def test_control_st_d2_one_predictor_fit_equals_numpy(node_session,tmp_path,weight,alpha):
-    """ST-D2's control: with one predictor (a 2 x 2 system) the same page and solver give numpy's fit."""
+    """ST-D2's control (the defect is fixed in PHASE_5 Group 1): with one predictor (a 2 x 2 system) the same page and
+    solver give numpy's fit."""
     d=_df()
     _node_open(node_session,_fit_page(tmp_path,d,["x"],weight=weight,alpha=alpha,suffix=f"fit_one_{weight}_{alpha}"))
     vals=_read(node_session,"CDSAlias",["fitted"],name="cdsFull")["data"]["fitted"]
@@ -706,6 +703,770 @@ def test_control_st_d2_one_predictor_fit_equals_numpy(node_session,tmp_path,weig
     _values_equal(vals,ref)
     _values_equal(_read(node_session,"ClientLinearFitter",[])["extra"]["parameters"],beta)
 
+
+# --------- PHASE_5 Group 1: more fits against numpy (ST-D2), and the solver's absolute threshold (ST-D5)
+GROUP1_SLOPES = [2., 3., -1.5, .5, -2.5]
+
+
+def _group1_frame(case):
+    """Exact data for the fit cases of Group 1: 40 rows, target = 1 + 2*p0 + 3*p1 - 1.5*p2 + 0.5*p3 - 2.5*p4 (as many
+    terms as the case has predictors), so the fit must return these numbers. `w` is a weight column."""
+    rng = np.random.default_rng(20261116)
+    n = 40
+    if case == "parabola":                       # x and x squared, x from 0 to 1
+        x = rng.uniform(0., 1., n)
+        cols = {"p0": x, "p1": x ** 2}
+    else:
+        count, scale = {"three": (3, 1.), "five": (5, 1.), "small": (2, 1e-2), "tiny": (2, 1e-5),
+                        "tiny_line": (1, 1e-5), "zero_predictor": (2, 1.)}[case]
+        cols = {f"p{i}": rng.normal(1., 1., n) * scale for i in range(count)}
+        if case == "zero_predictor":             # a predictor that is 0 in every row: the system cannot be solved
+            cols["p1"] = np.zeros(n)
+    d = pd.DataFrame(cols)
+    d["target"] = 1. + sum(s * d[c] for s, c in zip(GROUP1_SLOPES, cols))
+    d["w"] = rng.uniform(.5, 2., n)
+    return d, list(cols)
+
+
+def _group1_fit_page(tmp_path, df, predictors, *, weight=None, suffix="g1", alpha=0.):
+    """A fit page for any predictor names; a second figure shows the fit's own columns (the ST-D1 workaround)."""
+    fit = {"name": "C1fit", "type": "linearFit", "varX": list(predictors), "varY": "target", "alpha": alpha,
+           "weights": weight}
+    figures = [[[predictors[0]], ["fitted"]], [["target"], list(predictors) + ([weight] if weight else [])]]
+    aliases = [{"name": "fitted", "variables": list(predictors), "transform": "C1fit"}]
+    return _page(tmp_path, df, figures, js=[fit], aliases=aliases, suffix=suffix)
+
+
+def _group1_read(node_session, tmp_path, case, weight):
+    d, predictors = _group1_frame(case)
+    _node_open(node_session, _group1_fit_page(tmp_path, d, predictors, weight=weight, suffix=f"g1_{case}_{weight}"))
+    vals = _read(node_session, "CDSAlias", ["fitted"], name="cdsFull")["data"]["fitted"]
+    got = _read(node_session, "ClientLinearFitter", [])["extra"]["parameters"]
+    return d, predictors, np.asarray(vals, dtype=float), np.asarray(got, dtype=float)
+
+
+def _is_old_solver(vals, d, predictors, weight) -> bool:
+    """ST-D2 / ST-D5, exact: the fitted values equal the transcription of the solver before the fix, and that
+    transcription is not numpy's fit."""
+    ref = _fit_ref(d, predictors, weight=weight)[0]
+    pred = _ri_fit_prediction(d, predictors, weight, 0.)[0]
+    return bool(np.allclose(vals, pred, rtol=1e-9, atol=1e-9, equal_nan=True)
+                and not np.allclose(pred, ref, rtol=1e-6, atol=1e-6, equal_nan=True))
+
+
+GROUP1_FITS = dict(argnames="case,weight", argvalues=[("three", None), ("three", "w"), ("five", None), ("five", "w"),
+                                                      ("parabola", None), ("small", None), ("tiny", None),
+                                                      ("tiny_line", None)],
+                   ids=["three_predictors", "three_predictors_weighted", "five_predictors", "five_predictors_weighted",
+                        "parabola_x_and_x_squared", "predictors_of_size_0.01", "predictors_of_size_0.00001",
+                        "one_predictor_of_size_0.00001"])
+
+
+@NODE
+@pytest.mark.feature("STAT.linear_fit")
+@pytest.mark.parametrize(**GROUP1_FITS)
+def test_stat_client_fit_group1_cases_equal_numpy_and_the_true_coefficients(node_session, tmp_path, case, weight):
+    """Exact data, so the fit must return numpy's fit AND the coefficients the data were made with. The last case has
+    one predictor: before the fix it was wrong only because of the absolute threshold (ST-D5), not because of ST-D2.
+    The tolerances are those of the review of Group 1 (finding P2-1): see `_coefficient_tolerance`."""
+    d, predictors, vals, got = _group1_read(node_session, tmp_path, case, weight)
+    regression(_is_old_solver(vals, d, predictors, weight), f"ST-D2 / ST-D5: the fit of case {case} is the old solver's")
+    ref, beta = _fit_ref(d, predictors, weight=weight)
+    # Group 3 (the review of Group 1, finding P2-1): the fitted values are well determined in every case, so they are
+    # compared within 1e-12. The coefficients within the standard error bound of a stable solver of the normal
+    # equations, 100 * cond(A) * eps of the case's own matrix, but not looser than needed (at least 1e-12).
+    tol = _coefficient_tolerance(d, predictors, weight)
+    np.testing.assert_allclose(vals, ref, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(got, beta, rtol=tol, atol=tol)
+    np.testing.assert_allclose(got, GROUP1_SLOPES[:len(predictors)] + [1.], rtol=tol, atol=tol)
+
+
+@NODE
+@pytest.mark.feature("STAT.linear_fit")
+def test_control_st_d5_a_fit_that_cannot_be_solved_shows_no_fit(node_session, tmp_path):
+    """ST-D5's control, the same before and after the fix: a predictor that is 0 in every row has no fit, and every
+    fitted value is NaN, so the page shows no fit instead of a wrong one."""
+    d, predictors, vals, got = _group1_read(node_session, tmp_path, "zero_predictor", None)
+    assert len(vals) == len(d) and np.isnan(vals).all(), vals
+    assert np.isnan(got[:len(predictors)]).all(), got
+
+
+@NODE
+@pytest.mark.feature("STAT.linear_fit")
+def test_group1_reference_data_are_exact_and_the_old_solver_prediction_is_wrong_on_them():
+    """No page: before the cases above are used, numpy returns the true coefficients on every data set, and the
+    transcription of the solver before the fix does not (so its signature can be told from the right answer)."""
+    for case, weight in GROUP1_FITS["argvalues"]:
+        d, predictors = _group1_frame(case)
+        ref, beta = _fit_ref(d, predictors, weight=weight)
+        np.testing.assert_allclose(beta, GROUP1_SLOPES[:len(predictors)] + [1.], rtol=1e-6)
+        with np.errstate(all="ignore"):
+            old = _ri_fit_prediction(d, predictors, weight, 0.)[0]
+        assert not np.allclose(old, ref, rtol=1e-6, atol=1e-6, equal_nan=True), case
+
+
+
+# --------- PHASE_5 Group 3 (Claude21.RI, 2026-11-17): a fit on predictors with a large offset, and two more controls
+# In plain words. The fit forms the normal equations from sums over the rows (sum of x*x, sum of x, ...) and solves
+# them. When a predictor has a large offset (a position far from 0, a run number, a timestamp), these sums lose the
+# digits that carry the information: with an offset of 1e6 the fit is silently wrong, with 1e9 it is meaningless.
+# Found by the review of Group 1 (Claude20.RI); register entry ST-D6 proposed. The standard remedy is to centre (and
+# scale) the predictors before the sums are formed and to transform the coefficients back, as
+# numpy.polynomial.Polynomial.fit does. Two more cases from the same review: exactly collinear predictors (a control
+# that holds before and after), and fewer rows than unknowns, which can give finite, meaningless coefficients
+# (register entry ST-D7 proposed). Both are FIXED in Group 3: their tests are ordinary tests, and their exact
+# signatures are REGRESSION checks.
+def _coefficient_tolerance(d, predictors, weight=None):
+    """100 * cond(A) * eps of the normal matrix A = X^T W X of the case (X with the intercept column), at least 1e-12:
+    the standard error bound of a stable solver of the normal equations (the review of Group 1, P2-1)."""
+    x = np.column_stack([d[c].to_numpy(dtype=float) for c in predictors] + [np.ones(len(d))])
+    w = np.ones(len(d)) if weight is None else d[weight].to_numpy(dtype=float)
+    a = x.T @ (w[:, None] * x)
+    return max(1e-12, 100. * np.linalg.cond(a) * np.finfo(float).eps)
+
+
+def _js_sum(values):
+    """A sum in the order of a JavaScript loop: left to right, one double addition at a time (never numpy's pairwise
+    sum, which rounds differently)."""
+    acc = 0.
+    for v in values:
+        acc += float(v)
+    return acc
+
+
+def _current_fit_prediction(d, predictors, weight=None):
+    """ST-D6 PREDICTION - what the page computes before Group 3, transcribed from ClientLinearFitter.fit (the raw sums,
+    in the same order of operations) and from MathUtils.ts after Group 1 (no threshold: a pivot that is not positive
+    gives NaN). Used only to recognise the defect, never as the oracle. Returns the fitted values and coefficients."""
+    cols = [[float(v) for v in d[c]] for c in predictors]
+    y = [float(v) for v in d["target"]]
+    w = None if weight is None else [float(v) for v in d[weight]]
+    n, rows = len(cols), len(y)
+    x, rhs = [], []
+    for i in range(n):
+        for j in range(i + 1):
+            x.append(_js_sum(cols[i][k] * cols[j][k] if w is None else cols[i][k] * cols[j][k] * w[k]
+                             for k in range(rows)))
+    for i in range(n):
+        x.append(_js_sum(cols[i][k] if w is None else cols[i][k] * w[k] for k in range(rows)))
+        rhs.append(_js_sum(cols[i][k] * y[k] if w is None else cols[i][k] * y[k] * w[k] for k in range(rows)))
+    x.append(float(rows) if w is None else _js_sum(w))
+    rhs.append(_js_sum(y) if w is None else _js_sum(y[k] * w[k] for k in range(rows)))
+    m = len(rhs)
+    i_row = 0                                     # chol, as after Group 1
+    for i in range(m):
+        if not x[i + i_row] > 0:
+            x[i + i_row] = float("nan")
+        pivot_diag = 1. / x[i + i_row]
+        j_row = i_row + i + 1
+        for j in range(i + 1, m):
+            pivot_row = pivot_diag * x[i + j_row]
+            k_row = i_row + i + 1
+            for k in range(i + 1, j + 1):
+                if k == j:
+                    x[k + j_row] -= pivot_row * x[i + k_row]
+                k_row += k + 1
+            for k in range(j + 1, m):
+                x[j + k_row] -= pivot_row * x[i + k_row]
+                k_row += k + 1
+            x[i + j_row] = pivot_row
+            j_row += j + 1
+        i_row += i + 1
+    i_diag = 0                                    # solve, as after Group 1
+    for i in range(m):
+        if not x[i_diag] > 0:
+            rhs = [float("nan")] * m
+            break
+        i_diag += i + 2
+    else:
+        i_row = 0
+        for i in range(m):
+            for j in range(i):
+                rhs[i] -= rhs[j] * x[i_row + j]
+            i_row += i + 1
+        i_diag = 0
+        for i in range(m):
+            rhs[i] /= x[i_diag]
+            i_diag += i + 2
+        for i in range(m - 1, -1, -1):
+            j_row = 1 + ((i * (i + 5)) >> 1)
+            for j in range(i + 1, m):
+                rhs[i] -= rhs[j] * x[j_row]
+                j_row += j + 1
+    beta = np.asarray(rhs)
+    fitted = np.full(rows, beta[-1])              # as v_compute: the intercept, then one predictor after the other
+    for i in range(n):
+        fitted = fitted + np.asarray(cols[i]) * beta[i]
+    return fitted, beta
+
+
+def _centred_fit_ref(d, predictors, weight=None):
+    """The oracle for large offsets: numpy's least squares (LAPACK, not the normal equations) on the centred and
+    scaled predictors, transformed back. Returns the fitted values and the coefficients (predictors, then the
+    intercept)."""
+    x = d[list(predictors)].to_numpy(dtype=float)
+    y = d["target"].to_numpy(dtype=float)
+    w = np.ones(len(d)) if weight is None else d[weight].to_numpy(dtype=float)
+    mean = (w[:, None] * x).sum(axis=0) / w.sum()
+    scale = np.sqrt((w[:, None] * (x - mean) ** 2).sum(axis=0) / w.sum())
+    u = np.column_stack(((x - mean) / scale, np.ones(len(d))))
+    root = np.sqrt(w)
+    gamma = np.linalg.lstsq(root[:, None] * u, root * y, rcond=None)[0]
+    slopes = gamma[:-1] / scale
+    return u @ gamma, np.append(slopes, gamma[-1] - (slopes * mean).sum())
+
+
+OFFSET_SLOPES = [2., -3.]
+
+
+def _offset_frame(case):
+    """200 rows; target = 1 + 2*p0 (- 3*p1), exactly as computed in floating point. p0 = offset + uniform(0, 1);
+    p1, if there is one, is normal around 0. `w` is a weight column."""
+    offset, count = {"offset_1e3": (1e3, 1), "offset_1e6": (1e6, 1), "offset_1e9": (1e9, 1),
+                     "offset_1e6_two": (1e6, 2)}[case]
+    rng = np.random.default_rng(20261117)
+    n = 200
+    cols = {"p0": offset + rng.uniform(0., 1., n)}
+    if count == 2:
+        cols["p1"] = rng.normal(0., 1., n)
+    d = pd.DataFrame(cols)
+    d["target"] = 1. + sum(s * d[c] for s, c in zip(OFFSET_SLOPES, cols))
+    d["w"] = rng.uniform(.5, 2., n)
+    return d, list(cols)
+
+
+def _offset_read(node_session, tmp_path, case, weight):
+    d, predictors = _offset_frame(case)
+    _node_open(node_session, _group1_fit_page(tmp_path, d, predictors, weight=weight, suffix=f"g3_{case}_{weight}"))
+    vals = _read(node_session, "CDSAlias", ["fitted"], name="cdsFull")["data"]["fitted"]
+    got = _read(node_session, "ClientLinearFitter", [])["extra"]["parameters"]
+    return d, predictors, np.asarray(vals, dtype=float), np.asarray(got, dtype=float)
+
+
+def _is_st_d6(vals, d, predictors, weight) -> bool:
+    """ST-D6, exact: the fitted values equal the transcription of today's fit on the raw sums, and that transcription
+    is not the right fit (it is NaN, or it differs from the oracle by more than 1e-12 relative)."""
+    pred = _current_fit_prediction(d, predictors, weight)[0]
+    ref = _centred_fit_ref(d, predictors, weight)[0]
+    return bool(np.allclose(vals, pred, rtol=1e-12, atol=0, equal_nan=True)
+                and not np.allclose(pred, ref, rtol=1e-12, atol=0))
+
+
+def _assert_offset_fit(vals, got, d, predictors, weight):
+    ref, beta = _centred_fit_ref(d, predictors, weight)
+    np.testing.assert_allclose(vals, ref, rtol=1e-12, atol=0)
+    # the slopes: the data are rounded to the last digit of the target, which limits them to about 1e-7 relative
+    # at an offset of 1e9; the intercept is checked through the fitted values
+    np.testing.assert_allclose(got[:-1], beta[:-1], rtol=1e-6, atol=0)
+    np.testing.assert_allclose(got[:-1], OFFSET_SLOPES[:len(predictors)], rtol=1e-6, atol=0)
+
+
+OFFSET_FITS = dict(argnames="case,weight", argvalues=[("offset_1e3", None), ("offset_1e6", None),
+                                                      ("offset_1e6", "w"), ("offset_1e9", None),
+                                                      ("offset_1e6_two", None)],
+                   ids=["offset_1e3", "offset_1e6", "offset_1e6_weighted", "offset_1e9",
+                        "offset_1e6_and_a_second_predictor"])
+
+
+@NODE
+@pytest.mark.feature("STAT.linear_fit")
+@pytest.mark.parametrize(**OFFSET_FITS)
+def test_stat_client_fit_on_a_predictor_with_a_large_offset_equals_numpy(node_session, tmp_path, case, weight):
+    """The fitted values equal numpy's least squares within 1e-12 relative, and the slopes are the ones the data were
+    made with. Before Group 3: an offset of 1e3 lost digits, 1e6 gave a wrong slope and intercept without a
+    message, 1e9 a meaningless fit."""
+    d, predictors, vals, got = _offset_read(node_session, tmp_path, case, weight)
+    regression(_is_st_d6(vals, d, predictors, weight),
+                 f"ST-D6: the fit of case {case} is the fit on the raw sums: "
+                 f"{'no fit (NaN)' if np.isnan(vals).all() else 'slopes ' + str(got[:-1])}")
+    _assert_offset_fit(vals, got, d, predictors, weight)
+
+
+@NODE
+@pytest.mark.feature("STAT.linear_fit")
+def test_control_st_d6_a_predictor_without_offset_is_fitted_exactly(node_session, tmp_path):
+    """ST-D6's control, right before and after the fix: the same kind of data without the offset."""
+    d, predictors = _offset_frame("offset_1e3")
+    d["p0"] = d["p0"] - 1e3 - .5
+    d["target"] = 1. + 2. * d["p0"]
+    _node_open(node_session, _group1_fit_page(tmp_path, d, predictors, suffix="g3_no_offset"))
+    vals = np.asarray(_read(node_session, "CDSAlias", ["fitted"], name="cdsFull")["data"]["fitted"], dtype=float)
+    got = np.asarray(_read(node_session, "ClientLinearFitter", [])["extra"]["parameters"], dtype=float)
+    _assert_offset_fit(vals, got, d, predictors, None)
+    np.testing.assert_allclose(got, [2., 1.], rtol=1e-12, atol=1e-12)
+
+
+COLLINEAR = {"double": 2., "triple": 3., "tenth": .1}
+
+
+def _fit_of_rows(node_session, tmp_path, d, predictors, suffix):
+    _node_open(node_session, _group1_fit_page(tmp_path, d, predictors, suffix=suffix))
+    vals = np.asarray(_read(node_session, "CDSAlias", ["fitted"], name="cdsFull")["data"]["fitted"], dtype=float)
+    got = np.asarray(_read(node_session, "ClientLinearFitter", [])["extra"]["parameters"], dtype=float)
+    return vals, got
+
+
+@NODE
+@pytest.mark.feature("STAT.linear_fit")
+@pytest.mark.parametrize("factor", list(COLLINEAR), ids=[f"predictor_and_its_{k}" for k in COLLINEAR])
+def test_control_exactly_collinear_predictors_give_no_fit_or_the_right_fitted_values(node_session, tmp_path, factor):
+    """The review of Group 1, P2-2: a predictor and a multiple of it cannot be separated, so the coefficients are not
+    determined. In floating point the last pivot is then a rounding residue: zero or negative (no fit: every fitted
+    value and coefficient is NaN) or tiny and positive (one of the many exact solutions). Which of the two happens
+    depends on the rounding, before and after Group 3. What must hold in both: no fit, or fitted values equal to
+    numpy's within 1e-12. The coefficients are not checked: they are not unique."""
+    d, _ = _group1_frame("three")
+    d = d[["p0"]].copy()
+    d["p1"] = COLLINEAR[factor] * d["p0"]
+    d["target"] = 1. + 2. * d["p0"] + 3. * d["p1"]
+    vals, got = _fit_of_rows(node_session, tmp_path, d, ["p0", "p1"], f"g3_collinear_{factor}")
+    assert len(vals) == len(d)
+    if np.isnan(vals).all():
+        assert np.isnan(got).all(), got
+    else:
+        assert np.isfinite(vals).all() and np.isfinite(got).all(), (vals[:5], got)
+        np.testing.assert_allclose(vals, _fit_ref(d, ["p0", "p1"])[0], rtol=1e-12, atol=1e-12)
+
+
+TWO_ROWS = {"exact_in_binary": ([1., 2.], [.5, -1.5], [3., 4.]),
+            "not_exact_in_binary": ([.13, .37], [.71, 1.93], [3.3, 4.1])}
+
+
+def _is_st_d7(vals, got, d) -> bool:
+    """ST-D7, exact: with fewer rows than unknowns the page returns finite coefficients, and they are those of the
+    transcription of the fit before Group 3 (a rounding residue taken as a pivot)."""
+    with np.errstate(all="ignore"):
+        pred_vals, pred = _current_fit_prediction(d, ["p0", "p1"])
+    return bool(np.isfinite(got).all() and np.allclose(got, pred, rtol=1e-12, atol=0)
+                and np.allclose(vals, pred_vals, rtol=1e-12, atol=0))
+
+
+@NODE
+@pytest.mark.feature("STAT.linear_fit")
+def test_control_fewer_rows_than_unknowns_exact_in_binary_give_no_fit(node_session, tmp_path):
+    """The review of Group 1, P2-2: two rows, two predictors and the intercept (three unknowns). The fit is not
+    determined, so the page shows no fit. With these values the last pivot is exactly zero: no fit before and after
+    Group 3."""
+    p0, p1, y = TWO_ROWS["exact_in_binary"]
+    d = pd.DataFrame({"p0": p0, "p1": p1, "target": y})
+    vals, got = _fit_of_rows(node_session, tmp_path, d, ["p0", "p1"], "g3_two_rows_exact")
+    assert len(vals) == 2 and np.isnan(vals).all(), vals
+    assert np.isnan(got).all(), got
+
+
+@NODE
+@pytest.mark.feature("STAT.linear_fit")
+def test_fewer_rows_than_unknowns_give_no_fit(node_session, tmp_path):
+    """Two rows whose values are not exact in binary: the last pivot is a rounding residue that happens to be
+    positive, and before Group 3 the page showed finite, meaningless coefficients. The fit is not determined, so the
+    page must show no fit."""
+    p0, p1, y = TWO_ROWS["not_exact_in_binary"]
+    d = pd.DataFrame({"p0": p0, "p1": p1, "target": y})
+    vals, got = _fit_of_rows(node_session, tmp_path, d, ["p0", "p1"], "g3_two_rows_inexact")
+    regression(_is_st_d7(vals, got, d), f"ST-D7: two rows give the coefficients {got}")
+    assert len(vals) == 2 and np.isnan(vals).all(), vals
+    assert np.isnan(got).all(), got
+
+
+@UNIT
+@pytest.mark.feature("STAT.linear_fit")
+def test_group3_offset_reference_and_prediction():
+    """No page: the oracle returns the slopes the data were made with at every offset, and its fitted values equal
+    those of numpy's plain least squares. At 1e9 the stored numbers determine the intercept, but it is very
+    sensitive to their rounding: a change of the target in its last digit can move it by tens. So the intercept is only
+    checked through the fitted values, which are not sensitive (the review of Groups 3 and 4, G3-P2-C). The transcription of today's fit
+    is wrong on every case (so its signature can be told from the right answer); on data without an offset it is
+    right."""
+    for case, weight in OFFSET_FITS["argvalues"]:
+        d, predictors = _offset_frame(case)
+        ref, beta = _centred_fit_ref(d, predictors, weight)
+        np.testing.assert_allclose(beta[:-1], OFFSET_SLOPES[:len(predictors)], rtol=1e-6)
+        with np.errstate(all="ignore"):
+            pred = _current_fit_prediction(d, predictors, weight)[0]
+        assert not np.allclose(pred, ref, rtol=1e-12, atol=0), case
+        np.testing.assert_allclose(_fit_ref(d, predictors, weight=weight)[0], ref, rtol=1e-12, atol=0)
+    d, predictors = _group1_frame("three")
+    np.testing.assert_allclose(_current_fit_prediction(d, predictors)[0], _fit_ref(d, predictors)[0],
+                               rtol=1e-12, atol=1e-12)
+    with np.errstate(all="ignore"):                # ST-D7: two rows not exact in binary give finite coefficients
+        for key, finite in (("not_exact_in_binary", True), ("exact_in_binary", False)):
+            p0, p1, y = TWO_ROWS[key]
+            beta = _current_fit_prediction(pd.DataFrame({"p0": p0, "p1": p1, "target": y}), ["p0", "p1"])[1]
+            assert np.isfinite(beta).all() if finite else np.isnan(beta).all(), (key, beta)
+
+# ==========================================================================
+# PHASE_5 Group 5: the linear fit WITH the ridge term (review of Groups 3 and 4, findings G3-P1-A and G3-P1-B)
+# ==========================================================================
+# The ridge term alpha penalises every coefficient, the intercept included (today's definition, kept):
+#     sum_k w_k (y_k - b0 - sum_i b_i x_ki)^2 + alpha (b0^2 + sum_i b_i^2).
+# The oracle is the exact minimiser of that function for the stored numbers, in rational arithmetic (no rounding).
+RIDGE_ALPHAS = [1e-3, .25, 10.]
+RIDGE_OFFSETS = [1e6, 1e7, 1e8, 1e9]
+GPT27_ALPHA = .25
+
+FIT_NOW = """() => {
+  const f = window.__riH.models().filter(m => m.type === 'ClientLinearFitter');
+  if (f.length !== 1) throw Error('linear fitters on the page: ' + f.length);
+  f[0].fit();
+  return Array.from(f[0].parameters, v => Number.isNaN(v) ? 'NaN' : v);
+}"""
+
+
+def _exact_ridge(d, predictors, weight=None, alpha=0.):
+    """The exact minimiser (predictors..., intercept) and the exact fitted values, both rounded once to doubles at
+    the end; None if the minimiser is not unique."""
+    from fractions import Fraction
+    names = list(predictors)
+    cols = [[Fraction(float(v)) for v in d[c]] for c in names]
+    rows = [[col[k] for col in cols] + [Fraction(1)] for k in range(len(d))]
+    y = [Fraction(float(v)) for v in d["target"]]
+    w = [Fraction(1)] * len(d) if weight is None else [Fraction(float(v)) for v in d[weight]]
+    p = len(names) + 1
+    m = [[Fraction(0)] * (p + 1) for _ in range(p)]
+    for k, row in enumerate(rows):
+        if w[k] == 0:
+            continue
+        for i in range(p):
+            m[i][p] += w[k] * row[i] * y[k]
+            for j in range(p):
+                m[i][j] += w[k] * row[i] * row[j]
+    for i in range(p):
+        m[i][i] += Fraction(alpha)
+    for c in range(p):
+        pivot = next((r for r in range(c, p) if m[r][c] != 0), None)
+        if pivot is None:
+            return None
+        m[c], m[pivot] = m[pivot], m[c]
+        for r in range(p):
+            if r != c and m[r][c] != 0:
+                f = m[r][c] / m[c][c]
+                m[r] = [m[r][k] - f * m[c][k] for k in range(p + 1)]
+    beta = [m[i][p] / m[i][i] for i in range(p)]
+    fitted = [sum(row[i] * beta[i] for i in range(p)) for row in rows]
+    return np.array([float(b) for b in beta]), np.array([float(f) for f in fitted])
+
+
+def _ridge_tolerance(offset):
+    """The fitted values must equal the exact ones within this fraction of the target's spread. The predictors near
+    the offset are stored with an error of up to 1.1e-16 * offset, and no solver in double precision can do much
+    better than a few of these units: the bound is 1e-12 plus 36 of them (4e-15 * offset). The new fit's worst case
+    on a reviewer's 360 cases was 7.3e-16 * offset."""
+    return 1e-12 + 4e-15 * abs(offset)
+
+
+def _group3_ridge_prediction(d, predictors, weight, alpha):
+    """G3-P1-A/B PREDICTION - what the page computes with the ridge term after Group 3, transcribed from
+    ClientLinearFitter.fit at 7aa4423 (centred and scaled sums in the same order of operations, the penalty
+    alpha * T^T T added to them) and from MathUtils.solve. Used only to recognise the defect, never as the oracle.
+    Returns the fitted values and the coefficients (predictors, then the intercept)."""
+    cols = [[float(v) for v in d[c]] for c in predictors]
+    y = [float(v) for v in d["target"]]
+    w = None if weight is None else [float(v) for v in d[weight]]
+    nx, rows = len(cols), len(y)
+    sum_w = 0.
+    for k in range(rows):
+        sum_w += 1. if w is None else w[k]
+    mean, scale = [], []
+    for col in cols:
+        acc = 0.
+        for k in range(rows):
+            acc += col[k] if w is None else col[k] * w[k]
+        m = acc / sum_w if sum_w != 0 else float("nan")
+        acc = 0.
+        for k in range(rows):
+            dk = col[k] - m
+            acc += dk * dk if w is None else dk * dk * w[k]
+        s = np.sqrt(acc / sum_w) if sum_w != 0 else float("nan")
+        mean.append(m)
+        scale.append(s if s > 0 else 1.)
+    x = [0.] * ((nx + 1) * (nx + 2) // 2)
+    rhs = [0.] * (nx + 1)
+    last = nx * (nx + 1) // 2
+    for k in range(rows):
+        wk = 1. if w is None else w[k]
+        u = [(cols[i][k] - mean[i]) / scale[i] for i in range(nx)]
+        i_row = 0
+        for i in range(nx):
+            uw = u[i] * wk
+            for j in range(i + 1):
+                x[i_row + j] += uw * u[j]
+            x[last + i] += uw
+            rhs[i] += uw * y[k]
+            i_row += i + 1
+        x[last + nx] += wk
+        rhs[nx] += wk * y[k]
+    i_row = 0
+    for i in range(nx):
+        ri = mean[i] / scale[i]
+        for j in range(i + 1):
+            x[i_row + j] += alpha * ri * mean[j] / scale[j]
+        x[i_row + i] += alpha / (scale[i] * scale[i])
+        x[last + i] -= alpha * ri
+        i_row += i + 1
+    x[last + nx] += alpha
+    gamma = _js_solve_packed(x, rhs)
+    beta, intercept = [], gamma[nx]
+    for i in range(nx):
+        b = gamma[i] / scale[i]
+        beta.append(b)
+        intercept -= b * mean[i]
+    beta = np.asarray(beta + [intercept])
+    fitted = np.full(rows, beta[-1])              # as v_compute: the intercept, then one predictor after the other
+    for i in range(nx):
+        fitted = fitted + np.asarray(cols[i]) * beta[i]
+    return fitted, beta
+
+
+def _js_solve_packed(x, rhs):
+    """MathUtils.solve after Group 1, transcribed (chol of the packed lower triangle, then the substitutions); a
+    pivot that is not positive gives NaN for every unknown. Works on copies."""
+    x, rhs = list(x), list(rhs)
+    m = len(rhs)
+    i_row = 0
+    for i in range(m):
+        if not x[i + i_row] > 0:
+            x[i + i_row] = float("nan")
+        pivot_diag = 1. / x[i + i_row]
+        j_row = i_row + i + 1
+        for j in range(i + 1, m):
+            pivot_row = pivot_diag * x[i + j_row]
+            k_row = i_row + i + 1
+            for k in range(i + 1, j + 1):
+                if k == j:
+                    x[k + j_row] -= pivot_row * x[i + k_row]
+                k_row += k + 1
+            for k in range(j + 1, m):
+                x[j + k_row] -= pivot_row * x[i + k_row]
+                k_row += k + 1
+            x[i + j_row] = pivot_row
+            j_row += j + 1
+        i_row += i + 1
+    i_diag = 0
+    for i in range(m):
+        if not x[i_diag] > 0:
+            return [float("nan")] * m
+        i_diag += i + 2
+    i_row = 0
+    for i in range(m):
+        for j in range(i):
+            rhs[i] -= rhs[j] * x[i_row + j]
+        i_row += i + 1
+    i_diag = 0
+    for i in range(m):
+        rhs[i] /= x[i_diag]
+        i_diag += i + 2
+    for i in range(m - 1, -1, -1):
+        j_row = 1 + ((i * (i + 5)) >> 1)
+        for j in range(i + 1, m):
+            rhs[i] -= rhs[j] * x[j_row]
+            j_row += j + 1
+    return rhs
+
+
+def _ridge_frame(offset, count, n=60, seed=20261118):
+    """n rows; every predictor is the offset plus a uniform number in [-1, 1]; target = 1 + 2 p0 + p1 - 3 p2 (as many
+    terms as predictors), as computed in floating point; `w` is a weight column."""
+    rng = np.random.default_rng(seed)
+    d = pd.DataFrame({c: offset + rng.uniform(-1., 1., n) for c in ("p0", "p1", "p2")})
+    predictors = ["p0", "p1", "p2"][:count]
+    d["target"] = 1. + d[predictors].to_numpy() @ np.array([2., 1., -3.][:count])
+    d["w"] = rng.uniform(.5, 2., n)
+    return d, predictors
+
+
+def _gpt27_frame():
+    """GPT27.RI's case: 8 rows, two predictors near 1e9."""
+    t = np.linspace(-1., 1., 8)
+    d = pd.DataFrame({"p0": 1e9 + t, "p1": 1e9 + np.sin(6. * t), "w": np.linspace(.5, 2., 8)})
+    d["target"] = 1. + 2. * d["p0"] + d["p1"]
+    return d, ["p0", "p1"]
+
+
+def _ridge_read(node_session, tmp_path, d, predictors, weight, alpha, suffix):
+    _node_open(node_session, _group1_fit_page(tmp_path, d, predictors, weight=weight, alpha=alpha, suffix=suffix))
+    vals = np.asarray(_read(node_session, "CDSAlias", ["fitted"], name="cdsFull")["data"]["fitted"], dtype=float)
+    got = np.asarray(_read(node_session, "ClientLinearFitter", [])["extra"]["parameters"], dtype=float)
+    return vals, got
+
+
+def _ridge_error(vals, d, predictors, weight, alpha):
+    """The largest deviation of the fitted values from the exact ones, as a fraction of the target's spread (inf for
+    no fit)."""
+    exact = _exact_ridge(d, predictors, weight, alpha)[1]
+    if not np.isfinite(vals).all():
+        return float("inf")
+    return float(np.max(np.abs(vals - exact)) / np.ptp(d["target"].to_numpy()))
+
+
+def _is_g3_p1_b(cases) -> bool:
+    """G3-P1-B, exact: on every case the page's fitted values are those of the transcription of the fit after
+    Group 3, and on at least one case that transcription is outside the tolerance (no fit, or wrong)."""
+    same, wrong = True, False
+    for vals, d, predictors, weight, alpha, offset in cases:
+        with np.errstate(all="ignore"):
+            pred = _group3_ridge_prediction(d, predictors, weight, alpha)[0]
+        same = same and bool(np.allclose(vals, pred, rtol=1e-12, atol=0, equal_nan=True))
+        wrong = wrong or _ridge_error(pred, d, predictors, weight, alpha) > _ridge_tolerance(offset)
+    return same and wrong
+
+
+@UNIT
+@pytest.mark.feature("STAT.linear_fit")
+def test_group5_exact_ridge_reference_and_prediction():
+    """No page: the exact reference equals numpy's least squares of the augmented rows [sqrt(w) X; sqrt(alpha) I] on
+    a well-conditioned case; with no row of positive weight its minimum is every coefficient 0 (and with alpha = 0
+    there is none). The transcription of the fit after Group 3 is right on that well-conditioned case, and gives no
+    fit on GPT27.RI's case (so the signature of the defect can be told from the right answer)."""
+    d, predictors = _ridge_frame(0., 2)
+    w = d["w"].to_numpy()
+    x = np.column_stack([d[predictors].to_numpy(), np.ones(len(d))])
+    aug = np.vstack([np.sqrt(w)[:, None] * x, np.sqrt(GPT27_ALPHA) * np.eye(3)])
+    target = np.concatenate([np.sqrt(w) * d["target"].to_numpy(), np.zeros(3)])
+    beta, fitted = _exact_ridge(d, predictors, "w", GPT27_ALPHA)
+    np.testing.assert_allclose(beta, np.linalg.lstsq(aug, target, rcond=None)[0], rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(fitted, x @ beta, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(_group3_ridge_prediction(d, predictors, "w", GPT27_ALPHA)[0], fitted,
+                               rtol=1e-12, atol=1e-12)
+    d0 = d.assign(w=0.)
+    np.testing.assert_array_equal(_exact_ridge(d0, predictors, "w", GPT27_ALPHA)[0], [0., 0., 0.])
+    assert _exact_ridge(d0, predictors, "w", 0.) is None
+    d, predictors = _gpt27_frame()
+    for weight in (None, "w"):
+        with np.errstate(all="ignore"):
+            assert np.isnan(_group3_ridge_prediction(d, predictors, weight, GPT27_ALPHA)[1]).all(), weight
+    assert _ridge_tolerance(-1e9) == _ridge_tolerance(1e9) > 0      # Group 5a (review finding F6)
+
+
+NO_POSITIVE_WEIGHT = dict(argnames="case", argvalues=["all_weights_zero", "no_row"])
+
+
+def _no_positive_weight_fit(node_session, tmp_path, case, alpha):
+    """The fit's coefficients with every weight 0 (8 rows) or without any row. Without rows the page computes no
+    fitted value and never runs the fit, so the fit is run directly."""
+    if case == "all_weights_zero":
+        d = pd.DataFrame({"p0": np.arange(8.), "target": 1. + 2. * np.arange(8.), "w": np.zeros(8)})
+        weight = "w"
+    else:
+        d = pd.DataFrame({"p0": np.zeros(0), "target": np.zeros(0)})
+        weight = None
+    _node_open(node_session, _group1_fit_page(tmp_path, d, ["p0"], weight=weight, alpha=alpha,
+                                              suffix=f"g5_{case}_{alpha}"))
+    got = np.asarray([float(v) for v in _eval(node_session, FIT_NOW)])
+    return d, got
+
+
+@NODE
+@pytest.mark.feature("STAT.linear_fit")
+@pytest.mark.parametrize(**NO_POSITIVE_WEIGHT)
+def test_ridge_fit_without_a_row_of_positive_weight_gives_zero_coefficients(node_session, tmp_path, case):
+    """With the ridge term and no row of positive weight, only the penalty is left, and its only minimum is every
+    coefficient 0. Before Group 3 the page gave 0; after Group 3 it gave NaN (the mean of the predictor was 0/0)."""
+    d, got = _no_positive_weight_fit(node_session, tmp_path, case, GPT27_ALPHA)
+    regression(len(got) == 2 and np.isnan(got).all(), f"G3-P1-A: the {case} fit gives {got}")
+    np.testing.assert_array_equal(got, [0., 0.])
+
+
+@NODE
+@pytest.mark.feature("STAT.linear_fit")
+@pytest.mark.parametrize(**NO_POSITIVE_WEIGHT)
+def test_control_no_row_of_positive_weight_without_ridge_gives_no_fit(node_session, tmp_path, case):
+    """G3-P1-A's control, right before and after the fix: without the ridge term every coefficient minimises the
+    function equally, so there is no fit."""
+    d, got = _no_positive_weight_fit(node_session, tmp_path, case, 0.)
+    assert len(got) == 2 and np.isnan(got).all(), got
+
+
+@NODE
+@pytest.mark.feature("STAT.linear_fit")
+@pytest.mark.parametrize("weight", [None, "w"], ids=["unweighted", "weighted"])
+def test_ridge_fit_of_two_predictors_near_1e9_equals_the_exact_answer(node_session, tmp_path, weight):
+    """GPT27.RI's case: 8 rows, two predictors near 1e9, alpha 0.25. The exact answer is finite (slopes about 1.97
+    and 1.03: the penalty moves the intercept to almost 0). After Group 3 the page gave no fit."""
+    d, predictors = _gpt27_frame()
+    vals, got = _ridge_read(node_session, tmp_path, d, predictors, weight, GPT27_ALPHA, f"g5_gpt27_{weight}")
+    regression(_is_g3_p1_b([(vals, d, predictors, weight, GPT27_ALPHA, 1e9)]),
+                 f"G3-P1-B: GPT27.RI's case ({weight}) gives {got}")
+    beta = _exact_ridge(d, predictors, weight, GPT27_ALPHA)[0]
+    assert _ridge_error(vals, d, predictors, weight, GPT27_ALPHA) <= _ridge_tolerance(1e9), (got, beta)
+    np.testing.assert_allclose(got[:-1], beta[:-1], rtol=1e-6, atol=0)
+
+
+@NODE
+@pytest.mark.feature("STAT.linear_fit")
+@pytest.mark.parametrize("offset", RIDGE_OFFSETS, ids=[f"offset_{o:.0e}" for o in RIDGE_OFFSETS])
+def test_ridge_fit_of_predictors_far_from_zero_equals_the_exact_answer(node_session, tmp_path, offset):
+    """Two and three predictors at the offset, 60 rows, alpha 1e-3, 0.25 and 10, with and without weights (12 pages).
+    The fitted values must equal the exact ones within _ridge_tolerance(offset) of the target's spread. After Group 3
+    the penalty of the intercept swamped the data: a wrong fit without a message from 1e6 on (a reviewer measured
+    0.5 % of the spread at 1e7 and more than the spread at 1e8 and 1e9), or no fit."""
+    cases, errors = [], []
+    for count in (2, 3):
+        d, predictors = _ridge_frame(offset, count)
+        for alpha in RIDGE_ALPHAS:
+            for weight in (None, "w"):
+                vals, got = _ridge_read(node_session, tmp_path, d, predictors, weight, alpha,
+                                        f"g5_{offset:.0e}_{count}_{alpha}_{weight}")
+                cases.append((vals, d, predictors, weight, alpha, offset))
+                errors.append((count, alpha, weight, _ridge_error(vals, d, predictors, weight, alpha)))
+    regression(_is_g3_p1_b(cases), f"G3-P1-B at offset {offset:g}: the worst error is "
+                                   f"{max(e[-1] for e in errors):.3g} of the spread")
+    bad = [e for e in errors if not e[-1] <= _ridge_tolerance(offset)]
+    assert not bad, (offset, _ridge_tolerance(offset), bad)
+
+
+def _negative_weight_frame():
+    """20 rows, one predictor; one weight is negative (-0.3), as signed weights such as sWeights can be."""
+    rng = np.random.default_rng(20261118)
+    d = pd.DataFrame({"p0": np.linspace(0., 3., 20) + 0.01 * rng.normal(size=20)})
+    d["target"] = 1. + 2. * d["p0"] + 0.1 * rng.normal(size=20)
+    d["w"] = rng.uniform(.5, 2., 20)
+    d.loc[7, "w"] = -0.3
+    return d, ["p0"]
+
+
+@NODE
+@pytest.mark.feature("STAT.linear_fit")
+def test_ridge_fit_with_a_negative_weight_equals_the_exact_answer(node_session, tmp_path):
+    """The Architect's decision of 2026-11-18 (G2 a): with the ridge term and a negative weight, the fit falls back to
+    the sums of Group 3, which give the exact answer of the function for such data near 0, as before Group 5. After
+    Group 5 the rotations took the square root of the negative weight, and the page gave no fit."""
+    d, predictors = _negative_weight_frame()
+    vals, got = _ridge_read(node_session, tmp_path, d, predictors, "w", GPT27_ALPHA, "g5a_negative")
+    regression(np.isnan(got).all() and np.isnan(vals).all(), f"F4: the fit with a negative weight gives {got}")
+    assert _ridge_error(vals, d, predictors, "w", GPT27_ALPHA) <= _ridge_tolerance(0.), (got,)
+
+
+@NODE
+@pytest.mark.feature("STAT.linear_fit")
+def test_control_fit_with_a_negative_weight_without_ridge_equals_the_exact_answer(node_session, tmp_path):
+    """F4's control, right before and after the fix: without the ridge term the sums are used, as always."""
+    d, predictors = _negative_weight_frame()
+    vals, got = _ridge_read(node_session, tmp_path, d, predictors, "w", 0., "g5a_negative_no_ridge")
+    assert _ridge_error(vals, d, predictors, "w", 0.) <= _ridge_tolerance(0.), (got,)
+
+
+
+def _tiny_predictor_frame():
+    """20 rows, one predictor of size about 1e-170 (its spread too). The penalty row of the ridge term is then about
+    0.5 / 1e-170 = 5e169, and the square of such a number (1e339) is beyond the largest double (1.8e308)."""
+    rng = np.random.default_rng(20261120)
+    t = np.linspace(0., 3., 20) + 0.01 * rng.normal(size=20)
+    d = pd.DataFrame({"p0": 1e-170 * t})
+    d["target"] = 1. + 2. * t + 0.1 * rng.normal(size=20)
+    return d, ["p0"]
+
+
+@NODE
+@pytest.mark.feature("STAT.linear_fit")
+def test_ridge_fit_whose_rotation_squares_overflow_equals_the_exact_answer(node_session, tmp_path):
+    """PHASE_5 Group 5b (review finding G5a-F6-P2, a permanent test for Group 5a's fix F6): with a predictor of about
+    1e-170 the rotations of the ridge fit meet numbers whose squares overflow; the length of the rotated pair is then
+    computed with Math.hypot. The fit must be finite and equal the exact answer within the usual tolerance. Without
+    that fallback the rotation divides by infinity and the fit is lost."""
+    d, predictors = _tiny_predictor_frame()
+    vals, got = _ridge_read(node_session, tmp_path, d, predictors, None, GPT27_ALPHA, "g5b_overflow")
+    assert np.isfinite(got).all() and np.isfinite(vals).all(), (got,)
+    assert _ridge_error(vals, d, predictors, None, GPT27_ALPHA) <= _ridge_tolerance(0.), (got,)
 
 # ST-D1: the fit's response and weight columns are not sent
 READ_SENT = r"""() => {
@@ -732,24 +1493,15 @@ def _is_st_d1(sent, r, column) -> bool:
 @pytest.mark.feature("STAT.linear_fit")
 @pytest.mark.parametrize("send,weight,column",[("none",None,"target"),("response","wA","wA")],
                          ids=["response_column","weight_column"])
-def test_signature_st_d1_a_fit_column_is_not_sent(node_session,tmp_path,send,weight,column):
-    """ST-D1: the column the fitter reads but nothing else shows is absent from the sent table, and reading the fitted
-    alias fails in CDSCompress.get_column with exactly this error."""
-    d, sent, r = _st_d1_state(node_session, tmp_path, send, weight, f"fit_d1_{column}")
-    assert "x" in sent and column not in sent, sent
-    assert _is_st_d1(sent, r, column), r
-
-
-@NODE
-@pytest.mark.feature("STAT.linear_fit")
-@pytest.mark.xfail(**STRICT, reason="ST-D1: a linear fit does not send its response column")
-def test_strict_a_fit_on_a_page_as_a_user_writes_it_equals_numpy(node_session,tmp_path):
-    """One predictor (no ST-D2), nothing else showing the response column."""
-    d, sent, r = _st_d1_state(node_session, tmp_path, "none", None, "fit_d1_strict")
-    known_defect(_is_st_d1(sent, r, "target"), "ST-D1: the fit's response column is not sent")
+def test_strict_a_fit_on_a_page_as_a_user_writes_it_equals_numpy(node_session,tmp_path,send,weight,column):
+    """One predictor (no ST-D2); nothing else on the page shows the response column (or, in the second case, the
+    weight column). PHASE_5 Group 4: the weight column is a case of its own."""
+    d, sent, r = _st_d1_state(node_session, tmp_path, send, weight, f"fit_d1_strict_{column}")
+    regression(_is_st_d1(sent, r, column), f"ST-D1: the fit's column {column} is not sent")
+    assert column in sent, sent
     assert r.get("ok"), r
     from RootInteractive.InteractiveDrawing.bokeh.headless.engine.node_session import decode
-    _values_equal(decode(r["result"])["data"]["fitted"], _fit_ref(d,["x"])[0])
+    _values_equal(decode(r["result"])["data"]["fitted"], _fit_ref(d,["x"],weight=weight)[0])
 
 
 def _fit_build_error(tmp_path, df, predictors, **kw):
@@ -770,13 +1522,6 @@ def _is_st_d3(err) -> bool:
 
 @NODE
 @pytest.mark.feature("STAT.linear_fit")
-def test_signature_st_d3_parameter_chosen_alias_variables_fail_the_build(tmp_path):
-    err = _fit_build_error(tmp_path, _df(), ["x"], parameter=True, suffix="varX_signature")
-    assert _is_st_d3(err), err
-
-
-@NODE
-@pytest.mark.feature("STAT.linear_fit")
 def test_control_st_d3_after_an_expression_alias_the_page_builds_and_follows_the_predictor(node_session,tmp_path):
     """ST-D3's control: the same page with an expression alias declared first builds (that alias sets `context`), and
     the fitted alias follows the predictor parameter (one predictor at a time, so ST-D2 does not apply)."""
@@ -790,11 +1535,10 @@ def test_control_st_d3_after_an_expression_alias_the_page_builds_and_follows_the
 
 @NODE
 @pytest.mark.feature("STAT.linear_fit")
-@pytest.mark.xfail(**STRICT, reason="ST-D3: parameter-chosen alias variables fail the build (bokehTools.py context)")
 def test_stat_client_fit_predictor_count_change_recomputes(node_session,tmp_path):
     d=_df()
     err=_fit_build_error(tmp_path,d,["x"],parameter=True,suffix="varX")
-    known_defect(_is_st_d3(err), "ST-D3: the page does not build")
+    regression(_is_st_d3(err), "ST-D3: the page does not build")
     assert err is None, err
     _node_open(node_session,_fit_page(tmp_path,d,["x"],parameter=True,suffix="varX"))
     before=_read(node_session,"CDSAlias",["fitted"],name="cdsFull")["data"]["fitted"]
@@ -811,8 +1555,7 @@ def test_stat_client_fit_predictor_count_change_recomputes(node_session,tmp_path
 @NODE
 @pytest.mark.feature("STAT.linear_fit")
 @pytest.mark.parametrize("predictors",[pytest.param(["x"],id="one_predictor"),
-                                       pytest.param(["x","z"],id="two_predictors",marks=pytest.mark.xfail(
-                                           **STRICT, reason="ST-D2: wrong fit with two or more predictors"))])
+                                       pytest.param(["x","z"],id="two_predictors")])
 def test_stat_client_fit_reacts_to_source_data_change(node_session,tmp_path,predictors):
     """Integration: uncompressed page (the mutation replaces a column of the plain ColumnDataSource cdsOrig)."""
     d=_df()

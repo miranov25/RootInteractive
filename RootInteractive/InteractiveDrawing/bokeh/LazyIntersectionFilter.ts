@@ -55,8 +55,11 @@ function decode_8(counter: Int32Array, out: any[]){
 
 // Adapt booleans from old interface
 function pack_booleans(values: any[], out: Int32Array | null){
-  if(out == null || out.length <= values.length / 32){
-    out = new Int32Array((values.length / 32) + 1)
+  // PHASE_5 group 8 (WG-D3): as many words of 32 rows as the other filters give, ceil(n / 32); before, n / 32 + 1
+  // words, one more when n is a multiple of 32
+  const words = Math.ceil(values.length / 32)
+  if(out == null || out.length !== words){
+    out = new Int32Array(words)
   } else {
     out.fill(0)
   }
@@ -127,12 +130,16 @@ export class LazyIntersectionFilter extends RIFilter {
   }
 
   resize_counts(new_length: number){
-    if(this.counts == null || (this._vectorize && this.counts.length < new_length*8) || (!this._vectorize && this.counts.length < new_length*32)){
-      if(this._vectorize){
-        return this.counts = new Int32Array(new_length*8)
-      } else {
-        return this.counts = new Int32Array(new_length*32)
+    // PHASE_5 group 8 (WG-D3): the counts grow keeping what the filters already counted; before, they were replaced
+    // by new, empty ones, so a filter with more words than the others (a text query switched on after other cuts)
+    // dropped those cuts, and removing them later lost rows
+    const size = this._vectorize ? new_length*8 : new_length*32
+    if(this.counts == null || this.counts.length < size){
+      const grown = new Int32Array(size)
+      if(this.counts != null){
+        grown.set(this.counts)
       }
+      this.counts = grown
     }
     return this.counts
   }
@@ -181,16 +188,18 @@ export class LazyIntersectionFilter extends RIFilter {
           if(this.old_values.length <= x){
             this.old_values.length = x+1
           }
-          let values_bits = filters[x].as_bits(this._old_old_values)
+          // PHASE_5 Batch 1 (WG-D2): no shared output buffer - a filter caches the array it returns, and this
+          // filter keeps it as old_values[x]; a reused buffer made a later move compare an array with itself
+          let values_bits = filters[x].as_bits(null)
           if(values_bits == null){
-            values_bits = pack_booleans(filters[x].v_compute(), this._old_old_values)
+            values_bits = pack_booleans(filters[x].v_compute(), null)
           }
           const counts = this.resize_counts(values_bits.length)
           if(this._vectorize){
               if(filters[x].invert){
-                this._changed_values ||= from_bits_8(values_bits, this.old_values[x], counts)
+                this._changed_values = from_bits_8(values_bits, this.old_values[x], counts) || this._changed_values
               } else {
-                this._changed_values ||= from_bits_8(this.old_values[x], values_bits, counts)
+                this._changed_values = from_bits_8(this.old_values[x], values_bits, counts) || this._changed_values
               }
               [this._old_old_values, this.old_values[x]] = [this.old_values[x], values_bits]
           } else {
@@ -205,11 +214,11 @@ export class LazyIntersectionFilter extends RIFilter {
           const counts = this.counts
           if(this._vectorize){
               if(filters[x].invert){
-                this._changed_values ||= from_bits_8(null, this.old_values[x], counts)
+                this._changed_values = from_bits_8(null, this.old_values[x], counts) || this._changed_values
               } else {
-                this._changed_values ||= from_bits_8(this.old_values[x], null, counts)
+                this._changed_values = from_bits_8(this.old_values[x], null, counts) || this._changed_values
               }
-              this.old_values[x]?.fill(-1)
+              this.old_values[x] = null       // PHASE_5 Batch 1 (WG-D2): the array belongs to the filter's cache
           } else {
             const l = this.counts.length
             for(let i=0; i < l; i++){
@@ -217,10 +226,10 @@ export class LazyIntersectionFilter extends RIFilter {
               counts[i] -= 1
               counts[i] += old_values[i >> 5] & mask ? 1 : 0
               this._changed_values ||= (!!old_count !== !!counts[i])
-              old_values[i >> 5] |= mask
               mask = mask << 1
               if (mask === 0) mask = 1
-            }   
+            }
+            this.old_values[x] = null       // PHASE_5 Batch 1 v0.2 (review C2): the array belongs to the filter's cache
           }         
         }
     }
@@ -233,6 +242,11 @@ export class LazyIntersectionFilter extends RIFilter {
         return cached_vector
     }
     this.update_counts()
+    const n_rows = this.row_count()
+    if(this.counts == null){
+      // PHASE_5 Batch 1 (WG-D1): no filter is active yet (a toggleable range alone, disabled): every row is selected
+      this.resize_counts(Math.ceil((n_rows ?? 0) / 32))
+    }
     let new_vector: boolean[] = this.cached_vector
     if (new_vector == null){
         new_vector = this._vectorize ? Array(this.counts.length * 4).fill(false) : Array(this.counts.length).fill(false)
@@ -246,9 +260,33 @@ export class LazyIntersectionFilter extends RIFilter {
           new_vector[i] = !this.counts[i]
       }
     }
+    if(n_rows != null){
+      // PHASE_5 Batch 1 v0.2 (review C1): the counts have room for a multiple of 32 rows; the room after the last row
+      // is not a row (it was selected when no filter, or only an inverted filter, excluded it)
+      for(let i=n_rows; i < new_vector.length; i++){
+        new_vector[i] = false
+      }
+    }
     this.cached_vector = new_vector
     this.changed_booleans = false
     return new_vector
+  }
+
+  // PHASE_5 Batch 1 v0.2 (review C1): the number of rows of the table the filters select from (null: not known);
+  // filters on tables of different lengths cannot be intersected
+  public row_count(): number | null {
+    let n: number | null = null
+    for(const f of this.filters as any[]){
+      const m = f.source != null ? f.source.get_length() : (typeof f.row_count === "function" ? f.row_count() : null)
+      if(m == null){
+        continue
+      }
+      if(n != null && m !== n){
+        throw new Error("LazyIntersectionFilter: its filters select from tables of different lengths (" + n + " and " + m + " rows)")
+      }
+      n = m
+    }
+    return n
   }
 
   public get_indices(): number[] {
