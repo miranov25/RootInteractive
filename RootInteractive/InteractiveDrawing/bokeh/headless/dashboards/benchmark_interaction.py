@@ -4,28 +4,46 @@ In plain words. A "slider move" is: the user changes a selection, and every figu
 module holds what the benchmark's tests use:
 
 - the JavaScript that times a slider move in Chromium until every changed figure is drawn again, in Node until every
-  drawn column is recomputed, and the first computation;
+  column drawn in the shown tab is recomputed, and the first computation;
 - the statistics: mean, median and MAD (the median of the absolute deviations from the median) of the times, and the
   straight line t(N) = a + b*N through the smallest and the largest size, quoted at 10^7 rows (the Architect's
   decision of 2026-11-30: run about 10^6 and extrapolate, 10^7 only on demand);
-- how many moves: 4 + 10^5/rows, rounded (the Architect, 2026-12-01: fewer repeats where one move takes longer);
-- the results file test_logs/benchmark_interaction.tsv (one line per result) and its baselines;
+- how many moves: 4 + 10^5/rows, rounded (the Architect, 2026-12-01: fewer repeats where one move takes longer), after
+  3 warm-up moves when a move takes under 0.5 s, else 1 (review of stage 0 v0.1, O1: the first two moves are slower);
+- the results file test_logs/benchmark_interaction.tsv (every run, one line per result) and the tracked baseline file
+  headless/benchmark_baseline_alma2.tsv (only accepted alma2 baselines, committed; review C1, C5 and the Architect's
+  decision D4a of 2026-12-01);
 - the gates (the Architect's decisions of 2026-11-29: not slower than today, the 1-second target at 10^7 rows, pages
-  without a grid not slower than the alma2 baseline measured by this test itself).
+  without a grid not slower than the alma2 baseline). All gates are judged in Chromium; Node's times are reported only
+  (decision D3a, 2026-12-01: Node runs Bokeh inside a page emulation where a global name looked up in a hot loop costs
+  about 20 times more, so its times say more about the emulation than about RootInteractive).
 
-"Drawn again" (review condition C1). Each plot view's actual canvas paint is wrapped. At every paint after a move,
-the wrapper compares each scatter's drawn y values (`glyph._y`) with its source's current column after the glyph's
-transform. The first paint where they agree is that plot's "correct paint". A move ends when every plot whose data
-changed has had its correct paint; the time is the latest correct paint. A paint held back makes the time longer; a
-plot never drawn with the new data never ends, and the move is INVALID (timeout).
+"Drawn again" (review conditions C1, C2 of stage 0 v0.1). Each shown plot view's actual canvas paint is wrapped.
+- The values: at every paint after a move, each glyph with a y column has its drawn y values (`glyph._y`) compared
+  with its source's current column after the glyph's transform. The first paint where they agree is that plot's
+  "correct paint". This finds the plots whose data changed, and a plot never drawn with the new data.
+- The canvas: a checksum of every shown plot's canvas is taken after every paint during the move; the time of the
+  last paint that changed a canvas counts. Values alone do not show the final picture: on the template's 2-D tab a
+  plot is painted again about 200 ms after its y values are right, with the same ranges and y values but different
+  pixels, and the coloured histogram cells (Bokeh Quad) have no y column at all (measured 2026-12-01).
+- A move ends when every plot whose values changed has had its correct paint and no canvas changed for a quiet time
+  (the larger of 400 ms and half the move so far; not counted). The time is the latest of those paints. A paint held
+  back makes the time longer; a plot never drawn with the new data never ends, and the move is INVALID (timeout). A
+  move after which no plot changed, by value or by canvas, within 3 s gives no time (INVALID), never 0 ms. The
+  plots whose values changed are looked for at every frame, not only the first: on the template's tabs a plot's new
+  values can arrive frames after the slider was set.
+- The checksums cost about 1 ms per paint of a 640 x 250 plot, inside the measured time, the same in every run.
+- Canvas checksums are used only to find the last change, never compared with an expected picture: on the template's
+  tabs the pixels differ from one visit of a slider position to the next, although the values are the same.
 
 Only the shown tab. RootInteractive computes and draws only the figures of the active tab (the Architect,
-2026-12-01). The Node move and the first computation therefore read only the columns drawn in the active tab
+2026-12-01). The Node move and the first computation therefore read only the columns of the glyphs in the active tab
 (SHOWN_JS): a figure in a hidden tab is computed when its tab is opened, and is not part of a slider move.
 """
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import os
 import platform
@@ -38,42 +56,69 @@ TARGET_ROWS = 10_000_000          # the quoted target size (the Architect, 2026-
 TARGET_SECONDS = 1.0
 NOT_SLOWER_FACTOR, NOT_SLOWER_MS = 1.2, 20.0   # T1 (2026-11-29): median <= today's; mean <= 1.2 x today's + 20 ms
 PLAIN_FACTOR = 1.2                # pages without a grid: median <= 1.2 x the alma2 baseline's median + one frame
-STABILITY = 0.15                  # review condition C4: a MAD above 15 % of the median -> INVALID, measured once more
-FRAME_MS = 17.0                   # ... unless the MAD is within one animation frame (16.7 ms): drawn times come in frames
-WARMUP, PROFILED = 1, 2           # one warm-up move; the CPU profile: 2 moves, at the largest size of the run only
+STABILITY = 0.15                  # review C4: a MAD, or mean minus median, above 15 % of the median -> INVALID, once more
+FRAME_MS = 17.0                   # ... unless it is within one animation frame (16.7 ms): drawn times come in frames
+WARMUP_FAST, WARMUP_SLOW, WARMUP_LIMIT_MS = 3, 1, 500.0  # warm-up moves: 3 when the first move takes under 0.5 s
+PROFILED = 2                      # the CPU profile: 2 moves, at the largest size of the run only
 MOVES_BASE, MOVES_ROWS = 4, 100_000  # timed moves per point: 4 + 10^5/rows, rounded (the Architect, 2026-12-01)
 LINEARITY = 0.15                  # the middle size must lie on the line through the outer two, within 15 % or a frame
+QUIET_MS = 400.0                  # no canvas change for max(400 ms, half the move so far) ends a move (not counted)
+NOCHANGE_MS = 3000.0              # "no shown plot changed" only after 3 s without any change of value or canvas
+# The way a move is measured. Baselines are compared only with results of the same method (review C5, P2-3).
+METHOD = "move-v2: warm-up 3 below 0.5 s else 1; 4+1e5/rows moves; shown tab only; end at the last value or canvas change"
 # The sizes (the Architect, 2026-12-01: three linearly spaced points; a fast default, a critical level before a merge,
 # 10^7 only on demand). RI_BENCHMARK_LEVEL picks one; RI_BENCHMARK_ROWS (comma separated) overrides the sizes.
 LEVELS = {"fast": [50_000, 100_000, 150_000], "critical": [200_000, 600_000, 1_000_000], "1e7": [TARGET_ROWS]}
 NODE_ALL_SIZES = {"fast", "1e7"}  # at the critical level Node is measured at the smallest size only (run time)
+# The pages measured. TXY and TXYZ are the template with weights shown on its own 2-D and 3-D histogram tabs
+# (decision D1a, 2026-12-01). At 10^7 rows today's grid is left out unless named (review C8: it may not fit in memory).
+CASES = ["G", "P", "TXY", "TXYZ", "N"]
+TAB = {"TXY": "histoXY", "TXYZ": "histoXYZ"}
+PAGES_WITHOUT_GRID = ["P", "TXY", "TXYZ"]
 TSV_COLUMNS = ["date", "commit", "branch", "code_id", "machine", "cpu", "cores", "versions", "baseline", "backend",
-               "case", "rows", "measurement", "n", "median_ms", "p95_ms", "status", "note", "mean_ms", "mad_ms"]
-# p95_ms is filled only by the first runs (20 moves each, before 2026-12-01 evening): with 4 to 6 moves it means nothing
+               "case", "rows", "measurement", "n", "median_ms", "p95_ms", "status", "note", "mean_ms", "mad_ms",
+               "method", "run_status", "shown_tab"]
+# p95_ms is filled only by the first runs (20 moves each, 2026-12-01): with 4 to 6 moves it means nothing
 
 # --------------------------------------------------------------------------------------------- JavaScript, Chromium
+SHOW_TAB_JS = r"""async (title) => {
+  // show the figure tab `title` (in the Tabs or LazyTabs that has it), then wait for the page to draw it
+  const t = [...Bokeh.documents[0]._all_models.values()].find(m => m.properties && 'tabs' in m.properties
+      && 'active' in m.properties && m.tabs.some(p => p.title === title));
+  if (!t) return -1;
+  t.active = t.tabs.findIndex(p => p.title === title);
+  for (let i = 0; i < 10; i++) await new Promise(r => requestAnimationFrame(() => r()));
+  await new Promise(r => setTimeout(r, 300));
+  return t.active; }"""
+
 INSTALL_JS = r"""() => {
-  // wrap every displayed plot's canvas paint; see the module text ("Drawn again")
-  const B = window.__riBench = {t0: 0, plots: [], holdMs: 0, freeze: null};
+  // wrap every shown plot's canvas paint; see the module text ("Drawn again")
+  const B = window.__riBench = {t0: 0, plots: [], holdMs: 0, freeze: null, tracking: false, lastChange: 0};
   const same = (a, b) => { if (!a || !b || a.length !== b.length) return false;
     for (let i = 0; i < a.length; i++) { const x = a[i], y = b[i];
       if (!(x === y || (x !== x && y !== y))) return false; }
     return true; };
   const expected = (c) => { const col = c.src.get_column(c.field); if (col == null) return null;
     return c.tr ? c.tr.v_compute(col) : col; };
-  B.same = same; B.expected = expected;
+  const hash = (pv) => { const cv = pv.canvas_view.primary.canvas;
+    const d = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data; let h = 2166136261;
+    for (let i = 0; i < d.length; i += 3) { h ^= d[i]; h = Math.imul(h, 16777619); } return h >>> 0; };
+  B.same = same; B.expected = expected; B.hash = hash;
   const views = [...Bokeh.index.query(v => v.model.type === 'Figure' || v.model.type === 'Plot')];
   for (const pv of views) {
     // only figures visible on screen: a figure in a hidden tab is (rightly) drawn again only when its tab is shown
     if (!pv.is_displayed || !pv.el || getComputedStyle(pv.el).visibility === 'hidden') continue;
-    const checks = [];
+    const checks = []; let unwatched = 0;
     for (const r of pv.computed_renderer_views) {
-      if (r.model.type !== 'GlyphRenderer' || !r.glyph || !r.glyph._y) continue;
+      if (r.model.type !== 'GlyphRenderer' || !r.glyph) continue;
       const y = r.model.glyph.y;
-      if (y && typeof y.field === 'string') checks.push({r, field: y.field, tr: y.transform || null, src: r.model.data_source});
+      if (r.glyph._y && y && typeof y.field === 'string')
+        checks.push({r, field: y.field, tr: y.transform || null, src: r.model.data_source});
+      else unwatched += 1;
     }
-    if (!checks.length) continue;
-    const rec = {pv, checks, correct: null, snap: null, name: pv.model.title ? pv.model.title.text : pv.model.id};
+    if (!checks.length && !unwatched) continue;
+    const rec = {pv, checks, canvas: true, novalue: checks.length === 0, correct: null, snap: null, hash: 0, hash0: 0,
+                 name: pv.model.title ? pv.model.title.text : pv.model.id};
     rec.ok = () => checks.every(c => same(c.r.glyph._y, expected(c)));
     const orig = pv._actual_paint.bind(pv);
     pv._actual_paint = function () {
@@ -81,8 +126,19 @@ INSTALL_JS = r"""() => {
       if (B.t0 && B.holdMs && !rec.held) {               // self-check S2a: the paint is held back
         rec.held = true; const end = performance.now() + B.holdMs; while (performance.now() < end) {}
       }
+      if (B.t0 && B.deferMs && rec.novalue) {             // self-check S2c: a canvas change put off
+        const t0 = B.t0;
+        if (!rec.deferUntil) rec.deferUntil = performance.now() + B.deferMs;
+        if (performance.now() < rec.deferUntil) {
+          if (!rec.deferTimer) rec.deferTimer = setTimeout(() => {
+            B.deferredAt = performance.now() - t0; pv._actual_paint(); }, rec.deferUntil - performance.now() + 1);
+          return;
+        }
+      }
       const out = orig();
-      if (B.t0 && rec.correct === null && rec.ok()) rec.correct = performance.now();
+      const now = performance.now();
+      if (B.t0 && rec.checks.length && rec.correct === null && rec.ok()) rec.correct = now;
+      if (B.tracking && rec.canvas) { const h = hash(pv); if (h !== rec.hash) { rec.hash = h; B.lastChange = now; } }
       return out;
     };
     B.plots.push(rec);
@@ -93,30 +149,50 @@ INSTALL_JS = r"""() => {
 STATE_JS = r"""() => window.__riBench.plots.map(p => p.checks.map(c => Array.from(c.r.glyph._y)))"""
 
 MOVE_JS = r"""async ([range, timeoutMs]) => {
-  // one slider move in Chromium, timed from the value set until every changed plot has its correct paint
+  // one slider move in Chromium, timed from the value set until drawn again (module text)
   const B = window.__riBench;
   const slider = [...Bokeh.documents[0]._all_models.values()].find(m => m.type === 'RangeSlider');
   const frame = () => new Promise(r => requestAnimationFrame(() => r()));
-  for (const p of B.plots) { p.snap = p.checks.map(c => Array.from(c.r.glyph._y)); p.correct = null; p.held = false; }
+  for (const p of B.plots) {
+    p.snap = p.checks.map(c => Array.from(c.r.glyph._y)); p.correct = null; p.held = false;
+    p.deferUntil = 0; p.deferTimer = null;
+    if (p.canvas) p.hash = p.hash0 = B.hash(p.pv);       // before the clock starts: not counted
+  }
   await frame(); await frame();
+  B.lastChange = 0; B.tracking = true;
   B.t0 = performance.now();
   slider.value = range;
-  let changed = null;
-  while (performance.now() - B.t0 < timeoutMs) {
+  const t0 = B.t0;
+  // the plots whose values changed: checked at every frame, since a plot's new values can arrive frames later
+  const changed = new Set(); let done = false;
+  while (performance.now() - t0 < timeoutMs) {
     await frame();
-    if (changed === null) changed = B.plots.filter(p => p.checks.some((c, i) => !B.same(p.snap[i], B.expected(c))));
-    if (changed.every(p => p.correct !== null)) break;
+    for (const p of B.plots) if (!changed.has(p) && p.checks.length
+                                 && p.checks.some((c, i) => !B.same(p.snap[i], B.expected(c)))) changed.add(p);
+    if (![...changed].every(p => p.correct !== null)) continue;
+    const last = Math.max(t0, B.lastChange, ...[...changed].map(p => p.correct));
+    const quiet = changed.size || B.lastChange ? Math.max(QUIET_MS, 0.5 * (last - t0)) : NOCHANGE_MS;
+    if (performance.now() - last >= quiet) { done = true; break; }
   }
-  const t0 = B.t0; B.t0 = 0;
-  const late = changed.filter(p => p.correct === null).map(p => p.name);
-  const ms = late.length ? NaN : Math.max(0, ...changed.map(p => p.correct - t0));
-  return {ms, changed: changed.length, plots: B.plots.length, late};
-}"""
+  const changedList = [...changed];
+  B.t0 = 0; B.tracking = false;
+  let late = [];
+  if (!done) { late = changedList.filter(p => p.correct === null).map(p => p.name);
+               if (!late.length) late = ['(a canvas kept changing until the timeout)']; }
+  const canvasChanged = B.plots.filter(p => p.canvas && B.hash(p.pv) !== p.hash0).length;
+  const nChanged = changedList.length;
+  let ms = Math.max(0, B.lastChange ? B.lastChange - t0 : 0, ...changedList.map(p => p.correct - t0));
+  let reason = '';
+  if (!done) { ms = NaN; reason = 'not drawn again before the timeout'; }
+  else if (nChanged === 0 && canvasChanged === 0) { ms = NaN; reason = 'no shown plot changed'; }
+  return {ms, changed: nChanged, canvas_changed: canvasChanged, plots: B.plots.length,
+          novalue_plots: B.plots.filter(p => p.novalue).length, late, reason};
+}""".replace("NOCHANGE_MS", str(NOCHANGE_MS)).replace("QUIET_MS", str(QUIET_MS))
 
 # The glyph renderers drawn in the shown tab (module text, "Only the shown tab"): every figure, except those inside a
 # panel of a Tabs or LazyTabs that is not its active one. The layout is followed through child, children and tabs
-# only. The Chromium test checks that these are exactly the renderers Chromium draws.
-SHOWN_JS = r"""const riShown = () => {
+# only. The Chromium test checks that these figures are exactly the plots Chromium shows.
+SHOWN_JS = r"""const riShownFigs = () => {
   const all = [...Bokeh.documents[0]._all_models.values()];
   const isFig = m => m.type === 'Figure' || m.type === 'Plot';
   const figs = (m, acc) => {
@@ -129,20 +205,31 @@ SHOWN_JS = r"""const riShown = () => {
   // tabs and active
   for (const t of all) if (t.properties && 'tabs' in t.properties && 'active' in t.properties)
     t.tabs.forEach((p, i) => { if (i !== t.active) figs(p, hidden); });
+  return all.filter(f => isFig(f) && !hidden.has(f) && f.renderers.some(r => r.type === 'GlyphRenderer')); };
+const riShownColumns = () => {
+  // every (source, column) a shown glyph draws: y, x, top, bottom, left, right, colours, ...
   const out = [];
-  for (const f of all) if (isFig(f) && !hidden.has(f)) for (const r of f.renderers)
-    if (r.type === 'GlyphRenderer' && r.glyph.y && typeof r.glyph.y.field === 'string') out.push(r);
-  return out; };"""
+  for (const f of riShownFigs()) for (const r of f.renderers) {
+    if (r.type !== 'GlyphRenderer') continue;
+    for (const k of Object.keys(r.glyph.properties)) { const v = r.glyph[k];
+      if (v && typeof v.field === 'string') out.push([r.data_source, v.field]); }
+  }
+  return out; };
+const riRead = (s, f) => {
+  // a table that thins its source's rows for drawing (DownsamplerCDS) updates when a plot view asks; Node has no
+  // views, so it is asked here, as the view would
+  if (s._needs_update && typeof s.update === 'function') s.update();
+  return s.get_column(f); };"""
 
-SHOWN_COUNT_JS = "() => { " + SHOWN_JS + " return riShown().length; }"
+SHOWN_COUNT_JS = "() => { " + SHOWN_JS + " return [riShownFigs().length, riShownColumns().length]; }"
 
 FIRST_JS = "() => { " + SHOWN_JS + r"""
   // the first computation: every histogram marked out of date, then every column drawn in the shown tab read
   const ms = [...Bokeh.documents[0]._all_models.values()];
-  const cols = riShown();
+  const cols = riShownColumns();
   const t0 = performance.now();
   for (const m of ms) if (m.type === 'HistoNdCDS') m.change_selection();
-  for (const r of cols) r.data_source.get_column(r.glyph.y.field);
+  for (const [s, f] of cols) riRead(s, f);
   return performance.now() - t0;
 }"""
 
@@ -163,28 +250,53 @@ INJECT_DELAY_JS = r"""(ms) => {
   }
 }"""
 
+DEFER_CANVAS_JS = r"""(ms) => { window.__riBench.deferMs = ms; window.__riBench.deferredAt = null; }"""
+
+HEAP_JS = r"""() => performance.memory ? performance.memory.usedJSHeapSize / 1048576 : null"""
+
 # ---------------------------------------------------------------------------------------------- JavaScript, Node
-NODE_MOVE_JS = "([range]) => { " + SHOWN_JS + r"""
-  // one slider move in Node: the value set, then every column drawn in the shown tab read (the computation only)
+NODE_SHOW_TAB_JS = r"""(title) => {
+  const t = [...Bokeh.documents[0]._all_models.values()].find(m => m.properties && 'tabs' in m.properties
+      && 'active' in m.properties && m.tabs.some(p => p.title === title));
+  if (!t) return -1; t.active = t.tabs.findIndex(p => p.title === title); return t.active; }"""
+
+NODE_MOVE_JS = "async ([range]) => { " + SHOWN_JS + r"""
+  // one slider move in Node: the value set, one timer tick for RootInteractive to take the change in (in Node it
+  // applies a new selection after the assignment returns: read at once, the columns are still the old ones), then
+  // every column drawn in the shown tab read (the computation only)
   const ms = [...Bokeh.documents[0]._all_models.values()];
   const slider = ms.find(m => m.type === 'RangeSlider');
-  const cols = riShown();
+  const cols = riShownColumns();
   const t0 = performance.now();
   slider.value = range;
-  for (const r of cols) r.data_source.get_column(r.glyph.y.field);
+  await new Promise(r => setTimeout(r, 0));
+  for (const [s, f] of cols) riRead(s, f);
   return performance.now() - t0;
 }"""
 
+NODE_CHANGED_JS = "async ([range]) => { " + SHOWN_JS + r"""
+  // not timed: how many shown columns change in a move (a Node move that changes nothing measures nothing)
+  const slider = [...Bokeh.documents[0]._all_models.values()].find(m => m.type === 'RangeSlider');
+  const cols = riShownColumns();
+  const sig = () => cols.map(([s, f]) => { const c = riRead(s, f); if (!c) return 'null'; let h = 0;
+    for (let i = 0; i < c.length; i++) { const v = +c[i]; h = (Math.imul(h, 31) + (v === v ? Math.round(v * 1e6) : 7)) | 0; }
+    return c.length + ':' + h; });
+  const before = sig(); slider.value = range; await new Promise(r => setTimeout(r, 0)); const after = sig();
+  return before.filter((b, i) => b !== after[i]).length; }"""
+
 NODE_FIRST_JS = "() => { " + SHOWN_JS + r"""
-  const cols = riShown(); const t0 = performance.now();
-  for (const r of cols) r.data_source.get_column(r.glyph.y.field);
+  const cols = riShownColumns(); const t0 = performance.now();
+  for (const [s, f] of cols) riRead(s, f);
   return performance.now() - t0; }"""
 
 NODE_SLIDER_JS = r"""() => { const s = [...Bokeh.documents[0]._all_models.values()].find(m => m.type === 'RangeSlider');
   return [s.start, s.end, s.value]; }"""
 
+SLIDER_TITLE_JS = r"""() => { const s = [...Bokeh.documents[0]._all_models.values()].find(m => m.type === 'RangeSlider');
+  return s.title || ''; }"""
 
-# ---------------------------------------------------------------------------------------------- statistics
+
+# ---------------------------------------------------------------------------------------------- what is run
 def level() -> str:
     name = os.environ.get("RI_BENCHMARK_LEVEL", "fast")
     if name not in LEVELS:
@@ -203,6 +315,20 @@ def node_sizes() -> list:
     return s if os.environ.get("RI_BENCHMARK_ROWS") or level() in NODE_ALL_SIZES else s[:1]
 
 
+def case_skip(case: str, rows: int):
+    """The reason a page is not measured at this size, or None. RI_BENCHMARK_CASES (comma separated) names the pages
+    of a run; without it, today's grid is left out at 10^7 rows (review C8: about 450 bytes per row in histograms)."""
+    given = os.environ.get("RI_BENCHMARK_CASES")
+    if case == "N":
+        return "the new way (one 4-dimension histogram) exists only from PHASE_5_3 stage 2"
+    if given and case not in [c.strip() for c in given.split(",")]:
+        return f"not among RI_BENCHMARK_CASES={given}"
+    if not given and case == "G" and rows >= TARGET_ROWS:
+        return "today's grid at 10^7 rows needs several GB of histogram arrays; name it in RI_BENCHMARK_CASES to run it"
+    return None
+
+
+# ---------------------------------------------------------------------------------------------- statistics
 def linearity(points) -> tuple:
     """Three or more (rows, ms) points: does the middle one lie on the straight line through the outer two, within
     15 % or one animation frame? Returns (linear, note). Fewer than three points: (True, 'not checked')."""
@@ -223,21 +349,60 @@ def moves(rows: int) -> int:
     return MOVES_BASE + int(MOVES_ROWS / rows + 0.5)
 
 
-def summary(values) -> dict:
+def warmups(first_ms: float) -> int:
+    """How many warm-up moves, the first included: 3 when the first one took under 0.5 s, else 1 (review O1: the
+    first two moves of a fast page are 20 to 70 % slower; for a slow move the difference is lost in the move)."""
+    return WARMUP_FAST if first_ms == first_ms and first_ms < WARMUP_LIMIT_MS else WARMUP_SLOW
+
+
+def _stats(v) -> dict:
+    """Mean, median and MAD of one series, and its two stability checks (review C4): the MAD within 15 % of the median
+    or within one frame; the mean within 15 % of the median or within one frame (one slow move)."""
+    med = statistics.median(v)
+    mad = statistics.median(abs(x - med) for x in v)
+    mean = statistics.fmean(v)
+    spread, skew = mad / max(med, 1e-9), (mean - med) / max(med, 1e-9)
+    return {"median": med, "mad": mad, "mean": mean, "spread": spread, "skew": skew, "max": max(v),
+            "steady": spread <= STABILITY or mad <= FRAME_MS,
+            "no_tail": abs(skew) <= STABILITY or abs(mean - med) <= FRAME_MS}
+
+
+def summary(values, positions=None) -> dict:
     """Mean, median and MAD of the times (MAD: the median of the absolute deviations from the median, in ms), and the
-    stability check of review condition C4: a MAD above 15 % of the median and above one animation frame (17 ms, the
-    step in which a drawn time comes) makes the result INVALID; the series is then measured once more."""
+    stability check of review condition C4: the result is INVALID (the series is then measured once more) when the MAD
+    is above 15 % of the median and above one animation frame (17 ms, the step in which a drawn time comes), or when
+    the mean and the median differ by as much (one slow move among 4, which the MAD does not see).
+
+    With `positions` (the slider position each move went to, R0 or R1), the moves to each position are taken as their
+    own series: they are two different states and may take different times (the template's moves back to the full
+    range are slower than those to the middle range). Then the median is the average of the two positions' medians
+    (the time of an average move, whatever the number of moves to each), the mean the average of their means, the MAD
+    the larger of the two, and both checks are made for each position."""
     v = [float(x) for x in values]
     finite = [x for x in v if x == x]
     if len(finite) < len(v) or not v:
         return {"n": len(finite), "mean_ms": float("nan"), "median_ms": float("nan"), "mad_ms": float("nan"),
-                "status": "INVALID", "note": f"{len(v) - len(finite)} move(s) not drawn again before the timeout"}
-    med = statistics.median(v)
-    mad = statistics.median(abs(x - med) for x in v)
-    spread = mad / max(med, 1e-9)
-    status = "VALID" if spread <= STABILITY or mad <= FRAME_MS else "INVALID"
-    return {"n": len(v), "mean_ms": statistics.fmean(v), "median_ms": med, "mad_ms": mad, "status": status,
-            "note": f"MAD {100 * spread:.0f}% of the median"}
+                "status": "INVALID", "note": f"{len(v) - len(finite)} move(s) without a time (not drawn again, or no "
+                                             f"plot changed)"}
+    groups = {}
+    for x, pos in zip(v, positions or []):
+        groups.setdefault(pos, []).append(x)
+    if positions and len(groups) > 1 and all(len(g) >= 2 for g in groups.values()):
+        per = {pos: _stats(g) for pos, g in sorted(groups.items())}
+        med = statistics.fmean(st["median"] for st in per.values())
+        mean = statistics.fmean(st["mean"] for st in per.values())
+        mad = max(st["mad"] for st in per.values())
+        ok = all(st["steady"] and st["no_tail"] for st in per.values())
+        note = "; ".join(f"{pos} median {st['median']:.1f} ms, MAD {100 * st['spread']:.0f}%, mean {100 * st['skew']:+.0f}%"
+                         + ("" if st["no_tail"] else f", a slow move: {st['max']:.1f} ms") for pos, st in per.items())
+        return {"n": len(v), "mean_ms": mean, "median_ms": med, "mad_ms": mad, "status": "VALID" if ok else "INVALID",
+                "note": note, "by_position": {pos: {k: st[k] for k in ("median", "mean", "mad")} for pos, st in per.items()}}
+    st = _stats(v)
+    note = f"MAD {100 * st['spread']:.0f}% of the median, mean {100 * st['skew']:+.0f}%"
+    if not st["no_tail"]:
+        note += f"; a slow move: {st['max']:.1f} ms"
+    return {"n": len(v), "mean_ms": st["mean"], "median_ms": st["median"], "mad_ms": st["mad"],
+            "status": "VALID" if st["steady"] and st["no_tail"] else "INVALID", "note": note}
 
 
 def extrapolate(t_small: float, n_small: int, t_large: float, n_large: int, n_target: int = TARGET_ROWS) -> dict:
@@ -251,15 +416,22 @@ def extrapolate(t_small: float, n_small: int, t_large: float, n_large: int, n_ta
     return {"a_ms": a, "b_ms_per_row": b, "projected_ms": t, "status": status}
 
 
-def target_verdict(median: dict, mean: dict, seconds: float = TARGET_SECONDS) -> str:
-    """The 1-second target at 10^7 rows from the projections of the median and of the mean: BELOW TARGET (both
-    below), ABOVE TARGET (both above), INCONCLUSIVE (they straddle it, or either is INCONCLUSIVE)."""
+def frame_resolution(n_small: int, n_large: int, n_target: int = TARGET_ROWS) -> float:
+    """How far one frame (17 ms) more or less at the largest size moves the projection at n_target: a Chromium time
+    comes in frames (review P2-6). 1.7 s at the fast level, 0.2 s at the critical level."""
+    return FRAME_MS * (n_target - n_small) / (n_large - n_small)
+
+
+def target_verdict(median: dict, mean: dict, resolution: float = 0.0, seconds: float = TARGET_SECONDS) -> str:
+    """The 1-second target at 10^7 rows from the projections of the median and of the mean, each give or take
+    `resolution` ms (decision D2a, 2026-12-01): BELOW TARGET (all below), ABOVE TARGET (all above), INCONCLUSIVE (they
+    straddle it, or either projection is INCONCLUSIVE)."""
     if median["status"] != "PROJECTED" or mean["status"] != "PROJECTED":
         return "INCONCLUSIVE"
     lo, hi = sorted((median["projected_ms"], mean["projected_ms"]))
-    if hi < 1000 * seconds:
+    if hi + resolution < 1000 * seconds:
         return "PROJECTED BELOW TARGET"
-    if lo >= 1000 * seconds:
+    if lo - resolution >= 1000 * seconds:
         return "PROJECTED ABOVE TARGET"
     return "INCONCLUSIVE"
 
@@ -283,68 +455,142 @@ def plain_not_slower(now: dict, baseline: dict) -> tuple:
                 f"{FRAME_MS:.0f} = {limit:.1f} ms")
 
 
-# ---------------------------------------------------------------------------------------------- the results file
+# ---------------------------------------------------------------------------------------------- the measured code
 def repo_root() -> Path:
     return Path(__file__).resolve().parents[5]
 
 
-def _git(*args) -> str:
+def _git(*args, root: Path = None, check: bool = False) -> str:
+    """Run git in the repository; with check=True a failure raises (the fingerprint must never hash an error)."""
     try:
-        return subprocess.run(["git", *args], cwd=repo_root(), capture_output=True, text=True, timeout=30).stdout.strip()
-    except Exception:
+        r = subprocess.run(["git", *args], cwd=root or repo_root(), capture_output=True, text=True, timeout=60)
+    except Exception as exc:
+        if check:
+            raise RuntimeError(f"git {' '.join(args)}: {exc}") from exc
         return ""
+    if check and r.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} failed ({r.returncode}): {r.stderr.strip()[:300]}")
+    return r.stdout.strip()
 
 
-PRODUCTION = ["RootInteractive", ":(exclude)RootInteractive/InteractiveDrawing/bokeh/headless",
-              ":(exclude)RootInteractive/MLpipeline", ":(exclude)RootInteractive/tutorial"]
+# Production code: RootInteractive without the tests and the benchmark (headless), MLpipeline and the tutorials.
+PRODUCTION_ROOT = "RootInteractive"
+NOT_PRODUCTION = ("RootInteractive/InteractiveDrawing/bokeh/headless/", "RootInteractive/MLpipeline/",
+                  "RootInteractive/tutorial/")
 
 
-def code_id() -> str:
-    """The fingerprint of the measured code: the git tree of RootInteractive without the tests, MLpipeline and the
-    tutorials. Two runs with the same code_id measured the same production code."""
-    listing = _git("ls-tree", "-r", "HEAD", "--", *PRODUCTION)
-    import hashlib
-    return hashlib.sha256(listing.encode()).hexdigest()[:12]
+def _production(paths) -> list:
+    return [p for p in paths if p and not p.startswith(NOT_PRODUCTION)]
 
 
-def equals_master() -> bool:
-    """True when the production code is master's on GitHub (origin/master; a local master can be old): only then may a
-    run on alma2 become a baseline (T2)."""
+def dirty(root: Path = None) -> list:
+    """The production files that differ from the last commit: changed, staged or new (untracked, not ignored)."""
+    changed = _git("diff", "--name-only", "HEAD", "--", PRODUCTION_ROOT, root=root, check=True).splitlines()
+    new = _git("ls-files", "--others", "--exclude-standard", "--", PRODUCTION_ROOT, root=root, check=True).splitlines()
+    return sorted(set(_production(changed + new)))
+
+
+def code_id(root: Path = None) -> str:
+    """The fingerprint of the measured code (review C1): the git objects of every production file of the last commit,
+    plus "+dirty" when a production file differs from it on disk. Two runs with the same code_id measured the same
+    production code. A git failure raises: an empty listing is never hashed."""
+    listing = _git("ls-tree", "-r", "HEAD", "--", PRODUCTION_ROOT, root=root, check=True).splitlines()
+    kept = [line for line in listing if "\t" in line and not line.split("\t", 1)[1].startswith(NOT_PRODUCTION)]
+    if not kept:
+        raise RuntimeError("no production file found in the last commit")
+    h = hashlib.sha256("\n".join(kept).encode()).hexdigest()[:12]
+    return h + ("+dirty" if dirty(root) else "")
+
+
+def equals_master(root: Path = None) -> bool:
+    """True when the production code on disk is master's on GitHub (origin/master; a local master can be old): the
+    last commit's production files equal the reference's, and none differs on disk."""
     for ref in ("origin/master", "master"):
-        if _git("rev-parse", "--verify", "-q", ref):
-            r = subprocess.run(["git", "diff", "--quiet", ref, "HEAD", "--", *PRODUCTION], cwd=repo_root())
-            return r.returncode == 0
+        if _git("rev-parse", "--verify", "-q", ref, root=root):
+            diff = _git("diff", "--name-only", ref, "HEAD", "--", PRODUCTION_ROOT, root=root, check=True).splitlines()
+            return not _production(diff) and not dirty(root)
     return False
 
 
 def machine() -> str:
+    """The machine's name as recorded; RI_BENCHMARK_MACHINE renames it (for the tests of these rules), but never makes
+    a run a baseline: baseline_allowed reads the real host name."""
     return os.environ.get("RI_BENCHMARK_MACHINE") or socket.gethostname().split(".")[0]
 
 
-def environment(versions: dict) -> dict:
-    cpu = platform.processor() or platform.machine()
+def baseline_allowed(root: Path = None) -> tuple:
+    """May this run become an alma2 baseline (before its own results are known)? RI_BENCHMARK_BASELINE=1, the real
+    host name starting with alma2, and master's production code on disk. Returns (allowed, reason)."""
+    if os.environ.get("RI_BENCHMARK_BASELINE") != "1":
+        return False, "RI_BENCHMARK_BASELINE is not 1"
+    host = socket.gethostname().split(".")[0]
+    if not host.startswith("alma2"):
+        return False, f"the machine is {host}, not alma2"
+    try:
+        if not equals_master(root):
+            return False, "the production code differs from origin/master, or has uncommitted changes"
+    except RuntimeError as exc:
+        return False, f"git failed: {exc}"
+    return True, "alma2, master's production code, RI_BENCHMARK_BASELINE=1"
+
+
+def cpu_model() -> str:
+    """The processor model: lscpu's "Model name" (also on ARM, where /proc/cpuinfo has no model name), else
+    /proc/cpuinfo, else the architecture."""
+    try:
+        out = subprocess.run(["lscpu"], capture_output=True, text=True, timeout=10).stdout
+        for line in out.splitlines():
+            if line.strip().startswith("Model name"):
+                return line.split(":", 1)[1].strip()
+    except Exception:
+        pass
     try:
         for line in Path("/proc/cpuinfo").read_text().splitlines():
             if line.startswith("model name"):
-                cpu = line.split(":", 1)[1].strip()
-                break
+                return line.split(":", 1)[1].strip()
     except OSError:
         pass
+    return platform.processor() or platform.machine()
+
+
+def load_average() -> str:
+    try:
+        return " ".join(Path("/proc/loadavg").read_text().split()[:3])
+    except OSError:
+        return ""
+
+
+def node_version() -> str:
+    try:
+        return subprocess.run(["node", "--version"], capture_output=True, text=True, timeout=10).stdout.strip()
+    except Exception:
+        return ""
+
+
+def environment(versions: dict) -> dict:
     return {"commit": _git("rev-parse", "--short", "HEAD"), "branch": _git("rev-parse", "--abbrev-ref", "HEAD"),
-            "code_id": code_id(), "machine": machine(), "cpu": cpu, "cores": str(os.cpu_count()),
-            "versions": " ".join(f"{k} {v}" for k, v in versions.items())}
+            "code_id": code_id(), "machine": machine(), "cpu": cpu_model(), "cores": str(os.cpu_count()),
+            "versions": " ".join(f"{k} {v}" for k, v in versions.items() if v)}
 
 
+# ---------------------------------------------------------------------------------------------- the results files
 def results_file() -> Path:
     return Path(os.environ.get("RI_BENCHMARK_RESULTS") or repo_root() / "test_logs" / "benchmark_interaction.tsv")
 
 
+def baseline_file() -> Path:
+    """The accepted alma2 baselines, tracked in git next to the tests (decision D4a, 2026-12-01): a clean checkout
+    keeps them. Written only by a complete, valid alma2 run of master's code with RI_BENCHMARK_BASELINE=1."""
+    return Path(os.environ.get("RI_BENCHMARK_BASELINE_FILE")
+                or Path(__file__).resolve().parents[1] / "benchmark_baseline_alma2.tsv")
+
+
 def append(rows: list, path: Path = None) -> Path:
-    """Append result lines to the results file (written once with its header). A file written with fewer columns
-    (before mean and MAD existed) is first rewritten with today's header, its old lines kept, the new columns empty."""
+    """Append result lines to a results file (written once with its header). A file written with fewer columns is
+    first rewritten with today's header, its old lines kept, the new columns empty."""
     path = path or results_file()
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
+    if path.exists() and path.stat().st_size:
         with path.open(encoding="utf-8") as f:
             header = f.readline().rstrip("\r\n").split("\t")
         if header != TSV_COLUMNS:
@@ -354,7 +600,7 @@ def append(rows: list, path: Path = None) -> Path:
                 w.writeheader()
                 for r in old:
                     w.writerow({k: r.get(k) or "" for k in TSV_COLUMNS})
-    new = not path.exists()
+    new = not path.exists() or not path.stat().st_size
     with path.open("a", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=TSV_COLUMNS, delimiter="\t", extrasaction="ignore")
         if new:
@@ -372,10 +618,12 @@ def read(path: Path = None) -> list:
         return list(csv.DictReader(f, delimiter="\t"))
 
 
-def baselines(rows: list, machine_: str, backend: str, case: str, n: int, measurement: str) -> dict:
-    """The two baselines of review condition C3, from the lines marked baseline on this machine: the first one ever
-    (never replaced) and the latest one. Both are runs of master's production code (T2)."""
+def baselines(rows: list, machine_: str, backend: str, case: str, n: int, measurement: str,
+              method: str = METHOD) -> dict:
+    """The two baselines of review condition C3, from the accepted baseline lines of this machine measured with the
+    same method: the first one ever (never replaced) and the latest one."""
     sel = [r for r in rows if r.get("baseline") == "yes" and r.get("machine") == machine_ and r.get("status") == "VALID"
+           and r.get("run_status") == "COMPLETE" and r.get("method") == method
            and r.get("backend") == backend and r.get("case") == case and r.get("rows") == str(n)
            and r.get("measurement") == measurement]
     if not sel:

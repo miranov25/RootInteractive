@@ -7,13 +7,16 @@ own page builder (`bokehDrawSA.fromArray`) from one fixed-seed table:
   cell, its profile with the median, and 80 columns of 0/1 weights (one per cell and group) chosen as the profile's
   weights. Each of the 16 histograms runs over all rows.
 - P, the plain profile: one histogram of (X, Y) and its profile, no grid.
-- T, the template with weights: the dashboard D2 of the PHASE_5 Group 7 tests (`invariance_dashboards`), the main
-  use case.
+- TXY and TXYZ, the template with weights: the dashboard D2 of the PHASE_5 Group 7 tests (`invariance_dashboards`),
+  the main use case, shown on the template's own 2-D histogram tab "histoXY" and 3-D tab "histoXYZ" (decision D1a,
+  2026-12-01). One page, built once; the benchmark shows the tab before it times. The page opens on the Group 7 tab
+  "Invariances" (four ratio plots of one 1-D histogram), which is not timed.
 - N, the new way: one 4-dimension histogram per grid (PHASE_5_3 stage 2). Not built here until stage 2 exists.
 
-The column names are those of the Architect's call in dEdxCalibAI.py (qMaxExpR0 against fFt0Occ, facets fHadronicRate
-and aTgl, groups mdEdxExp). Every page has one range slider on `fCutVar`, a column used only for the cut, so a slider
-move changes the rows of every cell.
+The column names of G and P are those of the Architect's call in dEdxCalibAI.py (qMaxExpR0 against fFt0Occ, facets
+fHadronicRate and aTgl, groups mdEdxExp). G and P have one range slider on `fCutVar`, a column used only for the cut,
+so a slider move changes the rows of every cell. The template has four range sliders (A, B, C, D); the benchmark
+moves the first, A, which is also the x of the template's histograms.
 """
 from __future__ import annotations
 
@@ -32,6 +35,8 @@ CUT = "fCutVar"
 CASES = {"G": "today's grid, 16 cells x 5 groups, one histogram per cell",
          "P": "plain profile, one histogram",
          "T": "the template with weights (Group 7 dashboard D2)",
+         "TXY": "the template with weights, its 2-D histogram tab histoXY",
+         "TXYZ": "the template with weights, its 3-D histogram tab histoXYZ",
          "N": "the new way, one 4-dimension histogram (stage 2)"}
 
 
@@ -108,7 +113,7 @@ def build_page(case: str, output: Path, rows: int) -> dict:
     compile_cache.install()
     output = Path(output).resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
-    if case == "T":
+    if case in ("T", "TXY", "TXYZ"):
         from .invariance_dashboards import build_template_page
         manifest = build_template_page(output, rows=rows, weights=True)
         return {"rows": rows, "table": manifest["table_sha256"][:16], "page_bytes": output.stat().st_size}

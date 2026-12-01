@@ -5,8 +5,13 @@ the projection to 10^7 rows and its INCONCLUSIVE cases (review condition C2), th
 median and MAD (the median of the absolute deviations from the median), the stability rule that turns an unsteady
 run into INVALID (C4), the two baselines (C3: the first ever and the latest, alma2 and master's code only),
 the gates "not slower than today" (T1) and "pages without a grid not slower than the baseline", and the results file.
+Added by the revision of stage 0 (review of v0.1): the projection give or take one frame (decision D2a), the warm-up
+moves, one slow move among 4 (C4), the pages of a run (C8), baselines only of the same method and of complete runs
+(C5), and the fingerprint of the production code with "+dirty" (C1), on a small git repository made by the test.
 """
+import hashlib
 import math
+import subprocess
 
 import pytest
 
@@ -35,6 +40,32 @@ def test_the_one_second_target_is_judged_on_both_projections(median, mean, verdi
     assert bi.target_verdict(m, q) == verdict
 
 
+def test_the_one_second_target_allows_for_one_frame_at_the_largest_size():
+    # decision D2a: one frame (17 ms) more or less at the largest size moves the projection by this much
+    assert math.isclose(bi.frame_resolution(50_000, 150_000), 17.0 * 99.5)              # 1.69 s at the fast level
+    assert math.isclose(bi.frame_resolution(200_000, 1_000_000), 17.0 * 12.25)          # 0.21 s at the critical level
+    m = {"status": "PROJECTED", "projected_ms": 700.0}
+    assert bi.target_verdict(m, m, 0.0) == "PROJECTED BELOW TARGET"
+    assert bi.target_verdict(m, m, 208.25) == "PROJECTED BELOW TARGET"                  # 908 < 1000
+    assert bi.target_verdict(m, m, 1691.5) == "INCONCLUSIVE"                             # 700 +- 1692 straddles 1 s
+    hi = {"status": "PROJECTED", "projected_ms": 17_500.0}
+    assert bi.target_verdict(hi, hi, 1691.5) == "PROJECTED ABOVE TARGET"
+
+
+def test_the_warm_up_moves():
+    # review O1: the first two moves of a fast page are slower; 3 warm-up moves under 0.5 s, else 1
+    assert bi.warmups(155.0) == 3 and bi.warmups(499.9) == 3
+    assert bi.warmups(500.0) == 1 and bi.warmups(1815.0) == 1 and bi.warmups(float("nan")) == 1
+
+
+def test_one_slow_move_among_four_is_unsteady():
+    # review C4: the MAD of [100, 101, 102, 300] is 1 %, but the mean is 51 % above the median
+    s = bi.summary([100.0, 101.0, 102.0, 300.0])
+    assert s["mad_ms"] == 1.0 and s["status"] == "INVALID" and "a slow move: 300.0 ms" in s["note"]
+    assert bi.summary([15.0, 15.0, 15.0, 315.0])["status"] == "INVALID"
+    assert bi.summary([15.0, 15.0, 15.0, 30.0])["status"] == "VALID"          # within one frame
+
+
 def test_the_number_of_moves_falls_with_the_rows():
     # the Architect, 2026-12-01: 4 + 10^5/rows, rounded
     assert [bi.moves(n) for n in (50_000, 100_000, 150_000, 200_000, 600_000, 1_000_000, 10_000_000)] == \
@@ -60,7 +91,7 @@ def test_a_spread_within_one_animation_frame_is_not_unsteady():
 
 def test_a_move_not_drawn_again_makes_the_result_invalid():
     s = bi.summary([10.0, float("nan"), 11.0])
-    assert s["status"] == "INVALID" and "not drawn again" in s["note"]
+    assert s["status"] == "INVALID" and "without a time" in s["note"]
 
 
 def test_not_slower_than_today():
@@ -81,14 +112,19 @@ def test_a_plain_page_against_its_baseline():
 def test_the_results_file_and_its_two_baselines(tmp_path):
     f = tmp_path / "r.tsv"
     common = {"backend": "chromium", "case": "P", "rows": 200000, "measurement": "move", "machine": "alma2",
-              "status": "VALID", "n": 20}
+              "status": "VALID", "n": 20, "method": bi.METHOD, "run_status": "COMPLETE"}
     bi.append([{**common, "date": "1", "commit": "aaa", "baseline": "yes", "median_ms": 10.0, "mean_ms": 12.0},
                {**common, "date": "2", "commit": "bbb", "baseline": "no", "median_ms": 50.0, "mean_ms": 60.0},
                {**common, "date": "3", "commit": "ccc", "baseline": "yes", "median_ms": 11.0, "mean_ms": 13.0},
                {**common, "date": "4", "commit": "ddd", "baseline": "yes", "machine": "laptop",
-                "median_ms": 1.0, "mean_ms": 1.0}], f)
+                "median_ms": 1.0, "mean_ms": 1.0},
+               {**common, "date": "5", "commit": "eee", "baseline": "yes", "run_status": "INCOMPLETE",
+                "median_ms": 2.0, "mean_ms": 2.0},
+               {**common, "date": "6", "commit": "fff", "baseline": "yes", "method": "move-v1", "median_ms": 3.0,
+                "mean_ms": 3.0}], f)
     b = bi.baselines(bi.read(f), "alma2", "chromium", "P", 200000, "move")
-    assert b["first"]["commit"] == "aaa" and b["latest"]["commit"] == "ccc"      # never a branch run, never another machine
+    # never a branch run, another machine, an incomplete run or another method (review C5)
+    assert b["first"]["commit"] == "aaa" and b["latest"]["commit"] == "ccc"
     assert bi.baselines(bi.read(f), "alma2", "node", "P", 200000, "move") == {}
 
 
@@ -135,5 +171,92 @@ def test_a_results_file_of_the_first_runs_is_rewritten_with_the_new_columns(tmp_
     rows = bi.read(f)
     assert f.read_text().splitlines()[0].split("\t") == bi.TSV_COLUMNS and len(rows) == 2
     assert rows[0]["p95_ms"] == "18.0" and rows[0]["mean_ms"] == "" and rows[1]["mean_ms"] == "16.0"
-    b = bi.baselines(rows, "alma2", "chromium", "P", 50000, "move")
-    assert b["first"]["median_ms"] == 15.3 and b["latest"]["commit"] == "bbb"
+    # the lines of the first runs carry no method: they are history, never a baseline of today's method (review C5)
+    assert bi.baselines(rows, "alma2", "chromium", "P", 50000, "move") == {}
+
+
+def test_the_pages_of_a_run(monkeypatch):
+    # review C8: at 10^7 rows today's grid only when named; N only from stage 2
+    monkeypatch.delenv("RI_BENCHMARK_CASES", raising=False)
+    assert bi.case_skip("G", 1_000_000) is None and bi.case_skip("TXYZ", 10_000_000) is None
+    assert "RI_BENCHMARK_CASES" in bi.case_skip("G", 10_000_000) and "stage 2" in bi.case_skip("N", 50_000)
+    monkeypatch.setenv("RI_BENCHMARK_CASES", "G,TXY")
+    assert bi.case_skip("G", 10_000_000) is None and bi.case_skip("P", 50_000).startswith("not among")
+
+
+def _repo(tmp_path):
+    """A small git repository with a production file, a test file, MLpipeline, and a master branch."""
+    root = tmp_path / "repo"
+    for f in ("RootInteractive/core.py", "RootInteractive/InteractiveDrawing/bokeh/headless/t.py",
+              "RootInteractive/MLpipeline/m.py"):
+        (root / f).parent.mkdir(parents=True, exist_ok=True)
+        (root / f).write_text("x = 1\n")
+    g = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=root, check=True,
+                                  capture_output=True)
+    g("init", "-q", "-b", "master")
+    g("add", "-A")
+    g("commit", "-q", "-m", "one")
+    g("switch", "-q", "-c", "work")
+    return root, g
+
+
+def test_the_fingerprint_of_the_production_code(tmp_path):
+    # review C1: never the fingerprint of an empty listing; "+dirty" for a production file changed on disk
+    empty = hashlib.sha256(b"").hexdigest()[:12]
+    root, g = _repo(tmp_path)
+    first = bi.code_id(root)
+    assert first != empty and len(first) == 12
+    (root / "RootInteractive/InteractiveDrawing/bokeh/headless/t.py").write_text("x = 2\n")
+    (root / "RootInteractive/MLpipeline/m.py").write_text("x = 2\n")
+    assert bi.code_id(root) == first                                          # tests and MLpipeline: not production
+    (root / "RootInteractive/new.py").write_text("y = 1\n")
+    assert bi.code_id(root) == first + "+dirty" and bi.dirty(root) == ["RootInteractive/new.py"]
+    (root / "RootInteractive/new.py").unlink()
+    (root / "RootInteractive/core.py").write_text("x = 3\n")
+    assert bi.code_id(root) == first + "+dirty"
+    g("commit", "-q", "-am", "two")
+    assert bi.code_id(root) not in (first, first + "+dirty") and not bi.dirty(root)
+    with pytest.raises(RuntimeError):
+        bi.code_id(tmp_path / "not_a_repository_here")
+
+
+def test_the_real_fingerprint_is_not_the_empty_text():
+    # the fingerprint of the alma2 evidence of v0.1 was the SHA-256 of an empty text (review C1, Claude21.RI's probe)
+    assert bi.code_id() != hashlib.sha256(b"").hexdigest()[:12]
+
+
+def test_only_masters_production_code_unchanged_on_disk_may_be_a_baseline(tmp_path, monkeypatch):
+    root, g = _repo(tmp_path)
+    (root / "RootInteractive/InteractiveDrawing/bokeh/headless/t.py").write_text("x = 2\n")
+    g("commit", "-q", "-am", "a test changes")
+    assert bi.equals_master(root)                                             # tests only: still master's code
+    (root / "RootInteractive/core.py").write_text("x = 4\n")
+    assert not bi.equals_master(root)                                         # uncommitted production change
+    monkeypatch.setenv("RI_BENCHMARK_BASELINE", "1")
+    monkeypatch.setenv("RI_BENCHMARK_MACHINE", "alma2")                       # a name, never a baseline
+    monkeypatch.setattr(bi.socket, "gethostname", lambda: "laptop.example")
+    assert bi.baseline_allowed(root) == (False, "the machine is laptop, not alma2")
+    monkeypatch.setattr(bi.socket, "gethostname", lambda: "alma2.example")
+    assert not bi.baseline_allowed(root)[0]                                   # the change on disk
+    g("checkout", "-q", "--", "RootInteractive/core.py")
+    assert bi.baseline_allowed(root)[0]
+    g("commit", "-q", "--allow-empty", "-m", "empty")
+    (root / "RootInteractive/core.py").write_text("x = 5\n")
+    g("commit", "-q", "-am", "a production change")
+    assert not bi.baseline_allowed(root)[0]                                   # committed, but not master's
+    monkeypatch.setenv("RI_BENCHMARK_BASELINE", "0")
+    assert bi.baseline_allowed(root) == (False, "RI_BENCHMARK_BASELINE is not 1")
+
+
+def test_the_spread_is_checked_for_each_slider_position():
+    # the template's moves back to the full range (R0) take longer than those to the middle range (R1): two states
+    times = [330.0, 470.0, 336.0, 522.0, 342.0, 530.0]
+    positions = ["R1", "R0", "R1", "R0", "R1", "R0"]
+    assert bi.summary(times)["status"] == "INVALID"                       # mixed: MAD 18 % of the median
+    s = bi.summary(times, positions)
+    # the median is the average of the positions' medians (R0 522, R1 336): an odd number of moves cannot tip it
+    assert s["status"] == "VALID" and s["median_ms"] == 429.0 and math.isclose(s["mean_ms"], (336 + 1522 / 3) / 2)
+    assert s["by_position"]["R0"]["median"] == 522.0 and "R1 median 336.0 ms" in s["note"]
+    odd = bi.summary([479.0, 231.0, 535.0, 267.0, 495.0], ["R0", "R1", "R0", "R1", "R0"])     # alma2-like, 5 moves
+    assert odd["status"] == "VALID" and odd["median_ms"] == (495.0 + 249.0) / 2
+    assert bi.summary([330.0, 470.0, 336.0, 300.0, 342.0, 700.0], positions)["status"] == "INVALID"   # R0: MAD 36 %
