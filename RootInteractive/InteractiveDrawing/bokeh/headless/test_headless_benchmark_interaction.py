@@ -4,9 +4,12 @@ In plain words. Before any change to RootInteractive's code, this benchmark meas
 the user (the Architect's decision of 2026-11-29). A "slider move" is: the user changes a selection, and every figure
 is computed and drawn again. Measured, for each page and size:
 - in Chromium: the page load, the first computation, and a slider move until every changed figure is drawn again;
-- in Node: the same slider move until every drawn column is recomputed (the computation alone).
-Each move is timed 20 times after 3 warm-up moves: median and 95th percentile. 5 more moves are taken with the CPU
-profiler, apart from the timed ones (review condition C6), and summarized function by function.
+- in Node: the same slider move until every column drawn in the shown tab is recomputed (the computation alone;
+  RootInteractive computes only the active tab, the Architect, 2026-12-01).
+After one warm-up move, a move is timed 4 + 10^5/rows times, rounded (the Architect, 2026-12-01: fewer repeats where
+one move takes longer): 6 at 5*10^4 rows, 5 up to 2*10^5, 4 above. Reported: mean, median and MAD (the median of the
+absolute deviations from the median). At the largest size only, 2 more moves are taken with the CPU profiler, apart
+from the timed ones (review condition C6), and summarized function by function.
 
 The pages (dashboards/benchmark_pages.py): G, today's grid (16 cells x 5 groups, one histogram per cell); P, a plain
 profile; T, the template with weights (the main use case, the Architect's decision of 2026-12-01); N, the new way,
@@ -80,8 +83,9 @@ def _table(rows: int):
 
 
 def _record(backend, case, rows, measurement, values, extra=None):
-    s = bi.summary(values) if len(values) > 1 else {"n": len(values), "median_ms": float(values[0]),
-                                                    "p95_ms": float(values[0]), "status": "VALID", "note": "one value"}
+    v = float(values[0])
+    s = bi.summary(values) if len(values) > 1 else {"n": 1, "mean_ms": v, "median_ms": v, "mad_ms": 0.0,
+                                                    "status": "VALID", "note": "one value"}
     r = {"backend": backend, "case": case, "rows": rows, "measurement": measurement, **s, "samples": list(values),
          **(extra or {})}
     RUN["results"].append(r)
@@ -143,13 +147,18 @@ def test_chromium_slider_move(headless_session, case, rows):
         plots = page.evaluate(bi.INSTALL_JS)
         assert plots > 0, "no drawn plot found on the page"
         at_load = page.evaluate(bi.STATE_JS)
+        # the renderers the Node move reads (the shown tab, by the layout) are exactly those Chromium draws
+        shown = page.evaluate(bi.SHOWN_COUNT_JS)
+        drawn = page.evaluate("() => window.__riBench.plots.reduce((a, p) => a + p.checks.length, 0)")
         first_ms = page.evaluate(bi.FIRST_JS)
         start, end, _ = page.evaluate(bi.NODE_SLIDER_JS)
         r0, r1 = _ranges(start, end)
         problems, first_r1, retried = [], None, False
+        if shown != drawn:
+            problems.append(f"the shown tab has {shown} drawn columns by the layout, but Chromium draws {drawn}")
         for attempt in (1, 2):                   # an unsteady series is measured once more (review condition C4)
             times = []
-            for i in range(bi.WARMUP + bi.MOVES):
+            for i in range(bi.WARMUP + bi.moves(rows)):
                 target = r1 if i % 2 == 0 else r0
                 m = page.evaluate(bi.MOVE_JS, [target, TIMEOUT_MS])
                 if i >= bi.WARMUP:
@@ -171,25 +180,28 @@ def test_chromium_slider_move(headless_session, case, rows):
             if problems or bi.summary(times)["status"] == "VALID":
                 break
             retried = True
-        cdp = page.context.new_cdp_session(page)
-        cdp.send("Profiler.enable")
-        cdp.send("Profiler.setSamplingInterval", {"interval": 200})
-        cdp.send("Profiler.start")
-        for i in range(bi.PROFILED):
-            page.evaluate(bi.MOVE_JS, [r1 if i % 2 == 0 else r0, TIMEOUT_MS])
-        cpu = bi.cpu_summary(cdp.send("Profiler.stop")["profile"])
+        cpu = []
+        if rows == max(ROWS):                    # the CPU profile at the largest size only (run time)
+            cdp = page.context.new_cdp_session(page)
+            cdp.send("Profiler.enable")
+            cdp.send("Profiler.setSamplingInterval", {"interval": 200})
+            cdp.send("Profiler.start")
+            for i in range(bi.PROFILED):
+                page.evaluate(bi.MOVE_JS, [r1 if i % 2 == 0 else r0, TIMEOUT_MS])
+            cpu = bi.cpu_summary(cdp.send("Profiler.stop")["profile"])
     finally:
         ctx.close()
     info = RUN["pages"][(case, rows)][1]
     _record("chromium", case, rows, "load", [load_ms], {"page": info})
     _record("chromium", case, rows, "first", [first_ms])
-    r = _record("chromium", case, rows, "move", times, {"plots": plots, "cpu": cpu})
+    r = _record("chromium", case, rows, "move", times, {"plots": plots, "drawn_columns": drawn, "cpu": cpu})
     if retried:
         r["note"] = "measured twice, the first series was unsteady; " + r["note"]
     if problems:
         r["status"], r["note"] = "INVALID", "; ".join(problems[:3])
-    print(f"\nBENCHMARK chromium {case} {rows}: load {load_ms:.0f} ms, first {first_ms:.0f} ms, "
-          f"move median {r['median_ms']:.1f} ms p95 {r['p95_ms']:.1f} ms ({r['status']}; {r['note']})")
+    print(f"\nBENCHMARK chromium {case} {rows}: load {load_ms:.0f} ms, first {first_ms:.0f} ms, move mean "
+          f"{r['mean_ms']:.1f} median {r['median_ms']:.1f} MAD {r['mad_ms']:.1f} ms, {r['n']} moves "
+          f"({r['status']}; {r['note']})")
     assert not errors, errors[:3]
     assert not problems, problems[:3]
 
@@ -225,19 +237,20 @@ def test_node_slider_move(node_session, case, rows):
         return decode(res["result"])
     start, end, _ = ev(bi.NODE_SLIDER_JS)
     r0, r1 = _ranges(start, end)
-    first_ms = ev("() => { const t0 = performance.now(); for (const m of Bokeh.documents[0]._all_models.values()) "
-                  "if (m.type === 'GlyphRenderer' && m.glyph.y && typeof m.glyph.y.field === 'string') "
-                  "m.data_source.get_column(m.glyph.y.field); return performance.now() - t0; }")
+    first_ms = ev(bi.NODE_FIRST_JS)
+    columns = ev(bi.SHOWN_COUNT_JS)
     for attempt in (1, 2):                       # an unsteady series is measured once more (review condition C4)
-        times = [ev(bi.NODE_MOVE_JS, [r1 if i % 2 == 0 else r0]) for i in range(bi.WARMUP + bi.MOVES)][bi.WARMUP:]
+        times = [ev(bi.NODE_MOVE_JS, [r1 if i % 2 == 0 else r0])
+                 for i in range(bi.WARMUP + bi.moves(rows))][bi.WARMUP:]
         if bi.summary(times)["status"] == "VALID":
             break
     _record("node", case, rows, "first", [first_ms])
-    s = _record("node", case, rows, "move", times)
+    s = _record("node", case, rows, "move", times, {"drawn_columns": columns})
     if attempt == 2:
         s["note"] = "measured twice, the first series was unsteady; " + s["note"]
-    print(f"\nBENCHMARK node {case} {rows}: first {first_ms:.0f} ms, move median {s['median_ms']:.1f} ms "
-          f"p95 {s['p95_ms']:.1f} ms ({s['status']}; {s['note']})")
+    print(f"\nBENCHMARK node {case} {rows}: first {first_ms:.0f} ms, move mean {s['mean_ms']:.1f} median "
+          f"{s['median_ms']:.1f} MAD {s['mad_ms']:.1f} ms, {s['n']} moves, {columns} columns "
+          f"({s['status']}; {s['note']})")
 
 
 # =================================================================================================== self-checks
@@ -307,15 +320,16 @@ def test_summary_and_gates():
                 s1, s2 = a[0], a[-1]
                 n1, n2 = s1["rows"], s2["rows"]
                 med = bi.extrapolate(s1["median_ms"], n1, s2["median_ms"], n2)
-                pp = bi.extrapolate(s1["p95_ms"], n1, s2["p95_ms"], n2)
-                verdict = bi.target_verdict(med, pp)
+                mean = bi.extrapolate(s1["mean_ms"], n1, s2["mean_ms"], n2)
+                verdict = bi.target_verdict(med, mean)
                 linear, lin_note = bi.linearity([(r["rows"], r["median_ms"]) for r in a])
                 if "INVALID" in [r["status"] for r in a] or not linear:
                     verdict = "INCONCLUSIVE"
-                projections[f"{backend} {case}"] = {"median": med, "p95": pp, "verdict": verdict, "linearity": lin_note}
+                projections[f"{backend} {case}"] = {"median": med, "mean": mean, "verdict": verdict,
+                                                    "linearity": lin_note}
                 lines.append({**env, "date": date, "baseline": baseline, "backend": backend, "case": case,
                               "rows": bi.TARGET_ROWS, "measurement": "move projected", "n": 0,
-                              "median_ms": med["projected_ms"], "p95_ms": pp["projected_ms"], "status": verdict,
+                              "median_ms": med["projected_ms"], "mean_ms": mean["projected_ms"], "status": verdict,
                               "note": f"a {med['a_ms']:.1f} ms + b {1e6 * med['b_ms_per_row']:.2f} ms per 10^6 rows; "
                                       f"{lin_note}"})
                 if case == "N" and backend == "chromium" and verdict != "PROJECTED BELOW TARGET":
@@ -323,8 +337,9 @@ def test_summary_and_gates():
     # 10^7 run on demand: the measured value is gated directly for the new way
     for r in RUN["results"]:
         if r["rows"] == bi.TARGET_ROWS and r["case"] == "N" and r["backend"] == "chromium" and r["measurement"] == "move":
-            if not r["p95_ms"] < 1000 * bi.TARGET_SECONDS:
-                gates.append(f"FAIL the 1-second target, measured at 10^7 rows: p95 {r['p95_ms']:.0f} ms")
+            if not max(r["median_ms"], r["mean_ms"]) < 1000 * bi.TARGET_SECONDS:
+                gates.append(f"FAIL the 1-second target, measured at 10^7 rows: median {r['median_ms']:.0f} ms, "
+                             f"mean {r['mean_ms']:.0f} ms")
     # not slower than today (T1): the new way against today's grid, same run
     for r in RUN["results"]:
         if r["case"] == "N" and r["measurement"] == "move":
@@ -350,10 +365,11 @@ def test_summary_and_gates():
                                          "pages": {f"{c} {n}": i for (c, n), (_, i) in RUN["pages"].items()}})
     text = [f"interaction benchmark {RUN['stamp']}: level {os.environ.get('RI_BENCHMARK_LEVEL', 'fast')}, sizes {ROWS}, "
             f"commit {env['commit']} ({env['branch']}), machine {env['machine']}, baseline {baseline}"]
-    text += [f"  {r['backend']:8} {r['case']} {r['rows']:>8} {r['measurement']:6} median {r['median_ms']:9.1f} ms  "
-             f"p95 {r['p95_ms']:9.1f} ms  {r['status']}" for r in RUN["results"]]
-    text += [f"  projected to 10^7 rows, {k}: median {v['median']['projected_ms']:.0f} ms, p95 "
-             f"{v['p95']['projected_ms']:.0f} ms: {v['verdict']}; {v['linearity']}" for k, v in projections.items()]
+    text += [f"  {r['backend']:8} {r['case']} {r['rows']:>8} {r['measurement']:6} n {r['n']:2}  mean "
+             f"{r['mean_ms']:9.1f}  median {r['median_ms']:9.1f}  MAD {r['mad_ms']:7.1f} ms  {r['status']}"
+             for r in RUN["results"]]
+    text += [f"  projected to 10^7 rows, {k}: median {v['median']['projected_ms']:.0f} ms, mean "
+             f"{v['mean']['projected_ms']:.0f} ms: {v['verdict']}; {v['linearity']}" for k, v in projections.items()]
     text += ["  gate: " + g for g in gates] + ["  INVALID/RETRY: " + i for i in invalid]
     (run / "summary.txt").write_text("\n".join(text) + "\n", encoding="utf-8")
     print("\n" + "\n".join(text) + f"\nresults file: {path}\nthis run: {run}")
