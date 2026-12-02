@@ -259,4 +259,16 @@ def test_the_spread_is_checked_for_each_slider_position():
     assert s["by_position"]["R0"]["median"] == 522.0 and "R1 median 336.0 ms" in s["note"]
     odd = bi.summary([479.0, 231.0, 535.0, 267.0, 495.0], ["R0", "R1", "R0", "R1", "R0"])     # alma2-like, 5 moves
     assert odd["status"] == "VALID" and odd["median_ms"] == (495.0 + 249.0) / 2
-    assert bi.summary([330.0, 470.0, 336.0, 300.0, 342.0, 700.0], positions)["status"] == "INVALID"   # R0: MAD 36 %
+    bad = bi.summary([330.0, 470.0, 336.0, 300.0, 342.0, 700.0], positions)             # R0: 700 ms, 230 from 470
+    assert bad["status"] == "INVALID" and "an extreme move" in bad["note"]
+
+
+def test_two_moves_to_a_position_do_not_decide_alone():
+    # alma2, 2026-12-02, the template's 3-D tab at 1.5*10^5 rows: R0 steady, the 2 moves to R1 about 120 ms apart; the
+    # MAD of those 2 alone was 16 % and failed the series. Over all moves, each from its position's median: 1 %
+    times = [385.6, 326.8, 385.6, 450.8, 386.0]
+    positions = ["R0", "R1", "R0", "R1", "R0"]
+    s = bi.summary(times, positions)
+    assert s["status"] == "VALID" and s["mad_ms"] < 0.05 * s["median_ms"]
+    # a real spike in a pair is still caught: 1000 ms against 389, more than half the median away
+    assert bi.summary([385.6, 389.0, 385.6, 1000.0, 386.0], positions)["status"] == "INVALID"

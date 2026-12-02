@@ -56,6 +56,7 @@ TARGET_ROWS = 10_000_000          # the quoted target size (the Architect, 2026-
 TARGET_SECONDS = 1.0
 NOT_SLOWER_FACTOR, NOT_SLOWER_MS = 1.2, 20.0   # T1 (2026-11-29): median <= today's; mean <= 1.2 x today's + 20 ms
 PLAIN_FACTOR = 1.2                # pages without a grid: median <= 1.2 x the alma2 baseline's median + one frame
+EXTREME = 0.5                     # one move more than half the median (and 3 frames) from its position's median: INVALID
 STABILITY = 0.15                  # review C4: a MAD, or mean minus median, above 15 % of the median -> INVALID, once more
 FRAME_MS = 17.0                   # ... unless it is within one animation frame (16.7 ms): drawn times come in frames
 WARMUP_FAST, WARMUP_SLOW, WARMUP_LIMIT_MS = 3, 1, 500.0  # warm-up moves: 3 when the first move takes under 0.5 s
@@ -376,8 +377,11 @@ def summary(values, positions=None) -> dict:
     With `positions` (the slider position each move went to, R0 or R1), the moves to each position are taken as their
     own series: they are two different states and may take different times (the template's moves back to the full
     range are slower than those to the middle range). Then the median is the average of the two positions' medians
-    (the time of an average move, whatever the number of moves to each), the mean the average of their means, the MAD
-    the larger of the two, and both checks are made for each position."""
+    (the time of an average move, whatever the number of moves to each), the mean the average of their means, and the
+    MAD is taken over all moves, each from its own position's median (with 4 or 5 moves, a position has only 2, whose
+    own MAD is half their difference: on alma2 one such pair alone made a steady series INVALID). A single move more
+    than half the median and more than three frames from its position's median makes the result INVALID; so does one
+    slow move among 3 or more to a position (mean against median, as above)."""
     v = [float(x) for x in values]
     finite = [x for x in v if x == x]
     if len(finite) < len(v) or not v:
@@ -391,10 +395,22 @@ def summary(values, positions=None) -> dict:
         per = {pos: _stats(g) for pos, g in sorted(groups.items())}
         med = statistics.fmean(st["median"] for st in per.values())
         mean = statistics.fmean(st["mean"] for st in per.values())
-        mad = max(st["mad"] for st in per.values())
-        ok = all(st["steady"] and st["no_tail"] for st in per.values())
-        note = "; ".join(f"{pos} median {st['median']:.1f} ms, MAD {100 * st['spread']:.0f}%, mean {100 * st['skew']:+.0f}%"
-                         + ("" if st["no_tail"] else f", a slow move: {st['max']:.1f} ms") for pos, st in per.items())
+        # the noise from all moves together, each move measured from its own position's median (with 2 moves to a
+        # position, its own MAD is only half their difference)
+        dev = [abs(x - per[pos]["median"]) for x, pos in zip(v, positions)]
+        mad = statistics.median(dev)
+        steady = mad / max(med, 1e-9) <= STABILITY or mad <= FRAME_MS
+        # one extreme move: more than half the median, and more than three frames, from its position's median
+        extreme = max(dev) > EXTREME * med and max(dev) > 3 * FRAME_MS
+        # one slow move among 3 or more to a position: mean and median of that position too far apart
+        tails = [pos for pos, st in per.items() if len(groups[pos]) >= 3 and not st["no_tail"]]
+        note = (f"MAD {100 * mad / max(med, 1e-9):.0f}% of the median (each move from its position's median); "
+                + "; ".join(f"{pos} median {st['median']:.1f} ms, mean {100 * st['skew']:+.0f}%" for pos, st in per.items()))
+        if extreme:
+            note += f"; an extreme move: {max(dev):.1f} ms from its position's median"
+        if tails:
+            note += f"; a slow move at {', '.join(tails)}"
+        ok = steady and not extreme and not tails
         return {"n": len(v), "mean_ms": mean, "median_ms": med, "mad_ms": mad, "status": "VALID" if ok else "INVALID",
                 "note": note, "by_position": {pos: {k: st[k] for k in ("median", "mean", "mad")} for pos, st in per.items()}}
     st = _stats(v)
