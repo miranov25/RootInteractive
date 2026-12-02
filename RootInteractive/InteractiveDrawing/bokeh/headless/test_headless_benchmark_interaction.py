@@ -458,7 +458,11 @@ def test_summary_and_gates():
     node_invalid = [f"{r['case']} {r['rows']} {r['measurement']}: {r['note']}"
                     for r in RUN["results"] if r["status"] == "INVALID" and r["backend"] == "node"]
     failed = [g for g in gates if g.startswith("FAIL")]
-    complete = bool(RUN["results"]) and not invalid and not failed and RUN.get("self_checks_ok") is True
+    # a complete run measured every page and size it should have (C11): a run cut short, or narrowed with -k, is not
+    missing = sorted(bi.expected_results(CASES, ROWS, NODE_ROWS)
+                     - {(r["backend"], r["case"], r["rows"], r["measurement"]) for r in RUN["results"]})
+    complete = (bool(RUN["results"]) and not invalid and not failed and not missing
+                and RUN.get("self_checks_ok") is True)
     run_status = "COMPLETE" if complete else "INCOMPLETE"
     baseline = "yes" if allowed and complete else "no"
     common = {**env, "date": date, "baseline": baseline, "method": bi.METHOD, "run_status": run_status}
@@ -472,7 +476,8 @@ def test_summary_and_gates():
                                          "baseline": baseline, "baseline_reason": allowed_why, "run_status": run_status,
                                          "load_average": [RUN["load_average_start"], RUN["load_average_end"]],
                                          "results": RUN["results"], "projections": projections, "gates": gates,
-                                         "invalid": invalid, "node_invalid": node_invalid,
+                                         "invalid": invalid, "node_invalid": node_invalid, "missing": missing,
+                                         "rules": bi.RULES,
                                          "self_checks": RUN.get("self_checks"),
                                          "pages": {f"{c} {n}": i for (c, n), (_, i) in RUN["pages"].items()}})
     text = [f"interaction benchmark {RUN['stamp']}: level {os.environ.get('RI_BENCHMARK_LEVEL', 'fast')}, sizes {ROWS}, "
@@ -480,7 +485,8 @@ def test_summary_and_gates():
             f"run {run_status}, baseline {baseline} ({allowed_why})",
             f"  versions: {env['versions']}; processor {env['cpu']}, {env['cores']} cores; load "
             f"{RUN['load_average_start']} -> {RUN['load_average_end']}",
-            f"  method: {bi.METHOD}"]
+            f"  method: {bi.METHOD}",
+            f"  rules: {bi.RULES}"]
     text += [f"  {r['backend']:8} {r['case']:4} {r['rows']:>8} {r['measurement']:6} n {r['n']:2}  mean "
              f"{r['mean_ms']:9.1f}  median {r['median_ms']:9.1f}  MAD {r['mad_ms']:7.1f} ms  {r['status']}"
              for r in RUN["results"]]
@@ -489,6 +495,9 @@ def test_summary_and_gates():
              f"{v['linearity']}" for k, v in projections.items()]
     text += ["  gate: " + g for g in gates] + ["  INVALID/RETRY: " + i for i in invalid]
     text += ["  Node, reported only, INVALID: " + i for i in node_invalid]
+    if missing:
+        text += [f"  not measured in this run ({len(missing)}), so it cannot become a baseline: "
+                 + ", ".join(" ".join(map(str, m)) for m in missing[:6])]
     if RUN.get("self_checks_ok") is not True:
         text += ["  the self-checks did not pass in this run: it cannot become a baseline"]
     (run / "summary.txt").write_text("\n".join(text) + "\n", encoding="utf-8")

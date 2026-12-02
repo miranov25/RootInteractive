@@ -59,6 +59,10 @@ PLAIN_FACTOR = 1.2                # pages without a grid: median <= 1.2 x the al
 EXTREME = 0.5                     # one move more than half the median (and 3 frames) from its position's median: INVALID
 STABILITY = 0.15                  # review C4: a MAD, or mean minus median, above 15 % of the median -> INVALID, once more
 FRAME_MS = 17.0                   # ... unless it is within one animation frame (16.7 ms): drawn times come in frames
+SHORT_MOVE_MS, SHORT_MAD_MS = 10 * FRAME_MS, 2 * FRAME_MS   # a move under 10 frames: the spread may be 2 frames
+# (review of stage 0 v0.2, C10: two moves to a position differ by a frame or two near the frame floor; only the
+# spread check gets the two frames, the gates, the slow-move and extreme-move checks keep one)
+RULES = "stability-v3: MAD over all moves from each position's median, within 15 % or 1 frame (2 frames under 170 ms)"
 WARMUP_FAST, WARMUP_SLOW, WARMUP_LIMIT_MS = 3, 1, 500.0  # warm-up moves: 3 when the first move takes under 0.5 s
 PROFILED = 2                      # the CPU profile: 2 moves, at the largest size of the run only
 MOVES_BASE, MOVES_ROWS = 4, 100_000  # timed moves per point: 4 + 10^5/rows, rounded (the Architect, 2026-12-01)
@@ -356,6 +360,28 @@ def warmups(first_ms: float) -> int:
     return WARMUP_FAST if first_ms == first_ms and first_ms < WARMUP_LIMIT_MS else WARMUP_SLOW
 
 
+def mad_floor(median_ms: float) -> float:
+    """The spread (MAD) always allowed, whatever its share of the median: one frame, two frames for a move under 10
+    frames (170 ms). Near the frame floor two moves to the same position can differ by two frames, and with 4 moves
+    that alone gives a MAD just over one frame (alma2, plain profile at 10^6 rows: 18.4 ms)."""
+    return SHORT_MAD_MS if median_ms < SHORT_MOVE_MS else FRAME_MS
+
+
+def expected_results(cases, rows, node_rows) -> set:
+    """Every (backend, case, rows, measurement) a complete run must have measured: each page not skipped at each size
+    in Chromium (load, first computation, move), and in Node at its sizes (first computation, move). A run missing
+    any of them cannot become a baseline (review of stage 0 v0.2, C11)."""
+    out = set()
+    for case in cases:
+        for n in rows:
+            if case_skip(case, n):
+                continue
+            out |= {("chromium", case, n, m) for m in ("load", "first", "move")}
+            if n in node_rows:
+                out |= {("node", case, n, m) for m in ("first", "move")}
+    return out
+
+
 def _stats(v) -> dict:
     """Mean, median and MAD of one series, and its two stability checks (review C4): the MAD within 15 % of the median
     or within one frame; the mean within 15 % of the median or within one frame (one slow move)."""
@@ -364,7 +390,7 @@ def _stats(v) -> dict:
     mean = statistics.fmean(v)
     spread, skew = mad / max(med, 1e-9), (mean - med) / max(med, 1e-9)
     return {"median": med, "mad": mad, "mean": mean, "spread": spread, "skew": skew, "max": max(v),
-            "steady": spread <= STABILITY or mad <= FRAME_MS,
+            "steady": spread <= STABILITY or mad <= mad_floor(med),
             "no_tail": abs(skew) <= STABILITY or abs(mean - med) <= FRAME_MS}
 
 
@@ -399,7 +425,7 @@ def summary(values, positions=None) -> dict:
         # position, its own MAD is only half their difference)
         dev = [abs(x - per[pos]["median"]) for x, pos in zip(v, positions)]
         mad = statistics.median(dev)
-        steady = mad / max(med, 1e-9) <= STABILITY or mad <= FRAME_MS
+        steady = mad / max(med, 1e-9) <= STABILITY or mad <= mad_floor(med)
         # one extreme move: more than half the median, and more than three frames, from its position's median
         extreme = max(dev) > EXTREME * med and max(dev) > 3 * FRAME_MS
         # one slow move among 3 or more to a position: mean and median of that position too far apart

@@ -86,7 +86,9 @@ def test_a_steady_run_is_valid_and_an_unsteady_one_invalid():
 
 def test_a_spread_within_one_animation_frame_is_not_unsteady():
     assert bi.summary([20.0, 33.0, 20.0, 33.0, 26.0])["status"] == "VALID"     # MAD 7 ms: 27 % but within a frame
-    assert bi.summary([20.0, 60.0, 20.0, 60.0, 40.0])["status"] == "INVALID"   # MAD 20 ms: more than one frame
+    # under 10 frames (170 ms) two frames are allowed (review of v0.2, C10): MAD 20 ms is steady, MAD 40 ms is not
+    assert bi.summary([20.0, 60.0, 20.0, 60.0, 40.0])["status"] == "VALID"
+    assert bi.summary([10.0, 90.0, 10.0, 90.0, 50.0])["status"] == "INVALID"
 
 
 def test_a_move_not_drawn_again_makes_the_result_invalid():
@@ -272,3 +274,28 @@ def test_two_moves_to_a_position_do_not_decide_alone():
     assert s["status"] == "VALID" and s["mad_ms"] < 0.05 * s["median_ms"]
     # a real spike in a pair is still caught: 1000 ms against 389, more than half the median away
     assert bi.summary([385.6, 389.0, 385.6, 1000.0, 386.0], positions)["status"] == "INVALID"
+
+
+def test_two_frames_of_spread_for_a_move_under_ten_frames():
+    # review of v0.2, C10: alma2, the plain profile at 10^6 rows (critical level), the four archived moves R0/R1/R0/R1
+    times, positions = [93.6, 69.0, 155.0, 81.1], ["R0", "R1", "R0", "R1"]
+    s = bi.summary(times, positions)
+    assert math.isclose(s["median_ms"], 99.675) and math.isclose(s["mad_ms"], 18.375)
+    assert s["status"] == "VALID"                                             # 18.4 ms > 1 frame, < 2 frames
+    assert bi.mad_floor(99.675) == 2 * bi.FRAME_MS and bi.mad_floor(170.0) == bi.FRAME_MS
+    # a stall is still caught: 400 ms against 93.6 is more than half the median from its position's median
+    assert bi.summary([93.6, 69.0, 400.0, 81.1], positions)["status"] == "INVALID"
+    # from 10 frames on, one frame stays the floor: a MAD of 30 ms at a median of 180 ms (17 %) is unsteady, although
+    # it is under two frames
+    assert bi.summary([150.0, 150.0, 210.0, 210.0], positions)["status"] == "INVALID"
+
+
+def test_a_complete_run_measured_every_expected_page_and_size(monkeypatch):
+    # review of v0.2, C11: the set a run must contain before it may become a baseline
+    monkeypatch.delenv("RI_BENCHMARK_CASES", raising=False)
+    want = bi.expected_results(["G", "P", "N"], [50_000, 100_000], [50_000])
+    assert ("chromium", "G", 100_000, "move") in want and ("node", "P", 50_000, "first") in want
+    assert ("node", "G", 100_000, "move") not in want                         # Node only at its sizes
+    assert not any(c == "N" for _, c, _, _ in want)                           # N is skipped before stage 2
+    assert len(want) == 2 * 2 * 3 + 2 * 1 * 2
+    assert not any(c == "G" for _, c, _, _ in bi.expected_results(["G"], [10_000_000], []))   # G skipped at 10^7
