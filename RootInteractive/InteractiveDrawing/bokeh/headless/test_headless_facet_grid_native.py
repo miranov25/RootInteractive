@@ -194,29 +194,55 @@ WIDGETS_JS = r"""() => window.__riH.encode(window.__riH.models()
   .map(m => [m.type, m.title, Array.isArray(m.value) ? Array.from(m.value) : m.value]))"""
 
 
-def _page_state(session, grid, series=False):
-    """Review C3: what a show/hide control must not change: the lines, the whole profile (every column of every
-    row), the list of weight series it holds (the fixed curves), and the widgets' values."""
+# review R1 C: the rows the histogram actually selects (its filter's vector), not only the slider's value: the
+# table's length, the number of selected rows among them, a hash (FNV-1a, both directions) of their 0/1 vector,
+# and the selected entries past the table (the vector is padded to whole words, as invariance_driver.bits reads it)
+MASK_JS = r"""() => { const h = window.__riH.models().filter(m => m.type === 'HistoNdCDS')[0];
+  if (h == null || h.filter == null) return null;
+  const v = h.filter.v_compute(), n = h.source.get_length();
+  let a = 0x811c9dc5, b = 0x050c5d1f, sel = 0, extra = 0;
+  for (let i = 0; i < n; i++) {
+    const x = v[i] ? 1 : 0; sel += x;
+    a = Math.imul(a ^ x, 0x01000193) >>> 0; b = Math.imul(b ^ (v[n - 1 - i] ? 1 : 0), 0x01000193) >>> 0 }
+  for (let i = n; i < v.length; i++) if (v[i]) extra++;
+  return {rows: n, selected: sel, hash: a.toString(16) + '-' + b.toString(16), padding_selected: extra}; }"""
+
+
+def _page_state(session, grid, series=False, arrays=False):
+    """Review C3, R1: what a show/hide control must not change: the lines, the whole profile (every column of every
+    row), the weight series of every profile row in order (not only their set) and their list, the rows the
+    histogram selects, and the widgets' values. arrays=True: also whether the bin and sorted-row arrays are still the
+    ones saved by SAVE_ARRAYS_JS, with the same contents - read at this state, not only at the end (R1 B)."""
     cols = _projection_columns(grid, series)
     got = F.node_eval(session, F.PROJECTION_JS, [f"{F.HIST}_0", cols])
     missing = [k for k, v in got.items() if v is None]
     assert not missing, f"the projection has no column {missing}"
-    names = sorted({str(x) for x in got.pop("weights")}) if series else None
+    rows = [str(x) for x in got.pop("weights")] if series else None
     widgets = {(t, title): v for t, title, v in F.node_eval(session, WIDGETS_JS)}
-    return {"lines": _lines(session), "projection": {k: F.decode_numbers(v) for k, v in got.items()},
-            "series": names, "widgets": widgets}
+    state = {"lines": _lines(session), "projection": {k: F.decode_numbers(v) for k, v in got.items()},
+             "series_rows": rows, "series": sorted(set(rows)) if series else None,
+             "mask": F.node_eval(session, MASK_JS), "widgets": widgets}
+    if arrays:
+        state["arrays"] = F.node_eval(session, SAME_ARRAYS_JS)
+    return state
 
 
 def _check_state(now, before, names, shown, control):
-    """Review C3: the lines as _check_lines_kept; the profile, the series and every widget other than the control
-    (title `control`) unchanged."""
+    """Review C3, R1: the lines as _check_lines_kept; the profile, the series of every row in order, the list of
+    series, the selected rows and every widget other than the control (title `control`) unchanged; where read, the
+    bin and sorted-row arrays the same arrays with the same contents."""
     _check_lines_kept(now["lines"], before["lines"], names, shown)
     assert sorted(now["projection"]) == sorted(before["projection"])
     for k, v in before["projection"].items():
         np.testing.assert_array_equal(now["projection"][k], v, err_msg=f"profile column {k} changed")
+    assert now["series_rows"] == before["series_rows"], "the weight series of some profile rows changed"
     assert now["series"] == before["series"], ("the weight series changed", before["series"], now["series"])
+    assert before["mask"] is not None and now["mask"] == before["mask"], ("the selected rows changed",
+                                                                          before["mask"], now["mask"])
     other = {k: v for k, v in before["widgets"].items() if k[1] != control}
     assert {k: v for k, v in now["widgets"].items() if k[1] != control} == other, "another widget changed"
+    if "arrays" in now:
+        assert now["arrays"] is True, "the bin or sorted-row arrays changed (identity or contents)"
 
 
 GRID_LINES = {(r, c, k) for r in range(4) for c in range(4) for k in range(5)}
@@ -736,7 +762,8 @@ def test_n11_the_new_grid_adds_up_to_the_plain_profile(node_session, tmp_path):
 # ====================================================================================== N12: the group control
 SAVE_ARRAYS_JS = r"""() => { const h = window.__riH.models().filter(m => m.type === 'HistoNdCDS')[0];
   const a = [h._bin_indices, h._sorted_indices];
-  window.__riArrays = a; window.__riCopies = a.map(x => x == null ? null : Array.from(x)); return true; }"""
+  window.__riArrays = a; window.__riCopies = a.map(x => x == null ? null : Array.from(x));
+  return a[0] != null && a[1] != null; }"""          # review R1 B: both arrays exist when saved
 # review C3: the same arrays (identity) with the same contents (no change in place)
 SAME_ARRAYS_JS = r"""() => { const h = window.__riH.models().filter(m => m.type === 'HistoNdCDS')[0];
   const a = [h._bin_indices, h._sorted_indices];
@@ -758,22 +785,50 @@ GROUP_SET_JS = r"""async ([value]) => {
 def test_n12_showing_and_hiding_groups_recomputes_nothing(node_session, tmp_path):
     """N12 (C-V4-1, C-S1-04): the group control's widget gives text values ("0", "2"), turned into group numbers.
     All 80 lines shown at load (review C3). Some, none, all reordered: only the lines' visibility changes. Every line
-    keeps its X, Y, colour and dash; the whole profile, the other widgets' values (the selection) stay the same; the
-    bins, the sorted rows and the profile are not computed again, and the per-row arrays are the same arrays with the
-    same contents. A value that is not a group cannot be built into the page (N14); set from a script at run time, it
+    keeps its X, Y, colour and dash; the whole profile, the rows the histogram selects and the other widgets' values
+    stay the same; the bins, the sorted rows and the profile are not computed again, and at every state the per-row
+    arrays are the same arrays with the same contents (review R1). A value that is not a group cannot be built into the page (N14); set from a script at run time, it
     shows nothing and changes nothing else."""
     df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
     F.node_open(node_session, _native(tmp_path, df, g))
     before = _page_state(node_session, g)                  # reads the profile: any lazy computation is done
     _check_visibility(before["lines"], GRID_LINES, lambda key: True)       # review C3: all shown at load
+    assert before["mask"] is not None and before["mask"]["rows"] == before["mask"]["selected"] == len(df), before["mask"]
     F.node_eval(node_session, F.PROBE_JS)
-    F.node_eval(node_session, SAVE_ARRAYS_JS)
+    assert F.node_eval(node_session, SAVE_ARRAYS_JS) is True, "no bin or sorted-row array to compare"
     for value, shown in ((["0", "2"], {0, 2}), ([], set()), (["4", "3", "2", "1", "0"], {0, 1, 2, 3, 4}),
                          (["1", "7"], {1})):
         F.node_eval(node_session, GROUP_SET_JS, [value])
-        _check_state(_page_state(node_session, g), before, GRID_LINES, lambda key: key[2] in shown, "groupsShown")
+        _check_state(_page_state(node_session, g, arrays=True), before, GRID_LINES, lambda key: key[2] in shown,
+                     "groupsShown")
     assert F.node_eval(node_session, F.PROBE_READ_JS) == {"compute_bins": 0, "compute_sorted_indices": 0, "profile": 0}
     assert F.node_eval(node_session, SAME_ARRAYS_JS) is True
+
+
+MUTATE_ARRAYS_JS = r"""([how]) => { const h = window.__riH.models().filter(m => m.type === 'HistoNdCDS')[0];
+  if (how === 'change') h._bin_indices[0] = h._bin_indices[0] + 1;
+  if (how === 'restore') h._bin_indices[0] = window.__riCopies[0][0];
+  if (how === 'copy') { window.__riKeep = h._bin_indices; h._bin_indices = h._bin_indices.slice(); }
+  if (how === 'back') h._bin_indices = window.__riKeep;
+  return true; }"""
+
+
+@_node()
+def test_r1_the_row_array_check_finds_a_change_in_place(node_session, tmp_path):
+    """Review R1 B, negative control (runs today and always), on today's plain profile: SAVE_ARRAYS_JS finds both
+    arrays; SAME_ARRAYS_JS is false after one bin number is changed in place, true again once it is restored, false
+    for an equal copy (another array), and true again for the original. N12 and W7 read it at every state, so a
+    change that is restored before the end is still seen; MASK_JS reads the page's selected rows."""
+    df = _table(ROWS_SMALL)
+    F.node_open(node_session, _plain_page(tmp_path, df, "r1", compression="none"))
+    _plain_check(node_session, df, np.ones(len(df), bool))
+    assert F.node_eval(node_session, SAVE_ARRAYS_JS) is True
+    assert F.node_eval(node_session, SAME_ARRAYS_JS) is True
+    for how, same in (("change", False), ("restore", True), ("copy", False), ("back", True)):
+        F.node_eval(node_session, MUTATE_ARRAYS_JS, [how])
+        assert F.node_eval(node_session, SAME_ARRAYS_JS) is same, how
+    mask = F.node_eval(node_session, MASK_JS)
+    assert mask is not None and mask["rows"] == mask["selected"] == len(df), mask
 
 
 # ====================================================================================== N13: keeping the bins
@@ -1175,21 +1230,23 @@ def test_w7_the_curve_control_recomputes_nothing(node_session, tmp_path):
     """W7 (review F4, F6): the curve control `curvesShown`, separate from the fixed list of curves `curves`, shows one
     curve, none, then both reordered. All 160 lines shown at load (review C3). At every state all 160 lines E[r,c]:k:v
     exist (no more, no fewer, no duplicate name) and each one's visibility is right; every line keeps its X, Y, colour
-    and dash; the whole profile, its list of weight series (the fixed curves) and the other widgets' values stay the
-    same; a read of the profile after each change computes nothing again (bins, sorted rows, profile); the bin and
-    sorted-row arrays are the same arrays with the same contents."""
+    and dash; the whole profile, the weight series of every profile row in order and their list (the fixed curves),
+    the rows the histogram selects and the other widgets' values stay the same; a read of the profile after each
+    change computes nothing again (bins, sorted rows, profile); at every state the bin and sorted-row arrays are the
+    same arrays with the same contents (review R1)."""
     df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
     curves = ["cSide0", "cSide1"]
     F.node_open(node_session, _native(tmp_path, df, g, curves=curves))
     before = _page_state(node_session, g, series=True)
     _check_visibility(before["lines"], CURVE_LINES, lambda key: True)      # review C3: all shown at load
     assert before["series"] == sorted(curves), before["series"]
+    assert before["mask"] is not None and before["mask"]["rows"] == before["mask"]["selected"] == len(df), before["mask"]
     F.node_eval(node_session, F.PROBE_JS)
-    F.node_eval(node_session, SAVE_ARRAYS_JS)
+    assert F.node_eval(node_session, SAVE_ARRAYS_JS) is True, "no bin or sorted-row array to compare"
     for value, shown in ((["cSide1"], {1}), ([], set()), (["cSide1", "cSide0"], {0, 1})):
         F.node_eval(node_session, CURVE_SET_JS, [value])
-        _check_state(_page_state(node_session, g, series=True), before, CURVE_LINES, lambda key: key[3] in shown,
-                     "curvesShown")
+        _check_state(_page_state(node_session, g, series=True, arrays=True), before, CURVE_LINES,
+                     lambda key: key[3] in shown, "curvesShown")
     assert F.node_eval(node_session, F.PROBE_READ_JS) == {"compute_bins": 0, "compute_sorted_indices": 0, "profile": 0}
     assert F.node_eval(node_session, SAME_ARRAYS_JS) is True
 
@@ -1213,16 +1270,22 @@ def _fake_state():
     lines = {key: {"x": np.arange(3.0), "y": np.array([1.0, np.nan, 2.0]), "visible": True,
                    "color": F.CATEGORY10[key[2]], "dash": "solid" if key[3] == 0 else "dashed"} for key in CURVE_LINES}
     return {"lines": lines, "projection": {"mean": np.array([1.0, np.nan]), "count": np.array([3.0, 0.0])},
-            "series": ["cSide0", "cSide1"], "widgets": {("RangeSlider", "fCutVar"): [0.0, 1.0],
-                                                        ("MultiSelect", "curvesShown"): ["cSide0", "cSide1"]}}
+            "series_rows": ["cSide0", "cSide1"], "series": ["cSide0", "cSide1"],
+            "mask": {"rows": 64, "selected": 50, "hash": "a1b2c3d4-e5f60718", "padding_selected": 0},
+            "widgets": {("RangeSlider", "fCutVar"): [0.0, 1.0],
+                        ("MultiSelect", "curvesShown"): ["cSide0", "cSide1"]}}
 
 
 @UNIT
 @pytest.mark.parametrize("change", ["hidden at load", "X of one line", "Y of one line", "colour of one line",
-                                    "dash of one line", "a profile value", "a weight series", "the selection"])
+                                    "dash of one line", "a profile value", "a weight series", "the selection",
+                                    "two rows' series swapped", "the selected rows, the slider unchanged",
+                                    "the row arrays changed at one state", "no selection to compare"])
 def test_c3_the_state_check_finds_a_changed_page(change):
-    """Review C3, negative controls (run today and always): a page state with one wrong thing must fail the checks of
-    N12 and W7 (_check_visibility at load, _check_state after a change); the unchanged state passes."""
+    """Review C3, R1, negative controls (run today and always): a page state with one wrong thing must fail the
+    checks of N12 and W7 (_check_visibility at load, _check_state after a change); the unchanged state passes. R1: the
+    same set of series with two rows swapped, other selected rows behind an unchanged slider, the row arrays changed
+    at one intermediate state (then restored), and a page without a selection to compare."""
     import copy
     before = _fake_state()
     shown = lambda key: key[3] == 1                                        # noqa: E731
@@ -1230,6 +1293,7 @@ def test_c3_the_state_check_finds_a_changed_page(change):
     for key in CURVE_LINES:
         now["lines"][key]["visible"] = shown(key)
     now["widgets"][("MultiSelect", "curvesShown")] = ["cSide1"]
+    now["arrays"] = True
     _check_visibility(before["lines"], CURVE_LINES, lambda key: True)
     _check_state(now, before, CURVE_LINES, shown, "curvesShown")
     key = (2, 1, 3, 1)
@@ -1250,6 +1314,14 @@ def test_c3_the_state_check_finds_a_changed_page(change):
         now["series"] = ["cSide1"]
     elif change == "the selection":
         now["widgets"][("RangeSlider", "fCutVar")] = [0.2, 1.0]
+    elif change == "two rows' series swapped":
+        now["series_rows"] = ["cSide1", "cSide0"]                          # the same set, other rows
+    elif change == "the selected rows, the slider unchanged":
+        now["mask"] = {"rows": 64, "selected": 50, "hash": "0000c3d4-e5f60718", "padding_selected": 0}
+    elif change == "the row arrays changed at one state":
+        now["arrays"] = False
+    elif change == "no selection to compare":
+        before["mask"] = now["mask"] = None
     with pytest.raises(AssertionError):
         _check_state(now, before, CURVE_LINES, shown, "curvesShown")
 
@@ -1379,6 +1451,14 @@ DRAWN_JS = r"""([name]) => {
 LEGENDS_JS = r"""() => Bokeh.index.query(v => v.model.type === 'Legend').filter(v => v.model.visible)
   .map(v => v.model.items.filter(i => i.visible !== false).map(i => i.label.value))"""
 
+# review R2: each visible legend item with the line colour and dash of the renderers that draw its swatch
+LEGEND_ITEMS_JS = r"""() => Bokeh.index.query(v => v.model.type === 'Legend').filter(v => v.model.visible)
+  .map(v => v.model.items.filter(i => i.visible !== false).map(i => ({label: i.label.value,
+    renderers: i.renderers.map(r => ({
+      color: r.glyph && r.glyph.line_color && r.glyph.line_color.value != null ? r.glyph.line_color.value : null,
+      dash: r.glyph && r.glyph.line_dash && r.glyph.line_dash.value != null ? String(r.glyph.line_dash.value)
+                                                                            : null}))})))"""
+
 OLD_DRAWN_JS = r"""() => {
   // today's grid: each weight series is a line through its own small source named "h<c>_1#line w_<c>_<g>"
   const out = {};
@@ -1430,8 +1510,8 @@ def _idle(page):
 def test_b1_the_drawn_grid(headless_session, tmp_path, compression):
     """B1 (C-V4-4, C-V4-5, C-S1-08): the 16 x 5 grid in Chromium, the data sent both ways. 16 cells and 80
     identifiable lines; each line's drawn X and Y equal dfdraw's median of its cell and group; group k has Category10
-    colour k in every cell; one visible legend for the grid, its labels the group intervals; after a selection change
-    no stale line. No page error (B4)."""
+    colour k in every cell; one visible legend for the grid, its labels the group intervals, each swatch of its
+    group's colour (review R2); after a selection change no stale line. No page error (B4)."""
     df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
     ctx, page, errors = _open(headless_session, _native_html(tmp_path, df, g, compression=compression))
     try:
@@ -1439,6 +1519,7 @@ def test_b1_the_drawn_grid(headless_session, tmp_path, compression):
         assert all(v["color"] == F.CATEGORY10[k] for (_, _, k), v in _drawn(page).items())
         legends = page.evaluate(LEGENDS_JS)
         assert legends == [GROUP_LABELS], legends
+        _check_legend_swatches(page.evaluate(LEGEND_ITEMS_JS), [])                # review R2
         page.evaluate("v => { window.__riH.slider('fCutVar').value = v; }", [0.2, 0.7])
         _idle(page)
         ref = F.dfdraw_profile(df, g, _mask(df, {"fCutVar": (0.2, 0.7)}))
@@ -1454,19 +1535,24 @@ def test_b1_the_drawn_grid(headless_session, tmp_path, compression):
 def test_b2_the_group_control(headless_session, tmp_path):
     """B2 (C-V4-1): the real MultiSelect, by the user's selection: some, none, all reordered. The lines of every cell
     are shown and hidden. All 80 lines shown at load; at every state every line's visibility is right and it keeps its
-    drawn X, Y, colour and dash (review C3); the selection slider keeps its value; no page error."""
+    drawn X, Y, colour and dash (review C3); the selection slider keeps its value and the selected rows stay the same
+    (review R1). No page error. Scope (review R3): B2 checks what the browser draws and the selection; the profile,
+    the series of its rows and the row arrays are checked on the same page description in Node by N12 and W7."""
     df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
     ctx, page, errors = _open(headless_session, _native_html(tmp_path, df, g))
     try:
         before = _drawn(page)
         _check_visibility(before, GRID_LINES, lambda key: True)
         cut = page.evaluate("() => Array.from(window.__riH.slider('fCutVar').value)")
+        mask = page.evaluate(MASK_JS)
+        assert mask is not None and mask["rows"] == mask["selected"] == len(df), mask
         select = page.locator("select[multiple]")
         for labels, shown in ((["0", "2"], {0, 2}), ([], set()), (["4", "3", "2", "1", "0"], {0, 1, 2, 3, 4})):
             select.select_option(labels)
             _idle(page)
             _check_lines_kept(_drawn(page), before, GRID_LINES, lambda key: key[2] in shown)
             assert page.evaluate("() => Array.from(window.__riH.slider('fCutVar').value)") == cut
+            assert page.evaluate(MASK_JS) == mask, "the selected rows changed (review R1)"
         assert not errors, errors
     finally:
         ctx.close()
@@ -1555,6 +1641,49 @@ def _check_style(drawn, legends, curves):
     assert legends == [GROUP_LABELS + list(curves)], legends
 
 
+def _check_legend_swatches(items, curve_dashes):
+    """Review R2 (proposal section 4.4): one visible legend; the swatch of group item k is drawn by renderers of
+    Category10 colour k; the swatch of curve item v by renderers of curve v's dash (curve_dashes[v], as its lines are
+    drawn); every item has at least one renderer. A curve item's colour and a group item's dash are not fixed."""
+    assert len(items) == 1, ("not one visible legend", len(items))
+    groups = items[0][:len(items[0]) - len(curve_dashes)]
+    curve_items = items[0][len(groups):]
+    for k, item in enumerate(groups):
+        assert item["renderers"], ("a legend item without a renderer", item["label"])
+        assert all(r["color"] == F.CATEGORY10[k] for r in item["renderers"]), ("group swatch", k, item)
+    for v, item in enumerate(curve_items):
+        assert item["renderers"], ("a legend item without a renderer", item["label"])
+        assert all(r["dash"] == curve_dashes[v] for r in item["renderers"]), ("curve swatch", v, item)
+
+
+def _items(labels, colors, dashes):
+    return [[{"label": lab, "renderers": [{"color": c, "dash": d}]} for lab, c, d in zip(labels, colors, dashes)]]
+
+
+@UNIT
+@pytest.mark.parametrize("change", ["a group swatch of another colour", "a curve swatch of the other dash",
+                                    "an item without a renderer", "two legends"])
+def test_r2_the_legend_swatch_check_finds_a_wrong_swatch(change):
+    """Review R2, negative controls (run today and always): the legend swatch check fails when a group item is drawn
+    by a renderer of another group's colour, a curve item by the other curve's dash, an item has no renderer, or
+    there are two legends; the right legend passes."""
+    labels = GROUP_LABELS + ["cSide0", "cSide1"]
+    colors = list(F.CATEGORY10[:5]) + ["#808080", "#808080"]
+    dashes = ["solid"] * 6 + ["dashed"]
+    _check_legend_swatches(_items(labels, colors, dashes), ["solid", "dashed"])
+    items = _items(labels, colors, dashes)
+    if change == "a group swatch of another colour":
+        items[0][3]["renderers"][0]["color"] = F.CATEGORY10[2]
+    elif change == "a curve swatch of the other dash":
+        items[0][6]["renderers"][0]["dash"] = "solid"
+    elif change == "an item without a renderer":
+        items[0][1]["renderers"] = []
+    elif change == "two legends":
+        items = items + items
+    with pytest.raises(AssertionError):
+        _check_legend_swatches(items, ["solid", "dashed"])
+
+
 @UNIT
 @pytest.mark.parametrize("change", ["swapped dash in one cell", "one dash for both curves", "a wrong colour",
                                     "curve labels swapped", "group labels reordered", "a label missing",
@@ -1591,7 +1720,8 @@ def test_w9_two_curves_drawn(headless_session, tmp_path):
     """W9: a selection vector of two curves on the 16 x 5 grid in Chromium: exactly 160 named lines E[r,c]:k:v (no
     duplicate name), each drawn X and Y equal to its oracle; the style policy (proposal section 4.4, review C5):
     colour by group, one dash per curve in every cell and group, different for the two curves (lines alone have no
-    marker); one visible legend, exactly the 5 group labels then the 2 curve labels, in order. No page error."""
+    marker); one visible legend, exactly the 5 group labels then the 2 curve labels, in order; each item's swatch is
+    drawn by renderers of its group's colour or its curve's dash (review R2). No page error."""
     df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
     curves = ["cSide0", "cSide1"]
     ctx, page, errors = _open(headless_session, _native_html(tmp_path, df, g, curves=curves))
@@ -1601,6 +1731,8 @@ def test_w9_two_curves_drawn(headless_session, tmp_path):
         assert set(drawn) == names, ("not exactly the 160 named lines", sorted(set(drawn) ^ names)[:6])
         _assert_lines(drawn, F.curve_lines(_curve_refs(df, g, curves), g), "two curves")
         _check_style(drawn, page.evaluate(LEGENDS_JS), curves)
+        dashes = [drawn[(0, 0, 0, v)]["dash"] for v in range(len(curves))]     # one per curve, by _check_style
+        _check_legend_swatches(page.evaluate(LEGEND_ITEMS_JS), dashes)
         assert not errors, errors
     finally:
         ctx.close()
