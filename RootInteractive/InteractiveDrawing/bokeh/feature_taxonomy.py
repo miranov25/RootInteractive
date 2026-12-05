@@ -489,6 +489,18 @@ FEATURE_TAXONOMY = {
         "layer": "integration",
         "proof": "headless/test_headless_phase5_2_facet_grid.py",
     },
+    # PHASE_5_3 stage 1: the tests written before the code (strict expected failures until stage 2)
+    "HIST.facet_grid_native": {
+        "name": "A facet grid with groups drawn from one histogram (facet_by, group_by)",
+        "description": "One histogram over Y, X, the facet and the group variables, cut in regular bins; one figure "
+                       "entry with facet_by and group_by expanded into the cells (chosen by bin_index) and one line "
+                       "per group with one legend; a group control that only shows and hides lines; each row keeps "
+                       "its bin when the selection changes; wrong descriptions refused by name (PHASE_5_3)",
+        "priority": "P1",
+        "backends": ["python", "node", "browser"],
+        "layer": "integration",
+        "proof": "headless/test_headless_facet_grid_native.py",
+    },
     "DISPLAY.axis_label": {
         "name": "Parametric axis label (ConcatenatedString)",
         "description": "Axis title from a template with a parameter, option metadata (AxisTitle) and None; follows "
