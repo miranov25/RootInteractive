@@ -76,6 +76,11 @@ def table(rows: int, seed: int = bp.SEED, sparse: bool = False) -> pd.DataFrame:
     df["cat3"] = (df["group"].to_numpy() % 3).astype(np.uint8)
     rng = np.random.default_rng(seed + 12)
     df["f12"] = rng.uniform(0.0, 1.2, rows).astype(np.float32)
+    w = rng.exponential(1.0, rows)
+    w[rng.random(rows) < 0.05] = 0.0                              # some rows of weight 0 (they carry nothing)
+    df["w"] = w.astype(np.float32)                                # a physical weight, as a weight column
+    df["w2"] = rng.uniform(0.5, 2.0, rows).astype(np.float32)     # a second weight, for a weights vector
+    df["side"] = (rng.random(rows) < 0.5).astype(np.uint8)        # 0 or 1, for a selection vector
     if sparse:
         cell, group = df["cell"].to_numpy(), df["group"].to_numpy()
         drop = np.isin(cell, [0, 5, 15]) | ((cell == 9) & (group == 4))
@@ -109,15 +114,52 @@ def edge_table() -> pd.DataFrame:
 
 
 # ----------------------------------------------------------------------------------- the native page (section 3.1)
+# Curves (proposal v0.6, section 4.4): each is one weight series of the shared histogram, an alias computed in the
+# browser, with its kind. The examples: dfdraw's selection_vector (0/1 weights) and weights_vector entries.
+CURVES = {
+    "cSide0": {"variables": ["side"], "func": "return side == 0 ? 1 : 0", "kind": "unweighted"},
+    "cSide1": {"variables": ["side"], "func": "return side == 1 ? 1 : 0", "kind": "unweighted"},
+    "cOne": {"variables": ["side"], "func": "return 1", "kind": "unweighted"},
+    "cW": {"variables": ["w"], "func": "return w", "kind": "weighted"},
+    "cWW2": {"variables": ["w", "w2"], "func": "return w * w2", "kind": "weighted"},
+    "cSide1W": {"variables": ["side", "w"], "func": "return side == 1 ? w : 0", "kind": "weighted"},
+    "cSide0W": {"variables": ["side", "w"], "func": "return side == 0 ? w : 0", "kind": "weighted"},
+}
+
+
+def curve_weights(df: pd.DataFrame, curve: str) -> np.ndarray:
+    """The weight of each row for a curve of CURVES, computed in numpy as the alias computes it in the browser."""
+    side = df["side"].to_numpy()
+    w = df["w"].to_numpy().astype(np.float64)
+    return {"cSide0": (side == 0).astype(float), "cSide1": (side == 1).astype(float), "cOne": np.ones(len(df)),
+            "cW": w, "cWW2": w * df["w2"].to_numpy().astype(np.float64),
+            "cSide1W": np.where(side == 1, w, 0.0), "cSide0W": np.where(side == 0, w, 0.0)}[curve]
+
+
 def native_arrays(grid: dict, *, y_stat="quantile_0", min_entries=0, group_control=True, x_bins_parameter=False,
-                  extra=None, name=ENTRY, hist=HIST, widgets=("fCutVar",)) -> dict:
-    """The arrays of the native page: one histogram, one figure entry with facet_by and group_by. `extra` updates the
-    figure options (the refusal tests of N14 give wrong ones). x_bins_parameter: X's number of bins is the parameter
-    nbinsX (B8)."""
+                  extra=None, name=ENTRY, hist=HIST, widgets=("fCutVar",), curves=None, weight=None,
+                  statistics="dfdraw", quantile_method=None, curve_control=True, hist_extra=None) -> dict:
+    """The arrays of the native page (proposal v0.6, section 4.1): one histogram, one figure entry with facet_by and
+    group_by, the statistics of dfdraw. curves: names of CURVES, one weight series each (a weights or selection
+    vector), shown and hidden by the parameter "curves"; weight: one weight column (kind "weighted"). `extra` updates
+    the figure options and `hist_extra` the histogram (the refusal tests give wrong ones). x_bins_parameter: X's number
+    of bins is the parameter nbinsX (B8)."""
     ax = axes(grid)
     h = {"name": hist, "variables": [a[0] for a in ax], "nbins": [a[1] for a in ax], "range": [list(a[2]) for a in ax],
-         "quantiles": [0.5], "unbinned_projections": True, "quantile_method": "subbin"}
+         "quantiles": [0.5], "unbinned_projections": True, "statistics": statistics}
+    aliases = []
     params = [{"name": "minEntries", "value": min_entries, "range": [0, 1000]}]
+    if curves:
+        h["weights"] = "curves"
+        h["series_kind"] = {c: CURVES[c]["kind"] for c in curves}
+        aliases = [{"name": c, "variables": list(CURVES[c]["variables"]), "func": CURVES[c]["func"]} for c in curves]
+        params.append({"name": "curves", "value": list(curves), "options": list(curves)})
+    elif weight:
+        h["weights"] = weight
+        h["series_kind"] = {weight: "weighted"}
+    if quantile_method is not None:
+        h["quantile_method"] = quantile_method
+    h.update(hist_extra or {})
     groups = list(range(n_groups(grid)))
     if group_control:
         params.append({"name": "groupsShown", "value": groups, "options": groups})
@@ -136,10 +178,12 @@ def native_arrays(grid: dict, *, y_stat="quantile_0", min_entries=0, group_contr
     widget_params = [["range", [w]] for w in widgets]
     if group_control:
         widget_params.append(["multiSelect", ["groupsShown"], {"name": "groups"}])
+    if curves and curve_control:
+        widget_params.append(["multiSelect", ["curves"], {"name": "curves"}])
     if x_bins_parameter:
         widget_params.append(["select", ["nbinsX"], {"name": "nbinsX"}])
     return {"figures": figures, "widgets": widget_params, "histograms": [h], "parameters": params,
-            "layout": [[name]], "widgetLayout": [list(range(len(widget_params)))]}
+            "aliases": aliases, "layout": [[name]], "widgetLayout": [list(range(len(widget_params)))]}
 
 
 def old_arrays(grid: dict, *, y_stat="quantile_0", widgets=("fCutVar",)) -> dict:
@@ -185,13 +229,21 @@ def add_weights(df: pd.DataFrame, grid: dict) -> pd.DataFrame:
     return pd.concat([df, pd.DataFrame(cols)], axis=1)
 
 
-def from_array(df: pd.DataFrame, arrays: dict, compression="lossless"):
-    """RootInteractive's own page builder, bokehDrawSA.fromArray, with these arrays (review C-V4-5: the real call)."""
+COMPRESSIONS = ("none", "lossless")            # the two ways of sending the data (review C-S1-08)
+
+
+def from_array(df: pd.DataFrame, arrays: dict, compression="none"):
+    """RootInteractive's own page builder, bokehDrawSA.fromArray, with these arrays (review C-V4-5: the real call).
+    compression: "none" (RootInteractive's default, as the stage 0 benchmark) or "lossless" (CDSCompress)."""
     import RootInteractive.InteractiveDrawing.bokeh.bokehDrawSA as sa
     from RootInteractive.InteractiveDrawing.bokeh.headless.engine.scenario import LOSSLESS
+    if compression not in COMPRESSIONS:
+        raise ValueError(f"compression {compression!r}: one of {COMPRESSIONS}")
     kw = {}
     if compression == "lossless":
         kw["arrayCompression"] = [(p, list(a)) for p, a in LOSSLESS]
+    if arrays.get("aliases"):
+        kw["aliasArray"] = arrays["aliases"]
     before = sa.show
     sa.show = lambda *a, **k: None
     try:
@@ -202,10 +254,10 @@ def from_array(df: pd.DataFrame, arrays: dict, compression="lossless"):
         sa.show = before
 
 
-def build_error(df, arrays):
+def build_error(df, arrays, compression="none"):
     """None if the page builds, else (exception type, message, file:function where it was raised)."""
     try:
-        from_array(df, arrays)
+        from_array(df, arrays, compression)
         return None
     except Exception as exc:                                    # noqa: BLE001 - the signature names the exception
         last = traceback.extract_tb(exc.__traceback__)[-1]
@@ -283,6 +335,18 @@ def numpy_moments(df: pd.DataFrame, grid: dict, mask=None) -> dict:
     return {"entries": n, "mean": mean, "std": std}
 
 
+def curve_lines(refs: dict, grid: dict, stat="quantile_0", min_entries=0) -> dict:
+    """The lines of several curves: {(r, c, k, v): (x, y)}, v the curve's position in `refs` (an ordered dict of
+    curve name to its oracle). One curve: the keys of oracle_lines, (r, c, k)."""
+    if len(refs) == 1:
+        return oracle_lines(next(iter(refs.values())), grid, stat, min_entries)
+    out = {}
+    for v, ref in enumerate(refs.values()):
+        for (r, c, k), xy in oracle_lines(ref, grid, stat, min_entries).items():
+            out[(r, c, k, v)] = xy
+    return out
+
+
 def oracle_lines(ref: dict, grid: dict, stat="quantile_0", min_entries=0, x_bins: int = None) -> dict:
     """What each line must draw: {(r, c, k): (x centres, y values)} from the oracle, rows with entries >= min_entries,
     in X order. Facet bins: (r, c) = (first, second) variable; one facet variable: (0, its bin)."""
@@ -306,6 +370,99 @@ def oracle_lines(ref: dict, grid: dict, stat="quantile_0", min_entries=0, x_bins
                 k = k * n + gi
             keep = ref["entries"][rows] >= min_entries
             out[(r, c, k)] = (centres[keep], np.asarray(ref[stat][rows], float)[keep])
+    return out
+
+
+def _flat_bins(df: pd.DataFrame, grid: dict, x_bins: int = None):
+    """Each row's bin over X, the facet and the group axes (X fastest), -1 outside, by numpy.linspace edges with the
+    maximum in the last bin (decision L-46); rows with Y outside its range or not finite are outside too."""
+    ax = axes(grid, x_bins)
+    flat = np.zeros(len(df), np.int64)
+    inside = np.ones(len(df), bool)
+    stride = 1
+    for a in ax[1:]:
+        v = df[a[0]].to_numpy().astype(np.float64)
+        edges = np.linspace(a[2][0], a[2][1], a[1] + 1)
+        b = np.searchsorted(edges, v, side="right") - 1
+        b = np.where(v == edges[-1], a[1] - 1, b)
+        ok = np.isfinite(v) & (b >= 0) & (b < a[1])
+        inside &= ok
+        flat += np.where(ok, b, 0) * stride
+        stride *= a[1]
+    y = df[ax[0][0]].to_numpy().astype(np.float64)
+    inside &= np.isfinite(y) & (y >= ax[0][2][0]) & (y <= ax[0][2][1])
+    return np.where(inside, flat, -1), stride
+
+
+def dfdraw_weighted_median(x, w, method="inverted_cdf"):
+    """dfdraw's weighted median of one curve (plots/_hist_quantiles.py, decision AD-2/13.107): rows of weight 0 are
+    dropped, equal x ordered by weight; "inverted_cdf": the first x whose cumulative weight share is >= 0.5;
+    "linear": h = 0.5 (W - w1) + w1, linear in (cumulative weight, x). Written again here; dfdraw is not imported."""
+    keep = w > 0
+    x, w = x[keep], w[keep]
+    if x.size == 0:
+        return np.nan
+    order = np.lexsort((w, x))
+    x, w = x[order], w[order]
+    if method == "inverted_cdf":
+        cdf = np.cumsum(w, dtype=np.float64)
+        cdf /= cdf[-1]
+        k = int(np.searchsorted(cdf, 0.5, side="left"))
+        return float(x[min(k, x.size - 1)])
+    if x.size == 1:
+        return float(x[0])
+    cum = np.cumsum(w)
+    return float(np.interp(0.5 * (cum[-1] - w[0]) + w[0], cum, x))
+
+
+def dfdraw_profile(df: pd.DataFrame, grid: dict, mask=None, weights=None, kind="unweighted", median=None,
+                   x_bins: int = None) -> dict:
+    """The oracle of a curve with dfdraw's statistics (plots/profile.py; proposal v0.6, section 3.3), one value per
+    bin of X, the facet and the group axes, X fastest. weights: the curve's weight per row (None: every row 1); rows
+    of weight 0 are not in the curve. kind "unweighted": n rows, std with n - 1, sem = std / sqrt(n), median numpy
+    "linear"; kind "weighted": W = sum w, std = sqrt(sum w (y - mean)^2 / W), sem = std / sqrt(n_eff), n_eff = W^2 /
+    sum w^2, median dfdraw's weighted rule (`median`, default "inverted_cdf"). One row in a bin (or n_eff <= 1):
+    std 0 and sem 0 (the Architect's decision A1, 2026-12-05; dfdraw has NaN there). Columns: entries (n or W), count
+    (rows of weight > 0), mean, std, sem, sum_w2, quantile_0."""
+    flat, nbin = _flat_bins(df, grid, x_bins)
+    y = df[Y_AXIS[0]].to_numpy().astype(np.float64)
+    w = np.ones(len(df)) if weights is None else np.asarray(weights, np.float64)
+    take = flat >= 0
+    if mask is not None:
+        take &= np.asarray(mask, bool)
+    take &= np.isfinite(w) & (w > 0)
+    out = {k: np.full(nbin, np.nan) for k in ("mean", "std", "sem", "quantile_0")}
+    out["entries"] = np.zeros(nbin)
+    out["count"] = np.zeros(nbin)
+    out["sum_w2"] = np.zeros(nbin)
+    rows = np.flatnonzero(take)
+    order = np.argsort(flat[rows], kind="stable")
+    rows = rows[order]
+    bounds = np.searchsorted(flat[rows], np.arange(nbin + 1))
+    for b in range(nbin):
+        r = rows[bounds[b]:bounds[b + 1]]
+        if r.size == 0:
+            continue
+        yb, wb = y[r], w[r]
+        n = r.size
+        out["count"][b] = n
+        out["sum_w2"][b] = float(np.sum(wb * wb))
+        if kind == "unweighted":
+            out["entries"][b] = n
+            m = float(np.mean(yb))
+            sd = float(np.std(yb, ddof=1)) if n > 1 else 0.0
+            out["mean"][b], out["std"][b] = m, sd
+            out["sem"][b] = sd / np.sqrt(n) if n > 1 else 0.0
+            out["quantile_0"][b] = float(np.quantile(yb, 0.5, method="linear"))
+        else:
+            sw = float(np.sum(wb))
+            out["entries"][b] = sw
+            m = float(np.sum(wb * yb) / sw)
+            sd = float(np.sqrt(np.sum(wb * (yb - m) ** 2) / sw)) if n > 1 else 0.0
+            n_eff = sw * sw / out["sum_w2"][b]
+            out["mean"][b], out["std"][b] = m, sd
+            out["sem"][b] = sd / np.sqrt(n_eff) if n_eff > 1 else 0.0
+            out["quantile_0"][b] = dfdraw_weighted_median(yb, wb, median or "inverted_cdf")
     return out
 
 
@@ -350,7 +507,7 @@ PROJECTION_JS = r"""([name, columns]) => {
   for (const k of columns) { const v = ms[0].get_column(k); r[k] = v == null ? null : Array.from(v); }
   return window.__riH.encode(r); }"""
 
-# the lines of the entry `name`, by the naming contract: {"r,c:k": {x: [...], y: [...], visible, color}}, read from
+# the lines of the entry `name`, by the naming contract: {"r,c:k" or "r,c:k:v": {x, y, visible, color, dash}}, read from
 # each line's own source (Node: no drawing; the source's rows are what the line draws)
 LINES_JS = r"""([name]) => {
   const out = {};
@@ -360,7 +517,8 @@ LINES_JS = r"""([name]) => {
     if (s.update && s._needs_update) s.update();
     const col = spec => spec.field != null ? Array.from(s.get_column(spec.field) || []) : null;
     out[m.name.slice(name.length + 1).replace(']', '')] = {x: col(g.x), y: col(g.y), visible: m.visible,
-      color: g.line_color && g.line_color.value != null ? g.line_color.value : null};
+      color: g.line_color && g.line_color.value != null ? g.line_color.value : null,
+      dash: g.line_dash && g.line_dash.value != null ? String(g.line_dash.value) : null};
   }
   return window.__riH.encode(out); }"""
 

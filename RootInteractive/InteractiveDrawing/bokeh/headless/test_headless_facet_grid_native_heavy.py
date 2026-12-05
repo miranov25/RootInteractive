@@ -65,7 +65,11 @@ HEAP_JS_TYPES = r"""(columns) => {
   const out = {};
   for (const m of window.__riH.models()) {
     if (m.type !== 'CDSCompress' && m.type !== 'ColumnDataSource') continue;
-    for (const c of columns) { const v = m.get_column(c); if (v != null && out[c] == null) out[c] = v.constructor.name; }
+    for (const c of columns) {                    // C-S1-08: the type the browser holds, and its bytes per element
+      const v = m.get_column(c);
+      if (v != null && out[c] == null)
+        out[c] = Object.prototype.toString.call(v).slice(8, -1) + (v.BYTES_PER_ELEMENT ? '/' + v.BYTES_PER_ELEMENT : '/array');
+    }
   }
   return out; }"""
 
@@ -104,12 +108,15 @@ def _measure(headless_session, path, grid):
         ctx.close()
 
 
+@pytest.mark.parametrize("compression", F.COMPRESSIONS)
 @pytest.mark.parametrize("kind", list(KINDS))
 @pytest.mark.xfail(**STRICT)
-def test_b3_browser_memory_per_added_row(headless_session, tmp_path, kind):
-    """B3 (C-V4-4, C-V4-6): retained heap per added browser row between 2*10^5 and 10^6 rows, the median of three
-    fresh contexts per size, at most 60 bytes. Printed: each heap, the slope, the peak and the decoded column types.
-    A float32 column held as Float64Array is named in the failure (C-V4-6: resolved explicitly, never relaxed)."""
+def test_b3_browser_memory_per_added_row(headless_session, tmp_path, kind, compression):
+    """B3 (C-V4-4, C-V4-6, C-S1-02, C-S1-08): memory per added browser row between 2*10^5 and 10^6 rows, the median
+    of three fresh contexts per size, with the data sent uncompressed (RootInteractive's default: at most 60 bytes)
+    and compressed (reported only; its rule is decided at the acceptance of stage 2, decision D1 of 2026-12-05).
+    Printed: each memory, the slope, the peak, the plain profile of the same rows, the types the browser holds. A
+    float32 column held as Float64Array is named in the failure (C-V4-6: resolved explicitly, never relaxed)."""
     if os.environ.get("RI_FACET_GRID_MEMORY") != "1":
         pytest.skip("B3 runs at the acceptance of stage 2 only: set RI_FACET_GRID_MEMORY=1")
     grid = KINDS[kind]
@@ -118,25 +125,28 @@ def test_b3_browser_memory_per_added_row(headless_session, tmp_path, kind):
     heap, peaks, types, plain = {}, {}, {}, {}
     for rows in SIZES:
         df = F.table(rows)[_needed(grid)]
-        path = F.write_html(F.from_array(df, F.native_arrays(grid)), tmp_path / f"b3_{rows}.html")
+        path = F.write_html(F.from_array(df, F.native_arrays(grid), compression), tmp_path / f"b3_{rows}.html")
         runs = [_measure(headless_session, path, grid) for _ in range(REPEATS)]
         heap[rows] = float(np.median([r[0] for r in runs]))
         peaks[rows] = max(r[1] for r in runs)
         types[rows] = runs[0][2]
-        plain_path = F.write_html(F.from_array(df[[F.Y_AXIS[0], F.X_AXIS[0], "fCutVar"]], _plain_arrays()),
+        plain_path = F.write_html(F.from_array(df[[F.Y_AXIS[0], F.X_AXIS[0], "fCutVar"]], _plain_arrays(), compression),
                                   tmp_path / f"b3_plain_{rows}.html")
         plain[rows] = float(np.median([_measure(headless_session, plain_path, grid)[0] for _ in range(REPEATS)]))
     slope = (heap[SIZES[1]] - heap[SIZES[0]]) / (SIZES[1] - SIZES[0])
     plain_slope = (plain[SIZES[1]] - plain[SIZES[0]]) / (SIZES[1] - SIZES[0])
-    print(f"B3 {kind}: heap {heap}, peak {peaks}, {slope:.1f} bytes per added row (the plain profile of the same rows "
+    print(f"B3 {kind}, compression {compression}: heap {heap}, peak {peaks}, {slope:.1f} bytes per added row (the plain profile of the same rows "
           f"in the same run: {plain_slope:.1f}), column types {types[SIZES[1]]}")
-    widened = [c for c, t in types[SIZES[1]].items() if t == "Float64Array"]
+    widened = [c for c, t in types[SIZES[1]].items() if t.startswith("Float64Array")]
+    if compression != "none":
+        return                        # reported only; the rule for compressed pages is decided at stage 2 (D1)
     assert slope <= LIMIT_BYTES_PER_ROW, (f"{slope:.1f} bytes per added row (limit {LIMIT_BYTES_PER_ROW}); columns held "
                                           f"as float64 in the browser: {widened or 'none'}")
 
 
+@pytest.mark.parametrize("compression", F.COMPRESSIONS)
 @pytest.mark.parametrize("page_kind", ["plain profile", "today's 16 x 5 grid"])
-def test_b3_today_memory_per_added_row(headless_session, tmp_path, page_kind):
+def test_b3_today_memory_per_added_row(headless_session, tmp_path, page_kind, compression):
     """B3's reference, runs today (RI_FACET_GRID_MEMORY=1): the same measurement on an ordinary profile (Y, X and the
     cut column) and on today's 16 x 5 grid (one histogram per cell, 80 weight columns). Printed: bytes per added row
     and the column types the browser holds. Measured 2026-12-05 in Chromium 158: 59 and 510 bytes per row, columns
@@ -153,15 +163,15 @@ def test_b3_today_memory_per_added_row(headless_session, tmp_path, page_kind):
         else:
             df = F.add_weights(df, g).drop(columns=[a[0] for a in g["facets"] + g["groups"]])
             arrays = F.old_arrays(g)
-        path = F.write_html(F.from_array(df, arrays), tmp_path / f"today_{rows}.html")
+        path = F.write_html(F.from_array(df, arrays, compression), tmp_path / f"today_{rows}.html")
         runs = [_measure(headless_session, path, {"facets": [], "groups": []}) for _ in range(REPEATS)]
         mem[rows] = float(np.median([r[0] for r in runs]))
         types[rows] = runs[0][2]
     slope = (mem[SIZES[1]] - mem[SIZES[0]]) / (SIZES[1] - SIZES[0])
-    print(f"B3 today, {page_kind}: memory {mem}, {slope:.1f} bytes per added row, column types {types[SIZES[1]]}")
-    TODAY[page_kind] = slope
-    if len(TODAY) == 2:
-        assert TODAY["today's 16 x 5 grid"] > TODAY["plain profile"], TODAY
+    print(f"B3 today, {page_kind}, compression {compression}: memory {mem}, {slope:.1f} bytes per added row, column types {types[SIZES[1]]}")
+    TODAY[(page_kind, compression)] = slope
+    if ("plain profile", compression) in TODAY and ("today's 16 x 5 grid", compression) in TODAY:
+        assert TODAY[("today's 16 x 5 grid", compression)] > TODAY[("plain profile", compression)], TODAY
 
 
 TODAY = {}

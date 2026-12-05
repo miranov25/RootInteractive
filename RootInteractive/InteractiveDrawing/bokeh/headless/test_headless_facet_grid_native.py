@@ -4,15 +4,21 @@ In plain words.
 - A facet grid shows one profile (the median or the mean of Y in bins of X) in many cells, one line per group in each
   cell. Today the compiler writes one histogram per cell and C x G columns of 0/1 weights ("the old way"). Stage 2
   adds the native way: one histogram over Y, X, the facet and the group variables, and one figure entry with the keys
-  facet_by and group_by (proposal v0.4, section 3; approved with comments by GPT33.RI, 2026-12-05).
+  facet_by and group_by (proposal v0.6, section 4). The grid draws dfdraw's statistics (v0.6, section 3.3): std
+  with n - 1, the error bar sem, the median by numpy's "linear" (with weights dfdraw's "inverted_cdf" or "linear"),
+  and one value in a bin gives std 0 and sem 0 (the Architect's decision A1, 2026-12-05).
+- Weights in all three forms (none, one column, a vector) and selection vectors: each curve is one weight series of
+  the same histogram, an alias computed in the browser, with its kind ("unweighted" or "weighted").
 - Every test of the native way fails today with exactly one named reason: the page builds, the keys facet_by and
   group_by are silently ignored, and the entry gives one figure instead of the cells (KnownDefect, a strict expected
   failure). Since stage 2 they are ordinary tests.
 - Test N13 fails today for a second reason, on an ordinary profile too: every selection change cuts all rows into
   bins again (HistoNdCDS.ts: change_selection marks the range stale, update_range marks the bins dirty).
 - The parts on today's way already run and pass: they show that the oracles, the readers and the old way agree.
-- The numbers are judged against independent oracles (review C-V4-8): the group 7 oracle (invariance_oracle.profile)
-  and plain numpy sums. Old way against new way to the last bit is a strict extra check, never the reference.
+- The numbers are judged against independent oracles (review C-V4-8): dfdraw's statistics written again in numpy
+  (facet_grid_native.dfdraw_profile; dfdraw is not imported), the group 7 oracle (invariance_oracle.profile, today's
+  statistics) and plain numpy sums. Old way against new way to the last bit is a strict extra check (entries and mean),
+  never the reference.
 
 The tests (v0.4 numbering; the review's comments C-V4-1 to C-V4-9 inside them):
   N1  every bin's numbers equal the oracle; each line draws its cell and group      N2  empty cells and groups
@@ -23,6 +29,7 @@ The tests (v0.4 numbering; the review's comments C-V4-1 to C-V4-9 inside them):
   N12 showing and hiding groups recomputes nothing                                    N13 a selection change keeps the bins
   N14 the checks in Python, refused by name                                           N15 the bin numbers
   N16 a 7-dimension histogram
+  W1-W12 weights, weight vectors and selection vectors (W9 in Chromium)
   B1 the drawn grid, B2 the group control, B8 a live number of X bins, B9 the same lines as today (Chromium; B4, no
   page error, is checked in each). B3 memory and B7 10^7 rows: test_headless_facet_grid_native_heavy.py.
   N8 (Node times) is not a test here: the stage 0 benchmark reports Node's times (decision D3a, review C-V4-9).
@@ -79,42 +86,69 @@ def _table(rows=ROWS, sparse=False) -> pd.DataFrame:
     return _TABLES[key].copy()
 
 
-def _native(tmp_path, df, grid, name="native", **kw):
+def _build_native(df, grid, compression, kw):
+    """The native page; KnownDefect while a rule per series (a dict as quantile_method) is refused (today's message)."""
+    try:
+        return F.from_array(df, F.native_arrays(grid, **kw), compression)
+    except ValueError as exc:
+        known_defect("unknown quantile_method {" in str(exc),
+                     f"a median rule per series is not accepted yet (PHASE_5_3 stage 2): {exc}")
+        raise
+
+
+def _native(tmp_path, df, grid, name="native", compression="none", **kw):
     """The native page as JSON for Node; KnownDefect while facet_by / group_by do not exist."""
-    obj = F.from_array(df, F.native_arrays(grid, **kw))
+    obj = _build_native(df, grid, compression, kw)
     sig = F.missing_native(obj, grid)
     known_defect(sig is not None, sig or "")
     return F.write_json(obj, tmp_path / f"{name}.json")
 
 
-def _projection_columns(grid):
+STATS = ("entries", "count", "mean", "std", "sem", "sum_w2", "quantile_0")
+
+
+def _projection_columns(grid, series=False):
     n = len(F.axes(grid))
-    return (["entries", "mean", "std", "quantile_0"] + [f"bin_center_{j}" for j in range(1, n)]
-            + [f"bin_index_{j}" for j in range(1, n)])
+    return (list(STATS) + [f"bin_center_{j}" for j in range(1, n)] + [f"bin_index_{j}" for j in range(1, n)]
+            + (["weights"] if series else []))
 
 
-def _read_projection(session, grid, hist=F.HIST):
-    got = F.node_eval(session, F.PROJECTION_JS, [f"{hist}_0", _projection_columns(grid)])
+def _read_projection(session, grid, hist=F.HIST, series=None):
+    """The grid's profile; with `series`, only the rows of that weight series (curve)."""
+    got = F.node_eval(session, F.PROJECTION_JS, [f"{hist}_0", _projection_columns(grid, series is not None)])
     missing = [k for k, v in got.items() if v is None]
     assert not missing, f"the projection {hist}_0 has no column {missing}"
-    return {k: F.decode_numbers(v) for k, v in got.items()}
+    if series is None:
+        return {k: F.decode_numbers(v) for k, v in got.items()}
+    keep = np.asarray([str(x) for x in got["weights"]]) == series
+    assert keep.any(), f"no rows of the series {series}"
+    return {k: F.decode_numbers(v)[keep] for k, v in got.items() if k != "weights"}
 
 
 def _lines(session, name=F.ENTRY):
     got = F.node_eval(session, F.LINES_JS, [name])
     out = {}
     for key, v in got.items():
-        cell, k = key.split(":")
-        r, c = (int(x) for x in cell.split(","))
-        out[(r, c, int(k))] = {"x": F.decode_numbers(v["x"]), "y": F.decode_numbers(v["y"]), "visible": v["visible"],
-                               "color": v["color"]}
+        parts = key.split(":")
+        r, c = (int(x) for x in parts[0].split(","))
+        out[(r, c) + tuple(int(x) for x in parts[1:])] = {
+            "x": F.decode_numbers(v["x"]), "y": F.decode_numbers(v["y"]), "visible": v["visible"],
+            "color": v["color"], "dash": v.get("dash")}
     return out
 
 
-def _assert_projection(got, ref, what):
-    np.testing.assert_array_equal(got["entries"], np.asarray(ref["entries"], float), err_msg=what + " entries")
-    for k in ("mean", "std", "quantile_0"):
-        F.assert_close(got[k], ref[k], f"{what} {k}")
+def _assert_projection(got, ref, what, weighted=False):
+    """Every column the oracle has: entries and count exact (entries of a weighted curve = sum of weights: to 1e-9),
+    the statistics to 1e-9 with an atol scaled to the data, NaN only where NaN."""
+    if weighted:
+        F.assert_close(got["entries"], ref["entries"], what + " entries")
+    else:
+        np.testing.assert_array_equal(got["entries"], np.asarray(ref["entries"], float), err_msg=what + " entries")
+    if "count" in ref:
+        np.testing.assert_array_equal(got["count"], np.asarray(ref["count"], float), err_msg=what + " count")
+    for k in ("mean", "std", "sem", "sum_w2", "quantile_0"):
+        if k in ref:
+            F.assert_close(got[k], ref[k], f"{what} {k}")
 
 
 def _assert_lines(lines, expected, what):
@@ -171,6 +205,12 @@ def test_the_two_oracles_agree(grid):
         F.assert_close(ref[k], chk[k], k, rtol=1e-12)
     assert len(F.oracle_lines(ref, g)) == F.n_cells(g) * F.n_groups(g)
     assert (np.asarray(ref["entries"]) > 0).mean() > 0.9
+    d = F.dfdraw_profile(df, g)                       # dfdraw's statistics: the same entries and means; std with n - 1
+    np.testing.assert_array_equal(d["entries"], chk["entries"])
+    F.assert_close(d["mean"], chk["mean"], "mean", rtol=1e-12)
+    n = chk["entries"]
+    F.assert_close(d["std"], np.where(n > 1, chk["std"] * np.sqrt(n / np.where(n > 1, n - 1, 1)),
+                                      np.where(n == 1, 0.0, np.nan)), "std n - 1", rtol=1e-12)
 
 
 @UNIT
@@ -215,7 +255,24 @@ def _refusal_cases():
                                                            "nbins": [8, 10, 4, 4, 300],
                                                            "range": [[0.5, 1.5], [0, 200000], [0, 50], [0, 1],
                                                                      [-0.5, 299.5]]}, "cat3"),
+        # v0.6 section 4.9, item 5 (C-S1-04) and item 6 (weights and statistics)
+        "groupsShown holding a value that is not a group": ({}, None, "groupsShown"),
+        "an unknown statistics": ({}, {"statistics": "nope"}, "statistics"),
+        "series_kind without one of the series": ({}, {"series_kind": {"cSide0": "unweighted"}}, "series_kind"),
+        "series_kind with an unknown kind": ({}, {"series_kind": {"cSide0": "unweighted", "cSide1": "bad"}},
+                                             "series_kind"),
+        "an unknown median rule for one series": ({}, {"quantile_method": {"cSide0": "nope", "cSide1": "linear"}},
+                                                  "nope"),
+        "a weighted median rule for an unweighted series": ({}, {"quantile_method": {"cSide0": "inverted_cdf",
+                                                                                     "cSide1": "linear"}},
+                                                            "unweighted"),
+        "an empty list of curves": ({}, None, "curves"),
     }
+
+
+CURVE_CASES = {"series_kind without one of the series", "series_kind with an unknown kind",
+               "an unknown median rule for one series", "a weighted median rule for an unweighted series",
+               "an empty list of curves"}
 
 
 REFUSALS = _refusal_cases()
@@ -225,18 +282,31 @@ REFUSALS = _refusal_cases()
 @pytest.mark.parametrize("case", list(REFUSALS))
 @pytest.mark.xfail(**STRICT)
 def test_n14_a_wrong_grid_is_refused_by_name(case):
-    """N14 (v0.4 section 3.4): each wrong description is refused in Python, before the page is written, with a
-    ValueError that names the wrong key or variable. Today: the page builds and the keys are ignored."""
+    """N14 (v0.6 section 4.9): each wrong description is refused in Python, before the page is written, with a
+    ValueError that names the wrong key, variable or value. Today: the page builds and the keys are ignored (or, for
+    a rule per series, it is refused for another reason)."""
     figure_extra, hist_update, named = REFUSALS[case]
     df = _table(ROWS_SMALL)
-    arrays = F.native_arrays(F.GRIDS["16x5"], extra=figure_extra)
+    curves = ["cSide0", "cSide1"] if case in CURVE_CASES else None
+    arrays = F.native_arrays(F.GRIDS["16x5"], extra=figure_extra, curves=curves)
     if hist_update:
         arrays["histograms"][0].update(hist_update)
     if case == "a parameter as the number of facet bins":
         arrays["parameters"].append({"name": "nbinsF", "value": 4, "options": [2, 4, 8]})
+    if case == "groupsShown holding a value that is not a group":
+        shown = next(p for p in arrays["parameters"] if p["name"] == "groupsShown")
+        shown["value"], shown["options"] = [0, 7], [0, 1, 2, 3, 4, 7]
+    if case == "an empty list of curves":
+        curves_parameter = next(p for p in arrays["parameters"] if p["name"] == "curves")
+        curves_parameter["value"], curves_parameter["options"] = [], []
+        arrays["histograms"][0]["series_kind"] = {}
     err = F.build_error(df, arrays)
     known_defect(err is not None and err[0] == "KeyError" and "not found in data source None" in err[1],
                  f"refused, but not by name: {case}; {err}")
+    known_defect(err is not None and err[0] == "ValueError" and "unknown quantile_method {" in err[1],
+                 f"refused for another reason (a rule per series is not accepted yet): {case}; {err}")
+    known_defect(err is not None and err[0] == "IndexError" and case == "an empty list of curves",
+                 f"refused, but not by name (an empty weight list fails deep in the page builder): {err}")
     if err is None:
         obj = F.from_array(df, arrays)
         sig = F.missing_native(obj, F.GRIDS["16x5"])
@@ -251,12 +321,13 @@ def test_n14_a_wrong_grid_is_refused_by_name(case):
                                        ("codes", ROWS_SMALL)])
 @pytest.mark.xfail(**STRICT)
 def test_n1_every_bin_and_every_line_equal_the_oracle(node_session, tmp_path, grid, rows):
-    """N1: for every X bin x cell x group, entries (exact), mean, std (ddof 0) and median equal the group 7 oracle;
-    the projection's bin_index columns keep the histogram's own axis numbering (C-V4-2); each cell's line of each
-    group draws exactly that cell's and group's projection rows, in X order (the naming contract, C-V4-4)."""
+    """N1: for every X bin x cell x group, dfdraw's statistics (v0.6, section 3.3): entries and count exact; mean,
+    std with n - 1, sem = std / sqrt(n), sum_w2 and the median by numpy's "linear" to 1e-9 (C-S1-01, A1); the
+    projection's bin_index columns keep the histogram's own axis numbering (C-V4-2); each cell's line of each group
+    draws exactly that cell's and group's projection rows, in X order (the naming contract, C-V4-4)."""
     df, g = _table(rows), F.GRIDS[grid]
     F.node_open(node_session, _native(tmp_path, df, g))
-    got, ref = _read_projection(node_session, g), F.oracle(df, g)
+    got, ref = _read_projection(node_session, g), F.dfdraw_profile(df, g)
     _assert_projection(got, ref, grid)
     for j, idx in _expected_bin_index(got, g).items():
         np.testing.assert_array_equal(got[f"bin_index_{j}"], idx, err_msg=f"bin_index_{j}")
@@ -270,7 +341,7 @@ def test_n2_empty_cells_and_groups(node_session, tmp_path):
     NaN, no error; the empty cells still have their lines (all NaN), so the grid's legend is the same everywhere."""
     df, g = _table(ROWS_SMALL, sparse=True), F.GRIDS["16x5"]
     F.node_open(node_session, _native(tmp_path, df, g))
-    got, ref = _read_projection(node_session, g), F.oracle(df, g)
+    got, ref = _read_projection(node_session, g), F.dfdraw_profile(df, g)
     assert (np.asarray(ref["entries"]) == 0).sum() >= 3 * 5 * 10, "the sparse grid must have empty bins"
     _assert_projection(got, ref, "sparse")
     lines = _lines(node_session)
@@ -288,7 +359,7 @@ def test_n3_rows_outside_the_grid_are_counted_nowhere(node_session, tmp_path):
     g = F.GRIDS["2x2x2x2"]
     base = _table(ROWS_SMALL)
     df = F.add_outside_rows(base)
-    ref_without, ref_with = F.oracle(base, g), F.oracle(df, g)
+    ref_without, ref_with = F.dfdraw_profile(base, g), F.dfdraw_profile(df, g)
     np.testing.assert_array_equal(ref_with["entries"], ref_without["entries"])     # the oracle agrees: not vacuous
     assert len(df) == len(base) + 32
     F.node_open(node_session, _native(tmp_path, df, g))
@@ -301,7 +372,7 @@ def test_n4_min_entries_hides_exactly_the_bins_below_it(node_session, tmp_path):
     """N4: the existing filter 'entries >= minEntries' (here 250, about half of the bins) AND-ed with each cell's own
     rows: each line draws exactly its rows with at least 250 entries. No second mechanism."""
     df, g = _table(ROWS), F.GRIDS["16x5"]
-    ref = F.oracle(df, g)
+    ref = F.dfdraw_profile(df, g)
     below = (np.asarray(ref["entries"]) < 250).mean()
     assert 0.2 < below < 0.8, below
     F.node_open(node_session, _native(tmp_path, df, g, min_entries=250))
@@ -309,24 +380,25 @@ def test_n4_min_entries_hides_exactly_the_bins_below_it(node_session, tmp_path):
 
 
 @_node()
+@pytest.mark.parametrize("compression", F.COMPRESSIONS)
 @pytest.mark.xfail(**STRICT)
-def test_n5_a_selection_changed_and_set_back(node_session, tmp_path):
+def test_n5_a_selection_changed_and_set_back(node_session, tmp_path, compression):
     """N5: a cut on fCutVar, then a second cut on X: every bin and line equal the oracle on the selected rows. Both
-    set back: every bin equals its value at load, exactly."""
+    set back: every bin equals its value at load, exactly. With the data sent both ways (C-S1-08)."""
     df, g = _table(ROWS), F.GRIDS["16x5"]
-    F.node_open(node_session, _native(tmp_path, df, g, widgets=("fCutVar", "fFt0Occ")))
+    F.node_open(node_session, _native(tmp_path, df, g, compression=compression, widgets=("fCutVar", "fFt0Occ")))
     at_load = _read_projection(node_session, g)
     cuts = {}
     for col, value in (("fCutVar", (0.2, 0.7)), ("fFt0Occ", (30000.0, 150000.0))):
         _set_range(node_session, col, value, _probes())
         cuts[col] = value
-        ref = F.oracle(df, g, _mask(df, cuts))
+        ref = F.dfdraw_profile(df, g, _mask(df, cuts))
         _assert_projection(_read_projection(node_session, g), ref, f"cut {cuts}")
         _assert_lines(_lines(node_session), F.oracle_lines(ref, g), f"cut {cuts}")
     for col in ("fCutVar", "fFt0Occ"):
         _set_range(node_session, col, "full", _probes())
     back = _read_projection(node_session, g)
-    for k in ("entries", "mean", "std", "quantile_0"):
+    for k in STATS:
         np.testing.assert_array_equal(back[k], at_load[k], err_msg=f"set back: {k}")
 
 
@@ -359,10 +431,11 @@ def _by_cell_group(ref, grid):
 @_node()
 @pytest.mark.xfail(**STRICT)
 def test_n6_old_way_against_new_way(node_session, tmp_path):
-    """N6 (C-V4-8): the same rows built both ways, with the same given ranges. First today's way against the oracle
-    (entries, mean, std; the median is reported, see below); then the new way against the oracle; then, as a strict
-    extra check, entries, mean and std of the two ways equal to the last bit: the rows of a bin are visited in the
-    same order and today's 0-weights add exactly zero (HistoNdProfile.ts, the running mean)."""
+    """N6 (C-V4-8): the same rows built both ways, with the same given ranges. First today's way against the group 7
+    oracle (entries, mean, std with n; the median is reported, see below); then the new way against dfdraw's
+    statistics (std with n - 1); then, as a strict extra check, entries and mean of the two ways equal to the last
+    bit: the rows of a bin are visited in the same order and today's 0-weights add exactly zero (HistoNdProfile.ts,
+    the running mean). std is not compared between the ways: today's uses n, the grid's n - 1 (decision A1)."""
     df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
     old_df = F.add_weights(df, g)
     F.node_open(node_session, F.write_json(F.from_array(old_df, F.old_arrays(g)), tmp_path / "old.json"))
@@ -374,10 +447,10 @@ def test_n6_old_way_against_new_way(node_session, tmp_path):
             F.assert_close(v[k], ref[key][k], f"old way {key} {k}")
     F.node_open(node_session, _native(tmp_path, df, g))
     new = _read_projection(node_session, g)
-    _assert_projection(new, F.oracle(df, g), "new way")
+    _assert_projection(new, F.dfdraw_profile(df, g), "new way")
     new_by = _by_cell_group(new, g)
     for key in old:
-        for stat in ("entries", "mean", "std"):
+        for stat in ("entries", "mean"):
             a, b = old[key][stat], new_by[key][stat]
             same = np.array_equal(a.view(np.int64), b.view(np.int64)) or np.array_equal(a, b, equal_nan=True)
             assert same, f"old and new way differ in the last bit: {key} {stat}: {a - b}"
@@ -449,15 +522,17 @@ def test_n7_one_histogram_and_one_set_of_arrays(node_session, tmp_path, grid):
 
 # ====================================================================================== N9: float16
 FLOAT16_JS = r"""() => { const ms = window.__riH.models().filter(m => m.type === 'HistoNdProfile');
-  try { return window.__riH.encode({entries: Array.from(ms[0].get_column('entries'))}); }
+  try { const r = {}; for (const k of ['entries', 'mean', 'quantile_0']) r[k] = Array.from(ms[0].get_column(k));
+        return window.__riH.encode(r); }
   catch (e) { return window.__riH.encode({error: e.message}); } }"""
 
 
 @_node()
 @pytest.mark.xfail(**STRICT)
 def test_n9_a_float16_column_decodes(node_session, tmp_path):
-    """N9: a float16 column (Y) in a compressed page decodes to numpy's values: the profile's entries equal numpy's.
-    Today the page cannot read it: 'Unknown dtype: float16' (SerializationUtils.ts)."""
+    """N9 (C-S1-03): a float16 column (Y) in a compressed page decodes to numpy's values: the profile's entries, mean
+    and median equal numpy's on the float16 values computed in float64 (float16 is storage only). Today the page
+    cannot read it: 'Unknown dtype: float16' (SerializationUtils.ts)."""
     df = _table(ROWS_SMALL)
     df["qMaxExpR0"] = df["qMaxExpR0"].astype(np.float16)
     arrays = {"figures": [[["bin_center_1"], ["mean"], {"source": "h16_0"}]], "widgets": [["range", ["fCutVar"]]],
@@ -465,12 +540,14 @@ def test_n9_a_float16_column_decodes(node_session, tmp_path):
                               "range": [F.Y_RANGE, list(F.X_AXIS[2])], "unbinned_projections": True,
                               "quantiles": [0.5]}],
               "parameters": [], "layout": [[0]], "widgetLayout": [[0]]}
-    F.node_open(node_session, F.write_json(F.from_array(df, arrays), tmp_path / "f16.json"))
+    F.node_open(node_session, F.write_json(F.from_array(df, arrays, "lossless"), tmp_path / "f16.json"))
     got = F.node_eval(node_session, FLOAT16_JS)
     known_defect(got.get("error") == "Unknown dtype: float16", "float16 is not decoded: " + str(got.get("error")))
     ref = io.profile([df["qMaxExpR0"].to_numpy().astype(np.float64), df["fFt0Occ"].to_numpy().astype(np.float64)],
                      [8, 10], np.ones(len(df), bool), 0, [0.5], ranges=[tuple(F.Y_RANGE), F.X_AXIS[2]])
     np.testing.assert_array_equal(F.decode_numbers(got["entries"]), np.asarray(ref["entries"], float))
+    for k in ("mean", "quantile_0"):
+        F.assert_close(F.decode_numbers(got[k]), ref[k], f"float16 {k}")
 
 
 # ====================================================================================== N10: a cell by its bin number
@@ -481,7 +558,7 @@ def test_n10_twelve_cells_chosen_by_their_bin_number(node_session, tmp_path):
     its bin number bin_index_2, never chosen by comparing the float centre."""
     df, g = _table(ROWS_SMALL), F.GRIDS["12cells"]
     F.node_open(node_session, _native(tmp_path, df, g))
-    got, ref = _read_projection(node_session, g), F.oracle(df, g)
+    got, ref = _read_projection(node_session, g), F.dfdraw_profile(df, g)
     np.testing.assert_array_equal(got["bin_index_2"], np.tile(np.repeat(np.arange(12), 10), 2))
     _assert_lines(_lines(node_session), F.oracle_lines(ref, g), "12 cells")
 
@@ -553,9 +630,10 @@ GROUP_SET_JS = r"""async ([value]) => {
 @_node()
 @pytest.mark.xfail(**STRICT)
 def test_n12_showing_and_hiding_groups_recomputes_nothing(node_session, tmp_path):
-    """N12 (C-V4-1): the group control's widget gives text values ("0", "2"), turned into group numbers. Some, none,
-    all reordered, and a value that is not a group: only the lines' visibility changes; the bins, the sorted rows and
-    the profile are not computed again, and the per-row arrays are the same arrays."""
+    """N12 (C-V4-1, C-S1-04): the group control's widget gives text values ("0", "2"), turned into group numbers.
+    Some, none, all reordered: only the lines' visibility changes; the bins, the sorted rows and the profile are not
+    computed again, and the per-row arrays are the same arrays. A value that is not a group cannot be built into the
+    page (N14); set from a script at run time, it shows nothing and changes nothing else."""
     df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
     F.node_open(node_session, _native(tmp_path, df, g))
     _read_projection(node_session, g)
@@ -592,6 +670,12 @@ def _plain_check(session, df, mask, y_range=F.Y_RANGE):
     _assert_projection({k: F.decode_numbers(v) for k, v in got.items()}, _plain_ref(df, mask, y_range), "plain")
 
 
+KEEP_BINS_JS = r"""() => { const h = window.__riH.models().filter(m => m.type === 'HistoNdCDS');
+  window.__riBins = h.map(m => m._bin_indices); return h.length; }"""
+SAME_BINS_JS = r"""() => window.__riH.models().filter(m => m.type === 'HistoNdCDS')
+  .every((m, i) => m._bin_indices != null && m._bin_indices === window.__riBins[i])"""
+
+
 def _bins_recomputed(session):
     return F.node_eval(session, F.PROBE_READ_JS)["compute_bins"]
 
@@ -599,13 +683,15 @@ def _bins_recomputed(session):
 @_node()
 @pytest.mark.xfail(**STRICT)
 def test_n13_a_selection_change_keeps_the_bins_of_a_plain_profile(node_session, tmp_path):
-    """N13 (the Architect's decision; C-V4-3): an ordinary profile with every range given. A selection change and its
-    reset do not compute the rows' bins again, and every bin still equals the oracle. Today every selection change
-    computes them again (exact signature: once per change)."""
+    """N13 (the Architect's decision; C-V4-3, C-S1-06): an ordinary profile with every range given. A selection change
+    and its reset do not compute the rows' bins again, the bin array is the same array, and every bin still equals
+    the oracle. Today every selection change computes them again (exact signature: once per change; the array is
+    reused, so its identity alone would not show it)."""
     df = _table(ROWS_SMALL)
     F.node_open(node_session, _plain_page(tmp_path, df, "plain13"))
     _plain_check(node_session, df, np.ones(len(df), bool))
     F.node_eval(node_session, F.PROBE_JS)
+    F.node_eval(node_session, KEEP_BINS_JS)
     probes = [["hp_0", "entries", ["HistoNdProfile"]]]
     _set_range(node_session, "fCutVar", (0.2, 0.7), probes)
     _plain_check(node_session, df, _mask(df, {"fCutVar": (0.2, 0.7)}))
@@ -615,6 +701,7 @@ def test_n13_a_selection_change_keeps_the_bins_of_a_plain_profile(node_session, 
     n = _bins_recomputed(node_session)
     known_defect(first == 1 and n == 2, f"the row bins are recomputed on a selection change ({n} times for 2 changes)")
     assert n == 0, f"the row bins were computed {n} times for two selection changes"
+    assert F.node_eval(node_session, SAME_BINS_JS) is True, "the bin array is not the same array (C-S1-06)"
 
 
 @_node()
@@ -622,7 +709,7 @@ def test_n13_a_changed_column_of_the_same_length_recomputes_the_bins(node_sessio
     """N13 (C-V4-3), runs today and must still pass after stage 2: the source's X column replaced by new values of the
     same length: the bins are computed again and every bin equals the oracle on the new values."""
     df = _table(ROWS_SMALL)
-    F.node_open(node_session, _plain_page(tmp_path, df, "plain13m", compression=None))
+    F.node_open(node_session, _plain_page(tmp_path, df, "plain13m", compression="none"))
     F.node_eval(node_session, F.PROBE_JS)
     new_x = np.ascontiguousarray(df["fFt0Occ"].to_numpy()[::-1])
     r = F.node_eval(node_session, r"""async ([x]) => {
@@ -658,7 +745,7 @@ def test_n13_an_automatic_range_keeps_the_bins_only_while_it_is_unchanged(node_s
     _set_range(node_session, "fCutVar", (0.6, 1.0), probes)
     _plain_check(node_session, df, _mask(df, {"fCutVar": (0.6, 1.0)}), y_range=None)
     assert _bins_recomputed(node_session) >= kept + 1, "a changed range must compute the bins again"
-    known_defect(kept >= 1, f"the row bins are recomputed ({kept} times) on a selection change that keeps the "
+    known_defect(kept == 2, f"the row bins are recomputed ({kept} times) on a selection change that keeps the "
                             f"automatic range")
     assert kept == 0, kept
 
@@ -671,32 +758,40 @@ def test_n13_a_selection_change_keeps_the_bins_of_the_grid(node_session, tmp_pat
     F.node_open(node_session, _native(tmp_path, df, g))
     _read_projection(node_session, g)
     F.node_eval(node_session, F.PROBE_JS)
+    F.node_eval(node_session, KEEP_BINS_JS)
     _set_range(node_session, "fCutVar", (0.2, 0.7), _probes())
-    ref = F.oracle(df, g, _mask(df, {"fCutVar": (0.2, 0.7)}))
+    ref = F.dfdraw_profile(df, g, _mask(df, {"fCutVar": (0.2, 0.7)}))
     _assert_lines(_lines(node_session), F.oracle_lines(ref, g), "cut")
     assert _bins_recomputed(node_session) == 0
+    assert F.node_eval(node_session, SAME_BINS_JS) is True
 
 
 # ====================================================================================== N15: the bin numbers
 @_node()
 @pytest.mark.xfail(**STRICT)
 def test_n15_bin_numbers_on_the_histogram_and_its_projection(node_session, tmp_path):
-    """N15 (C-V4-2): values on the lower edge, an inner edge and the upper edge (the range maximum in the last bin),
-    just outside both ends, and NaN, for a facet and a group variable. The histogram has bin_index_0 ... bin_index_3
-    and its projection along Y bin_index_1 ... bin_index_3 (the histogram's own numbering), integers equal to the bin
-    of the centre; the entries equal the oracle's (outside values and NaN in no bin)."""
+    """N15 (C-V4-2, C-S1-07): values on the lower edge, an inner edge and the upper edge (the range maximum in the
+    last bin), just outside both ends, and NaN, for a facet and a group variable. The histogram has bin_index_0 ...
+    bin_index_3, each value the bin number of its dense bin (first axis fastest), and its projection along Y
+    bin_index_1 ... bin_index_3 (the histogram's own numbering), equal to the bin of the centre; the entries equal
+    the oracle's (outside values and NaN in no bin)."""
     df = F.edge_table()
     g = {"facets": [("fHadronicRate", 4, [0, 50])], "groups": [("mdEdxExp", 5, [40, 100])]}
     F.node_open(node_session, _native(tmp_path, df, g))
     got = _read_projection(node_session, g)
     for j, idx in _expected_bin_index(got, g).items():
         np.testing.assert_array_equal(got[f"bin_index_{j}"], idx, err_msg=f"bin_index_{j}")
-    np.testing.assert_array_equal(got["entries"], np.asarray(F.oracle(df, g)["entries"], float))
+    np.testing.assert_array_equal(got["entries"], np.asarray(F.dfdraw_profile(df, g)["entries"], float))
     hist = F.node_eval(node_session, r"""() => { const h = window.__riH.models().filter(m => m.type === 'HistoNdCDS')[0];
       const r = {}; for (let j = 0; j < 4; j++) { const v = h.get_column('bin_index_' + j);
       r[j] = v == null ? null : Array.from(v); } return window.__riH.encode(r); }""")
-    for j in range(4):
+    nbins = [a[1] for a in F.axes(g)]
+    dense = np.arange(int(np.prod(nbins)))
+    stride = 1
+    for j, nb in enumerate(nbins):                       # C-S1-07: the histogram's own values, first axis fastest
         assert hist[str(j)] is not None, f"the histogram has no bin_index_{j}"
+        np.testing.assert_array_equal(np.asarray(hist[str(j)]), (dense // stride) % nb, err_msg=f"bin_index_{j}")
+        stride *= nb
 
 
 # ====================================================================================== N16: 7 dimensions
@@ -726,8 +821,195 @@ def test_n16_a_grid_on_six_axes(node_session, tmp_path):
     """N16, the grid part: Y, X, two facet and two group variables (6 axes, 4 cells x 6 groups) equal the oracle."""
     df, g = _table(ROWS_SMALL), F.GRIDS["2x2x2x2"]
     F.node_open(node_session, _native(tmp_path, df, g))
-    _assert_projection(_read_projection(node_session, g), F.oracle(df, g), "6 axes")
-    _assert_lines(_lines(node_session), F.oracle_lines(F.oracle(df, g), g), "6 axes")
+    ref = F.dfdraw_profile(df, g)
+    _assert_projection(_read_projection(node_session, g), ref, "6 axes")
+    _assert_lines(_lines(node_session), F.oracle_lines(ref, g), "6 axes")
+
+
+# ====================================================================================== W: weights and curve vectors
+def _curve_refs(df, grid, curves, mask=None, medians=None):
+    """The oracle of each curve (dfdraw's statistics by the curve's kind), in the order of `curves`."""
+    medians = medians or {}
+    return {c: F.dfdraw_profile(df, grid, mask, weights=F.curve_weights(df, c), kind=F.CURVES[c]["kind"],
+                                median=medians.get(c)) for c in curves}
+
+
+def _assert_curves(session, df, grid, curves, mask=None, what="", medians=None):
+    """Every curve's profile rows and every line (r, c, k, v) equal the curve's oracle."""
+    refs = _curve_refs(df, grid, curves, mask, medians)
+    for c, ref in refs.items():
+        _assert_projection(_read_projection(session, grid, series=c), ref, f"{what} curve {c}",
+                           weighted=F.CURVES[c]["kind"] == "weighted")
+    _assert_lines(_lines(session), F.curve_lines(refs, grid), what)
+
+
+@_node()
+@pytest.mark.parametrize("rule", ["inverted_cdf", "linear"])
+@pytest.mark.xfail(**STRICT)
+def test_w1_one_weight_column(node_session, tmp_path, rule):
+    """W1: one weight column w (about 5 % of the rows have weight 0). entries = sum of w, count = rows of weight > 0,
+    the weighted mean, std = sqrt(sum w (y - mean)^2 / W), sum_w2, sem = std / sqrt(n_eff), and the weighted median by
+    dfdraw's rule (both rules), against dfdraw's definitions written in numpy (proposal v0.6, section 3.3)."""
+    df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
+    F.node_open(node_session, _native(tmp_path, df, g, weight="w", quantile_method={"w": rule}))
+    ref = F.dfdraw_profile(df, g, weights=df["w"].to_numpy(), kind="weighted", median=rule)
+    _assert_projection(_read_projection(node_session, g), ref, f"weight w, {rule}", weighted=True)
+    _assert_lines(_lines(node_session), F.oracle_lines(ref, g), f"weight w, {rule}")
+
+
+@_node()
+@pytest.mark.xfail(**STRICT)
+def test_w2_a_group_whose_weights_are_all_zero(node_session, tmp_path):
+    """W2: rows of weight 0 carry nothing; in cell 9 every row of group 4 has weight 0: there entries 0, count 0,
+    mean, std, sem and median NaN, the line exists with NaN values, no error."""
+    df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
+    cell, group = F.cell_group_codes(df, g)
+    df.loc[(cell == 9) & (group == 4), "w"] = np.float32(0)
+    F.node_open(node_session, _native(tmp_path, df, g, weight="w"))
+    ref = F.dfdraw_profile(df, g, weights=df["w"].to_numpy(), kind="weighted")
+    _assert_projection(_read_projection(node_session, g), ref, "all weights 0", weighted=True)
+    assert np.isnan(_lines(node_session)[(2, 1, 4)]["y"]).all()
+
+
+@UNIT
+@pytest.mark.xfail(**STRICT)
+def test_w3_a_negative_weight_is_refused_by_name():
+    """W3: a weight column with a negative value is refused in Python, by name (dfdraw refuses it too). Today the
+    page builds."""
+    df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
+    df.loc[3, "w"] = np.float32(-0.5)
+    arrays = F.native_arrays(g, weight="w")
+    err = F.build_error(df, arrays)
+    if err is None:
+        sig = F.missing_native(F.from_array(df, arrays), g)
+        known_defect(sig is not None, f"a negative weight is not refused; {sig}")
+    assert err is not None and err[0] == "ValueError" and "w" in err[1] and "negative" in err[1], err
+
+
+@_node()
+@pytest.mark.xfail(**STRICT)
+def test_w4_a_weights_vector(node_session, tmp_path):
+    """W4: dfdraw's weights_vector=[None, "w", "w*w2"]: three curves (cOne unweighted, cW and cWW2 weighted, the
+    last an expression), each against its oracle; lines E[r,c]:k:v, v the curve's position."""
+    df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
+    curves = ["cOne", "cW", "cWW2"]
+    F.node_open(node_session, _native(tmp_path, df, g, curves=curves))
+    _assert_curves(node_session, df, g, curves, what="weights vector")
+
+
+@_node()
+@pytest.mark.xfail(**STRICT)
+def test_w5_a_selection_vector(node_session, tmp_path):
+    """W5: dfdraw's selection_vector=["side == 0", "side == 1"]: two curves of weight 0 or 1, kind "unweighted":
+    each equals the unweighted oracle on its rows: std with n - 1, sem = std / sqrt(n), the median by numpy's
+    "linear" (proposal v0.6, section 3.3)."""
+    df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
+    curves = ["cSide0", "cSide1"]
+    F.node_open(node_session, _native(tmp_path, df, g, curves=curves))
+    _assert_curves(node_session, df, g, curves, what="selection vector")
+
+
+@_node()
+@pytest.mark.parametrize("compose,curves", [("inner", ["cSide0", "cSide1W"]),
+                                            ("outer", ["cSide0", "cSide0W", "cSide1", "cSide1W"])])
+@pytest.mark.xfail(**STRICT)
+def test_w6_selections_times_weights(node_session, tmp_path, compose, curves):
+    """W6: selection_vector=["side == 0", "side == 1"] with weights_vector=[None, "w"], as the compiler lists the
+    curves: paired (dfdraw's default, "inner": side 0 unweighted, side 1 times w) and all combinations ("outer")."""
+    df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
+    F.node_open(node_session, _native(tmp_path, df, g, curves=curves))
+    _assert_curves(node_session, df, g, curves, what=compose)
+
+
+CURVE_SET_JS = r"""async ([value]) => {
+  const w = window.__riH.models().filter(m => m.type === 'MultiSelect' && m.title === 'curves');
+  if (w.length !== 1) throw Error('expected one MultiSelect titled curves, found ' + w.length);
+  w[0].value = value;
+  for (let i = 0; i < 10; i++) await new Promise(r => setTimeout(r, 0));
+  return true; }"""
+
+
+@_node()
+@pytest.mark.xfail(**STRICT)
+def test_w7_the_curve_control_recomputes_nothing(node_session, tmp_path):
+    """W7: the curve control (a multi-select of the curves) shows one curve, none, then both reordered: only the
+    lines' visibility changes in every cell; no bin, sorted row list or profile is computed again, and the per-row
+    arrays are the same arrays."""
+    df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
+    curves = ["cSide0", "cSide1"]
+    F.node_open(node_session, _native(tmp_path, df, g, curves=curves))
+    _read_projection(node_session, g, series="cSide0")
+    F.node_eval(node_session, F.PROBE_JS)
+    F.node_eval(node_session, KEEP_BINS_JS)
+    for value, shown in ((["cSide1"], {1}), ([], set()), (["cSide1", "cSide0"], {0, 1})):
+        F.node_eval(node_session, CURVE_SET_JS, [value])
+        lines = _lines(node_session)
+        assert {key[3] for key, v in lines.items() if v["visible"]} == shown, (value, shown)
+    assert F.node_eval(node_session, F.PROBE_READ_JS) == {"compute_bins": 0, "compute_sorted_indices": 0, "profile": 0}
+    assert F.node_eval(node_session, SAME_BINS_JS) is True
+
+
+@_node()
+@pytest.mark.xfail(**STRICT)
+def test_w8_a_selection_change_with_three_curves(node_session, tmp_path):
+    """W8: three curves (cOne, cW, cSide1); a cut on fCutVar and its reset: every curve equals its oracle each time,
+    and the rows' bins are not computed again."""
+    df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
+    curves = ["cOne", "cW", "cSide1"]
+    F.node_open(node_session, _native(tmp_path, df, g, curves=curves))
+    _assert_curves(node_session, df, g, curves, what="at load")
+    F.node_eval(node_session, F.PROBE_JS)
+    _set_range(node_session, "fCutVar", (0.2, 0.7), _probes())
+    _assert_curves(node_session, df, g, curves, _mask(df, {"fCutVar": (0.2, 0.7)}), "cut")
+    _set_range(node_session, "fCutVar", "full", _probes())
+    _assert_curves(node_session, df, g, curves, what="reset")
+    assert _bins_recomputed(node_session) == 0
+
+
+@_node()
+def test_w10_today_a_0_1_weight_gives_numpy_linear_median(node_session, tmp_path):
+    """W10, runs today (proposal v0.6, section 3.3): an ordinary profile with one weight series, the selection
+    side == 1 as a weight of 0 or 1 (an alias), quantile_method "linear": its entries are the number of selected rows
+    and its median equals numpy's unweighted "linear" over them, as dfdraw computes a selection-only curve."""
+    df = _table(ROWS_SMALL)
+    arrays = _plain_arrays()
+    arrays["histograms"][0].update({"weights": "curves", "quantile_method": "linear"})
+    arrays["parameters"] = [{"name": "curves", "value": ["cSide1"], "options": ["cSide1"]}]
+    arrays["aliases"] = [{"name": "cSide1", "variables": ["side"], "func": F.CURVES["cSide1"]["func"]}]
+    F.node_open(node_session, F.write_json(F.from_array(df, arrays), tmp_path / "w10.json"))
+    got = F.node_eval(node_session, F.PROJECTION_JS, ["hp_0", ["weights", "entries", "mean", "quantile_0"]])
+    keep = np.asarray([str(x) for x in got["weights"]]) == "cSide1"
+    ref = F.dfdraw_profile(df, {"facets": [], "groups": []}, weights=F.curve_weights(df, "cSide1"), kind="unweighted")
+    np.testing.assert_array_equal(F.decode_numbers(got["entries"])[keep], ref["entries"])
+    for k in ("mean", "quantile_0"):
+        F.assert_close(F.decode_numbers(got[k])[keep], ref[k], f"0/1 weight {k}")
+
+
+@_node()
+@pytest.mark.xfail(**STRICT)
+def test_w11_one_value_in_a_bin_gives_a_zero_error_bar(node_session, tmp_path):
+    """W11 (the Architect's decision A1): a small table where many bins hold one row and some two. One row (or one
+    row of positive weight): std 0 and sem 0 (dfdraw would give NaN); two rows: dfdraw's numbers. Unweighted and
+    weighted curves."""
+    df, g = _table(ROWS_SMALL).iloc[:300].reset_index(drop=True), F.GRIDS["16x5"]
+    curves = ["cOne", "cW"]
+    refs = _curve_refs(df, g, curves)
+    assert (refs["cOne"]["count"] == 1).sum() > 20 and (refs["cOne"]["count"] == 2).sum() > 5, "not vacuous"
+    F.node_open(node_session, _native(tmp_path, df, g, curves=curves))
+    _assert_curves(node_session, df, g, curves, what="one value")
+    for c in curves:
+        got = _read_projection(node_session, g, series=c)
+        one = refs[c]["count"] == 1
+        assert (got["std"][one] == 0).all() and (got["sem"][one] == 0).all(), c
+
+
+@_node()
+def test_w12_today_pages_without_statistics_keep_their_numbers(node_session, tmp_path):
+    """W12, runs today and must keep passing after stage 2: an ordinary profile without the option "statistics"
+    keeps RootInteractive's numbers: std with n (the group 7 oracle), entries, mean and its median rule."""
+    df = _table(ROWS_SMALL)
+    F.node_open(node_session, _plain_page(tmp_path, df, "w12", compression="none"))
+    _plain_check(node_session, df, np.ones(len(df), bool))
 
 
 # ====================================================================================== Chromium
@@ -738,7 +1020,9 @@ DRAWN_JS = r"""([name]) => {
       const n = r.model.name;
       if (!n || !n.startsWith(name + '[') || !r.glyph || !r.glyph._x) continue;
       out[n.slice(name.length + 1).replace(']', '')] = {x: Array.from(r.glyph._x), y: Array.from(r.glyph._y),
-        visible: r.model.visible, color: r.model.glyph.line_color.value};
+        visible: r.model.visible, color: r.model.glyph.line_color.value,
+        dash: r.model.glyph.line_dash && r.model.glyph.line_dash.value != null ? String(r.model.glyph.line_dash.value)
+                                                                               : null};
     }
   }
   return window.__riH.encode(out); }"""
@@ -769,15 +1053,16 @@ def _drawn(page, name=F.ENTRY):
     raw = json.loads(page.evaluate(DRAWN_JS, [name]))
     out = {}
     for key, v in raw.items():
-        cell, k = key.split(":")
-        r, c = (int(x) for x in cell.split(","))
-        out[(r, c, int(k))] = {"x": F.decode_numbers(v["x"]), "y": F.decode_numbers(v["y"]), "visible": v["visible"],
-                               "color": v["color"]}
+        parts = key.split(":")
+        r, c = (int(x) for x in parts[0].split(","))
+        out[(r, c) + tuple(int(x) for x in parts[1:])] = {
+            "x": F.decode_numbers(v["x"]), "y": F.decode_numbers(v["y"]), "visible": v["visible"],
+            "color": v["color"], "dash": v.get("dash")}
     return out
 
 
-def _native_html(tmp_path, df, grid, name="native", **kw):
-    obj = F.from_array(df, F.native_arrays(grid, **kw))
+def _native_html(tmp_path, df, grid, name="native", compression="none", **kw):
+    obj = _build_native(df, grid, compression, kw)
     sig = F.missing_native(obj, grid)
     known_defect(sig is not None, sig or "")
     return F.write_html(obj, tmp_path / f"{name}.html")
@@ -789,21 +1074,23 @@ def _idle(page):
 
 
 @_browser
+@pytest.mark.parametrize("compression", F.COMPRESSIONS)
 @pytest.mark.xfail(**STRICT)
-def test_b1_the_drawn_grid(headless_session, tmp_path):
-    """B1 (C-V4-4, C-V4-5): the 16 x 5 grid in Chromium. 16 cells and 80 identifiable lines; each line's drawn X and
-    Y equal the oracle of its cell and group; group k has Category10 colour k in every cell; one visible legend for
-    the grid, its labels the group intervals; after a selection change no stale line. No page error (B4)."""
+def test_b1_the_drawn_grid(headless_session, tmp_path, compression):
+    """B1 (C-V4-4, C-V4-5, C-S1-08): the 16 x 5 grid in Chromium, the data sent both ways. 16 cells and 80
+    identifiable lines; each line's drawn X and Y equal dfdraw's median of its cell and group; group k has Category10
+    colour k in every cell; one visible legend for the grid, its labels the group intervals; after a selection change
+    no stale line. No page error (B4)."""
     df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
-    ctx, page, errors = _open(headless_session, _native_html(tmp_path, df, g))
+    ctx, page, errors = _open(headless_session, _native_html(tmp_path, df, g, compression=compression))
     try:
-        _assert_lines(_drawn(page), F.oracle_lines(F.oracle(df, g), g), "drawn")
+        _assert_lines(_drawn(page), F.oracle_lines(F.dfdraw_profile(df, g), g), "drawn")
         assert all(v["color"] == F.CATEGORY10[k] for (_, _, k), v in _drawn(page).items())
         legends = page.evaluate(LEGENDS_JS)
         assert len(legends) == 1 and legends[0] == ["[40, 52)", "[52, 64)", "[64, 76)", "[76, 88)", "[88, 100]"], legends
         page.evaluate("v => { window.__riH.slider('fCutVar').value = v; }", [0.2, 0.7])
         _idle(page)
-        ref = F.oracle(df, g, _mask(df, {"fCutVar": (0.2, 0.7)}))
+        ref = F.dfdraw_profile(df, g, _mask(df, {"fCutVar": (0.2, 0.7)}))
         _assert_lines(_drawn(page), F.oracle_lines(ref, g), "drawn after the cut")
         (tmp_path / "grid.png").write_bytes(page.screenshot(full_page=True))
         assert not errors, errors
@@ -843,7 +1130,7 @@ def test_b8_a_live_number_of_x_bins(headless_session, tmp_path):
     try:
         page.locator("select:not([multiple])").first.select_option("20")
         _idle(page)
-        expected = F.oracle_lines(F.oracle(df, g, x_bins=20), g, x_bins=20)
+        expected = F.oracle_lines(F.dfdraw_profile(df, g, x_bins=20), g, x_bins=20)
         _assert_lines(_drawn(page), expected, "20 X bins")
         assert not errors, errors
     finally:
@@ -854,13 +1141,16 @@ def test_b8_a_live_number_of_x_bins(headless_session, tmp_path):
 @pytest.mark.parametrize("stat", ["mean", "quantile_0"])
 @pytest.mark.xfail(**STRICT)
 def test_b9_the_same_lines_as_today(headless_session, tmp_path, stat):
-    """B9 (stage 0 re-review C7; C-V4-4): today's grid G and the native grid N on the same rows and ranges, both
-    drawing `stat` as lines. Today's 80 lines are read first and equal the oracle (this part runs today). Then N's 80
-    lines: the means equal G's drawn values to the last bit, the medians each equal the oracle; same colours per
-    group. Compared on the drawn arrays, not on pixels (stage 0: pixels differ between paints)."""
+    """B9 (stage 0 re-review C7; C-V4-4, C-S1-05): today's grid G and the native grid N on the same rows and ranges,
+    both drawing `stat` as lines. Today's 80 lines are read first and equal the oracle (this part runs today). Then
+    N must have exactly the 80 named lines E[r,c]:k, no more and no fewer, before any is compared: the means equal
+    G's drawn values to the last bit, the medians equal dfdraw's ("linear"; today's grid draws another median, see
+    N6); same colours per group. Compared on the drawn arrays, not on pixels (stage 0: pixels differ between
+    paints)."""
     df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
     ref = F.oracle(df, g)
     expected = _by_cell_group(ref, g)
+    medians = _by_cell_group(F.dfdraw_profile(df, g), g)
     old_html = F.write_html(F.from_array(F.add_weights(df, g), F.old_arrays(g, y_stat=stat)), tmp_path / "old.html")
     ctx, page, errors = _open(headless_session, old_html)
     try:
@@ -879,12 +1169,40 @@ def test_b9_the_same_lines_as_today(headless_session, tmp_path, stat):
     ctx, page, errors = _open(headless_session, _native_html(tmp_path, df, g, y_stat=stat))
     try:
         new = _drawn(page)
+        names = {(r, c, k) for r in range(4) for c in range(4) for k in range(5)}
+        assert set(new) == names, ("not exactly the 80 named lines", sorted(set(new) ^ names)[:6])
         for (r, c, k), v in new.items():
             o = F.decode_numbers(old[f"w_{r * 4 + c}_{k}"]["y"])
+            assert v["color"] == F.CATEGORY10[k], (r, c, k, v["color"])
             if stat == "mean":
                 assert np.array_equal(v["y"], o, equal_nan=True), (r, c, k)
             else:
-                F.assert_close(v["y"], expected[(r * 4 + c, k)]["quantile_0"], f"median {(r, c, k)}")
+                F.assert_close(v["y"], medians[(r * 4 + c, k)]["quantile_0"], f"median {(r, c, k)}")
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+
+@_browser
+@pytest.mark.xfail(**STRICT)
+def test_w9_two_curves_drawn(headless_session, tmp_path):
+    """W9: a selection vector of two curves on the 16 x 5 grid in Chromium: exactly 160 named lines E[r,c]:k:v,
+    each drawn equal to its oracle; both curves of a group have the group's colour, and the two curves differ in
+    line style; one visible legend with the 5 groups and the 2 curves. No page error."""
+    df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
+    curves = ["cSide0", "cSide1"]
+    ctx, page, errors = _open(headless_session, _native_html(tmp_path, df, g, curves=curves))
+    try:
+        drawn = _drawn(page)
+        names = {(r, c, k, v) for r in range(4) for c in range(4) for k in range(5) for v in range(2)}
+        assert set(drawn) == names, ("not exactly the 160 named lines", sorted(set(drawn) ^ names)[:6])
+        _assert_lines(drawn, F.curve_lines(_curve_refs(df, g, curves), g), "two curves")
+        for (r, c, k, v), line in drawn.items():
+            assert line["color"] == F.CATEGORY10[k], (r, c, k, v)
+        assert all(drawn[(r, c, k, 0)]["dash"] != drawn[(r, c, k, 1)]["dash"]
+                   for r in range(4) for c in range(4) for k in range(5))
+        legends = page.evaluate(LEGENDS_JS)
+        assert len(legends) == 1 and len(legends[0]) == 7, legends
         assert not errors, errors
     finally:
         ctx.close()
