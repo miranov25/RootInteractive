@@ -40,8 +40,9 @@ STRICT = dict(strict=True, raises=KnownDefect)
 LIMIT_BYTES_PER_ROW = 60
 SIZES = (200_000, 1_000_000)
 REPEATS = 3
-KINDS = {"uint8 codes": {"facets": [("cell", 16, [-0.5, 15.5])], "groups": [("group", 5, [-0.5, 4.5])]},
-         "float32 values": F.GRIDS["16x5"]}
+KINDS = {"uint8 codes": ({"facets": [("cell", 16, [-0.5, 15.5])], "groups": [("group", 5, [-0.5, 4.5])]}, {}),
+         "float32 values": (F.GRIDS["16x5"], {}),
+         "float32 values, two curves": (F.GRIDS["16x5"], {"curves": ["cSide0", "cSide1W"]})}   # review F9
 
 
 @pytest.fixture(autouse=True)
@@ -50,13 +51,15 @@ def _only_as_its_own_target(request):
         pytest.skip("runs only with the benchmark target, at the acceptance of PHASE_5_3 stage 2")
 
 
-def _needed(grid):
-    return [F.Y_AXIS[0], F.X_AXIS[0], "fCutVar"] + [a[0] for a in grid["facets"] + grid["groups"]]
+def _needed(grid, kw=None):
+    curves = (kw or {}).get("curves") or []
+    extra = sorted({v for c in curves for v in F.CURVES[c]["variables"]})
+    return [F.Y_AXIS[0], F.X_AXIS[0], "fCutVar"] + [a[0] for a in grid["facets"] + grid["groups"]] + extra
 
 
-def _check_feature(grid):
+def _check_feature(grid, kw=None):
     """The missing feature on a small page (1,000 rows): KnownDefect before any large page is built."""
-    obj = F.from_array(F.table(1000)[_needed(grid)], F.native_arrays(grid))
+    obj = F.from_array(F.table(1000)[_needed(grid, kw)], F.native_arrays(grid, **(kw or {})))
     sig = F.missing_native(obj, grid)
     known_defect(sig is not None, sig or "")
 
@@ -86,8 +89,9 @@ def _heap(cdp):
 
 def _measure(headless_session, path, grid):
     """One fresh context: load, compute, a selection changed and set back, garbage collected; memory in bytes
-    (_heap) and the column types the browser holds. The peak is the memory after the slider move, before the garbage
-    collection."""
+    (_heap) and the column types the browser holds. The "peak" is one sample: the memory just after the slider move,
+    before the garbage collection - not a continuously monitored maximum (review F9). Transport (the page's size) is
+    reported apart from memory."""
     from .test_headless_display import _open_browser_page
     ctx, page, errors = _open_browser_page(headless_session, path)
     try:
@@ -119,13 +123,13 @@ def test_b3_browser_memory_per_added_row(headless_session, tmp_path, kind, compr
     float32 column held as Float64Array is named in the failure (C-V4-6: resolved explicitly, never relaxed)."""
     if os.environ.get("RI_FACET_GRID_MEMORY") != "1":
         pytest.skip("B3 runs at the acceptance of stage 2 only: set RI_FACET_GRID_MEMORY=1")
-    grid = KINDS[kind]
-    _check_feature(grid)
+    grid, kw = KINDS[kind]
+    _check_feature(grid, kw)
     from .test_headless_facet_grid_native import _plain_arrays
     heap, peaks, types, plain = {}, {}, {}, {}
     for rows in SIZES:
-        df = F.table(rows)[_needed(grid)]
-        path = F.write_html(F.from_array(df, F.native_arrays(grid), compression), tmp_path / f"b3_{rows}.html")
+        df = F.table(rows)[_needed(grid, kw)]
+        path = F.write_html(F.from_array(df, F.native_arrays(grid, **kw), compression), tmp_path / f"b3_{rows}.html")
         runs = [_measure(headless_session, path, grid) for _ in range(REPEATS)]
         heap[rows] = float(np.median([r[0] for r in runs]))
         peaks[rows] = max(r[1] for r in runs)
@@ -179,17 +183,19 @@ TODAY = {}
 
 @pytest.mark.xfail(**STRICT)
 def test_b7_ten_million_rows(headless_session, tmp_path):
-    """B7 (T2: measured and reported): the native 16 x 5 grid at 10^7 rows loads and draws; a selection is changed
-    and set back; the groups are hidden and shown; no page error and no out-of-memory. Printed: build and load time,
-    heap after load and its peak, page file size."""
+    """B7 (T2: measured and reported): the native 16 x 5 grid with two curves at 10^7 rows loads and draws; a
+    selection is changed and set back; the groups and the curves are hidden and shown; no page error and no
+    out-of-memory. Printed: build and load time, memory after load and one sample after a move, page file size
+    (transport). Run once, in the same acceptance step as the stage 0 benchmark's 10^7 run of the new page (reviews
+    C-S1-11 and F9): one large page per purpose, no second campaign."""
     if os.environ.get("RI_FACET_GRID_10M") != "1":
         pytest.skip("B7 runs once at the acceptance of stage 2, on alma2: set RI_FACET_GRID_10M=1")
     from .test_headless_display import _open_browser_page
-    grid = F.GRIDS["16x5"]
-    _check_feature(grid)
+    grid, kw = F.GRIDS["16x5"], {"curves": ["cSide0", "cSide1W"]}
+    _check_feature(grid, kw)
     t0 = time.perf_counter()
-    df = F.table(10_000_000)[_needed(grid)]
-    path = F.write_html(F.from_array(df, F.native_arrays(grid)), tmp_path / "b7.html")
+    df = F.table(10_000_000)[_needed(grid, kw)]
+    path = F.write_html(F.from_array(df, F.native_arrays(grid, **kw)), tmp_path / "b7.html")
     built = time.perf_counter() - t0
     t0 = time.perf_counter()
     ctx, page, errors = _open_browser_page(headless_session, path)
@@ -203,12 +209,14 @@ def test_b7_ten_million_rows(headless_session, tmp_path):
         peak = _heap(cdp)
         page.evaluate("() => { const s = window.__riH.slider('fCutVar'); s.value = [s.start, s.end]; }")
         page.wait_for_function("() => Bokeh.documents[0].is_idle", timeout=600_000)
-        select = page.locator("select[multiple]")
-        select.select_option([])
-        select.select_option(["0", "1", "2", "3", "4"])
+        groups, curves = page.locator("select[multiple]").nth(0), page.locator("select[multiple]").nth(1)
+        groups.select_option([])
+        groups.select_option(["0", "1", "2", "3", "4"])
+        curves.select_option(["cSide1W"])
+        curves.select_option(["cSide0", "cSide1W"])
         page.wait_for_function("() => Bokeh.documents[0].is_idle", timeout=600_000)
         print(f"B7 10^7 rows: built in {built:.0f} s, loaded and computed in {loaded:.0f} s, heap {heap / 1e6:.0f} MB, "
-              f"peak {max(peak, heap) / 1e6:.0f} MB, page file {path.stat().st_size / 1e6:.0f} MB")
+              f"after a move {peak / 1e6:.0f} MB, page file {path.stat().st_size / 1e6:.0f} MB")
         assert not errors, errors
     finally:
         ctx.close()

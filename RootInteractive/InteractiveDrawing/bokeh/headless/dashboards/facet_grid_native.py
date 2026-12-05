@@ -124,6 +124,9 @@ CURVES = {
     "cWW2": {"variables": ["w", "w2"], "func": "return w * w2", "kind": "weighted"},
     "cSide1W": {"variables": ["side", "w"], "func": "return side == 1 ? w : 0", "kind": "weighted"},
     "cSide0W": {"variables": ["side", "w"], "func": "return side == 0 ? w : 0", "kind": "weighted"},
+    "cW10": {"variables": ["w"], "func": "return 10 * w", "kind": "weighted"},
+    "cWNeg": {"variables": ["w"], "func": "return w - 0.5", "kind": "weighted"},
+    "cWNaN": {"variables": ["side", "w"], "func": "return side == 1 ? NaN : w", "kind": "weighted"},
 }
 
 
@@ -133,7 +136,8 @@ def curve_weights(df: pd.DataFrame, curve: str) -> np.ndarray:
     w = df["w"].to_numpy().astype(np.float64)
     return {"cSide0": (side == 0).astype(float), "cSide1": (side == 1).astype(float), "cOne": np.ones(len(df)),
             "cW": w, "cWW2": w * df["w2"].to_numpy().astype(np.float64),
-            "cSide1W": np.where(side == 1, w, 0.0), "cSide0W": np.where(side == 0, w, 0.0)}[curve]
+            "cSide1W": np.where(side == 1, w, 0.0), "cSide0W": np.where(side == 0, w, 0.0), "cW10": 10 * w,
+            "cWNeg": w - 0.5, "cWNaN": np.where(side == 1, np.nan, w)}[curve]
 
 
 def native_arrays(grid: dict, *, y_stat="quantile_0", min_entries=0, group_control=True, x_bins_parameter=False,
@@ -141,7 +145,9 @@ def native_arrays(grid: dict, *, y_stat="quantile_0", min_entries=0, group_contr
                   statistics="dfdraw", quantile_method=None, curve_control=True, hist_extra=None) -> dict:
     """The arrays of the native page (proposal v0.6, section 4.1): one histogram, one figure entry with facet_by and
     group_by, the statistics of dfdraw. curves: names of CURVES, one weight series each (a weights or selection
-    vector), shown and hidden by the parameter "curves"; weight: one weight column (kind "weighted"). `extra` updates
+    vector), listed once by the parameter "curves" (the fixed inventory, no control) and shown or hidden by the
+    parameter "curvesShown" (proposal v0.8, section 4.5); weight: one weight column (kind "weighted"). The figure's
+    filter is "count >= minEntries": dfdraw's minimum of rows, never the sum of weights (decision F2). `extra` updates
     the figure options and `hist_extra` the histogram (the refusal tests give wrong ones). x_bins_parameter: X's number
     of bins is the parameter nbinsX (B8)."""
     ax = axes(grid)
@@ -154,6 +160,7 @@ def native_arrays(grid: dict, *, y_stat="quantile_0", min_entries=0, group_contr
         h["series_kind"] = {c: CURVES[c]["kind"] for c in curves}
         aliases = [{"name": c, "variables": list(CURVES[c]["variables"]), "func": CURVES[c]["func"]} for c in curves]
         params.append({"name": "curves", "value": list(curves), "options": list(curves)})
+        params.append({"name": "curvesShown", "value": list(curves), "options": list(curves)})
     elif weight:
         h["weights"] = weight
         h["series_kind"] = {weight: "weighted"}
@@ -169,7 +176,7 @@ def native_arrays(grid: dict, *, y_stat="quantile_0", min_entries=0, group_contr
     options = {"source": f"{hist}_0", "visualization_type": "line",
                "facet_by": [a[0] for a in grid["facets"]] if len(grid["facets"]) > 1 else grid["facets"][0][0],
                "group_by": [a[0] for a in grid["groups"]] if len(grid["groups"]) > 1 else grid["groups"][0][0],
-               "filter": "entries >= minEntries", "name": name,
+               "filter": "count >= minEntries", "name": name,
                "facetGrid": {"xTitle": X_AXIS[0], "yTitle": f"{y_stat} {Y_AXIS[0]}", "legend": "top"}}
     if group_control:
         options["group_shown"] = "groupsShown"
@@ -179,7 +186,8 @@ def native_arrays(grid: dict, *, y_stat="quantile_0", min_entries=0, group_contr
     if group_control:
         widget_params.append(["multiSelect", ["groupsShown"], {"name": "groups"}])
     if curves and curve_control:
-        widget_params.append(["multiSelect", ["curves"], {"name": "curves"}])
+        options["curve_shown"] = "curvesShown"
+        widget_params.append(["multiSelect", ["curvesShown"], {"name": "curves"}])
     if x_bins_parameter:
         widget_params.append(["select", ["nbinsX"], {"name": "nbinsX"}])
     return {"figures": figures, "widgets": widget_params, "histograms": [h], "parameters": params,
@@ -368,7 +376,8 @@ def oracle_lines(ref: dict, grid: dict, stat="quantile_0", min_entries=0, x_bins
             k = 0
             for gi, n in zip(g, gb):
                 k = k * n + gi
-            keep = ref["entries"][rows] >= min_entries
+            rows_of = ref["count"] if "count" in ref else ref["entries"]   # dfdraw's minimum is on rows (F2)
+            keep = np.asarray(rows_of[rows]) >= min_entries
             out[(r, c, k)] = (centres[keep], np.asarray(ref[stat][rows], float)[keep])
     return out
 
@@ -417,20 +426,26 @@ def dfdraw_weighted_median(x, w, method="inverted_cdf"):
 
 def dfdraw_profile(df: pd.DataFrame, grid: dict, mask=None, weights=None, kind="unweighted", median=None,
                    x_bins: int = None) -> dict:
-    """The oracle of a curve with dfdraw's statistics (plots/profile.py; proposal v0.6, section 3.3), one value per
-    bin of X, the facet and the group axes, X fastest. weights: the curve's weight per row (None: every row 1); rows
-    of weight 0 are not in the curve. kind "unweighted": n rows, std with n - 1, sem = std / sqrt(n), median numpy
-    "linear"; kind "weighted": W = sum w, std = sqrt(sum w (y - mean)^2 / W), sem = std / sqrt(n_eff), n_eff = W^2 /
-    sum w^2, median dfdraw's weighted rule (`median`, default "inverted_cdf"). One row in a bin (or n_eff <= 1):
-    std 0 and sem 0 (the Architect's decision A1, 2026-12-05; dfdraw has NaN there). Columns: entries (n or W), count
-    (rows of weight > 0), mean, std, sem, sum_w2, quantile_0."""
+    """The oracle of a curve with dfdraw's statistics (plots/profile.py; proposal v0.8, section 3.3), one value per
+    bin of X, the facet and the group axes, X fastest. weights: the curve's weight per row (None: every row 1).
+    - Rows of the curve: finite y in its range, finite weight, weight not 0 (decision F2: a row of weight 0 is not in
+      the curve; rows of non-finite weight are dropped, as dfdraw drops them). count = their number (dfdraw's n,
+      used by min_entries).
+    - kind "unweighted" (weights 0 or 1): std with n - 1, sem = std / sqrt(n), median numpy "linear".
+    - kind "weighted": W = sum w; mean = sum w y / W, std = sqrt(sum w (y - mean)^2 / W), sem = std / sqrt(n_eff),
+      n_eff = W^2 / sum w^2, as dfdraw, signed weights accepted (decision F5); W <= 0: mean, std, sem NaN as dfdraw.
+      Median by dfdraw's weighted rule (`median`, default "inverted_cdf"); NaN in a bin with a negative weight
+      (decision F5: a weighted median needs weights >= 0).
+    - One row in the curve's bin: std 0 and sem 0 (decision A1; dfdraw has NaN there). Two or more rows: the formulas,
+      even when n_eff rounds to 1 (review F7).
+    Columns: entries (n, or W), count, mean, std, sem, sum_w2, quantile_0."""
     flat, nbin = _flat_bins(df, grid, x_bins)
     y = df[Y_AXIS[0]].to_numpy().astype(np.float64)
     w = np.ones(len(df)) if weights is None else np.asarray(weights, np.float64)
     take = flat >= 0
     if mask is not None:
         take &= np.asarray(mask, bool)
-    take &= np.isfinite(w) & (w > 0)
+    take &= np.isfinite(w) & (w != 0)
     out = {k: np.full(nbin, np.nan) for k in ("mean", "std", "sem", "quantile_0")}
     out["entries"] = np.zeros(nbin)
     out["count"] = np.zeros(nbin)
@@ -449,19 +464,24 @@ def dfdraw_profile(df: pd.DataFrame, grid: dict, mask=None, weights=None, kind="
         out["sum_w2"][b] = float(np.sum(wb * wb))
         if kind == "unweighted":
             out["entries"][b] = n
-            m = float(np.mean(yb))
+            out["mean"][b] = float(np.mean(yb))
             sd = float(np.std(yb, ddof=1)) if n > 1 else 0.0
-            out["mean"][b], out["std"][b] = m, sd
+            out["std"][b] = sd
             out["sem"][b] = sd / np.sqrt(n) if n > 1 else 0.0
             out["quantile_0"][b] = float(np.quantile(yb, 0.5, method="linear"))
-        else:
-            sw = float(np.sum(wb))
-            out["entries"][b] = sw
+            continue
+        sw = float(np.sum(wb))
+        out["entries"][b] = sw
+        if sw > 0:
             m = float(np.sum(wb * yb) / sw)
-            sd = float(np.sqrt(np.sum(wb * (yb - m) ** 2) / sw)) if n > 1 else 0.0
-            n_eff = sw * sw / out["sum_w2"][b]
-            out["mean"][b], out["std"][b] = m, sd
-            out["sem"][b] = sd / np.sqrt(n_eff) if n_eff > 1 else 0.0
+            out["mean"][b] = m
+            if n > 1:
+                sd = float(np.sqrt(np.sum(wb * (yb - m) ** 2) / sw))
+                out["std"][b] = sd
+                out["sem"][b] = sd / np.sqrt(sw * sw / out["sum_w2"][b])
+            else:
+                out["std"][b] = out["sem"][b] = 0.0
+        if not (wb < 0).any():
             out["quantile_0"][b] = dfdraw_weighted_median(yb, wb, median or "inverted_cdf")
     return out
 
@@ -510,17 +530,19 @@ PROJECTION_JS = r"""([name, columns]) => {
 # the lines of the entry `name`, by the naming contract: {"r,c:k" or "r,c:k:v": {x, y, visible, color, dash}}, read from
 # each line's own source (Node: no drawing; the source's rows are what the line draws)
 LINES_JS = r"""([name]) => {
-  const out = {};
+  const out = {}, names = [];
   for (const m of window.__riH.models()) {
     if (m.type !== 'GlyphRenderer' || !m.name || !m.name.startsWith(name + '[')) continue;
     const g = m.glyph, s = m.data_source;
     if (s.update && s._needs_update) s.update();
     const col = spec => spec.field != null ? Array.from(s.get_column(spec.field) || []) : null;
-    out[m.name.slice(name.length + 1).replace(']', '')] = {x: col(g.x), y: col(g.y), visible: m.visible,
+    const key = m.name.slice(name.length + 1).replace(']', '');
+    names.push(key);                              // every name, so that a duplicate is seen (review F8)
+    out[key] = {x: col(g.x), y: col(g.y), visible: m.visible,
       color: g.line_color && g.line_color.value != null ? g.line_color.value : null,
       dash: g.line_dash && g.line_dash.value != null ? String(g.line_dash.value) : null};
   }
-  return window.__riH.encode(out); }"""
+  return window.__riH.encode({names: names, lines: out}); }"""
 
 # the histograms' work: how often the bins, the sorted rows and the profile are computed (probes on the instances)
 PROBE_JS = r"""() => {

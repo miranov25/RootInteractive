@@ -15,6 +15,8 @@ In plain words.
 - Test N13 fails today for a second reason, on an ordinary profile too: every selection change cuts all rows into
   bins again (HistoNdCDS.ts: change_selection marks the range stale, update_range marks the bins dirty).
 - The parts on today's way already run and pass: they show that the oracles, the readers and the old way agree.
+- Every expected failure is matched to its own exact signature: the missing grid as the page builder shows it, or,
+  for a few refusals, today's exact exception, message and place, for that case only (review of part 2, F1).
 - The numbers are judged against independent oracles (review C-V4-8): dfdraw's statistics written again in numpy
   (facet_grid_native.dfdraw_profile; dfdraw is not imported), the group 7 oracle (invariance_oracle.profile, today's
   statistics) and plain numpy sums. Old way against new way to the last bit is a strict extra check (entries and mean),
@@ -86,14 +88,22 @@ def _table(rows=ROWS, sparse=False) -> pd.DataFrame:
     return _TABLES[key].copy()
 
 
+def _dict_rule_refusal(quantile_method) -> tuple:
+    """Today's exact refusal of a median rule per series (a dict as quantile_method): exception, message, place."""
+    return ("ValueError", f"histogram 'hGrid': unknown quantile_method {quantile_method!r}; the accepted methods are "
+                          f"'subbin', 'linear', 'inverted_cdf'", "bokehTools.py:checkQuantileMethod")
+
+
 def _build_native(df, grid, compression, kw):
-    """The native page; KnownDefect while a rule per series (a dict as quantile_method) is refused (today's message)."""
-    try:
-        return F.from_array(df, F.native_arrays(grid, **kw), compression)
-    except ValueError as exc:
-        known_defect("unknown quantile_method {" in str(exc),
-                     f"a median rule per series is not accepted yet (PHASE_5_3 stage 2): {exc}")
-        raise
+    """The native page; KnownDefect only for today's exact refusal of the rule per series this page asks for."""
+    arrays = F.native_arrays(grid, **kw)
+    err = F.build_error(df, arrays, compression)
+    if err is not None:
+        qm = arrays["histograms"][0].get("quantile_method")
+        known_defect(isinstance(qm, dict) and err == _dict_rule_refusal(qm),
+                     f"a median rule per series is not accepted yet (PHASE_5_3 stage 2): {err[1]}")
+        raise AssertionError(f"the page does not build: {err}")
+    return F.from_array(df, arrays, compression)
 
 
 def _native(tmp_path, df, grid, name="native", compression="none", **kw):
@@ -126,7 +136,9 @@ def _read_projection(session, grid, hist=F.HIST, series=None):
 
 
 def _lines(session, name=F.ENTRY):
-    got = F.node_eval(session, F.LINES_JS, [name])
+    raw = F.node_eval(session, F.LINES_JS, [name])
+    assert len(raw["names"]) == len(set(raw["names"])), "two lines with the same name (review F8)"
+    got = raw["lines"]
     out = {}
     for key, v in got.items():
         parts = key.split(":")
@@ -156,6 +168,18 @@ def _assert_lines(lines, expected, what):
     for key, (x, y) in expected.items():
         F.assert_close(lines[key]["x"], x, f"{what} line {key} x", rtol=1e-12)
         F.assert_close(lines[key]["y"], y, f"{what} line {key} y")
+
+
+def _check_visibility(lines, names, shown):
+    """Review F4: every expected line exists, no other, and each line's visibility is shown(key) - at every state."""
+    assert set(lines) == set(names), ("not exactly the expected lines", len(lines), len(names),
+                                      sorted(set(lines) ^ set(names))[:6])
+    wrong = [k for k in names if bool(lines[k]["visible"]) != bool(shown(k))]
+    assert not wrong, ("lines with the wrong visibility", wrong[:6])
+
+
+GRID_LINES = {(r, c, k) for r in range(4) for c in range(4) for k in range(5)}
+CURVE_LINES = {(r, c, k, v) for r in range(4) for c in range(4) for k in range(5) for v in range(2)}
 
 
 def _expected_bin_index(got, grid):
@@ -267,7 +291,53 @@ def _refusal_cases():
                                                                                      "cSide1": "linear"}},
                                                             "unweighted"),
         "an empty list of curves": ({}, None, "curves"),
+        # decision F5 and review F5: an "unweighted" curve's weights are 0 or 1
+        "an unweighted kind on a weight column that is not 0 or 1": ({}, {"weights": "w",
+                                                                           "series_kind": {"w": "unweighted"}},
+                                                                      "unweighted"),
     }
+
+
+def _n14_arrays(case):
+    """The page description of one refusal case."""
+    figure_extra, hist_update, _ = REFUSALS[case]
+    curves = ["cSide0", "cSide1"] if case in CURVE_CASES else None
+    arrays = F.native_arrays(F.GRIDS["16x5"], extra=figure_extra, curves=curves)
+    if hist_update:
+        arrays["histograms"][0].update(hist_update)
+    if case == "a parameter as the number of facet bins":
+        arrays["parameters"].append({"name": "nbinsF", "value": 4, "options": [2, 4, 8]})
+    if case == "groupsShown holding a value that is not a group":
+        shown = next(p for p in arrays["parameters"] if p["name"] == "groupsShown")
+        shown["value"], shown["options"] = [0, 7], [0, 1, 2, 3, 4, 7]
+    if case == "an empty list of curves":
+        for name in ("curves", "curvesShown"):
+            parameter = next(p for p in arrays["parameters"] if p["name"] == name)
+            parameter["value"], parameter["options"] = [], []
+        arrays["histograms"][0]["series_kind"] = {}
+    return arrays
+
+
+# Today's exact signature of each refusal case (review F1): the page builds and the grid is missing, except these
+# four, which today fail in the page builder for another reason - each matched exactly, for its own case only.
+N14_TODAY = {
+    "the source is not a projection": ("KeyError", "'Column bin_center_1 not found in data source None'",
+                                       "compileVarName.py:visit_Attribute"),
+    "an unknown median rule for one series": _dict_rule_refusal({"cSide0": "nope", "cSide1": "linear"}),
+    "a weighted median rule for an unweighted series": _dict_rule_refusal({"cSide0": "inverted_cdf",
+                                                                          "cSide1": "linear"}),
+    "an empty list of curves": ("IndexError", "list index out of range", "bokehTools.py:getOrMakeCdsOrig"),
+}
+
+
+def _n14_today(case, err, built=None):
+    """The message of the expected failure if (err, built page) is exactly today's signature of `case`, else None."""
+    if case in N14_TODAY:
+        return f"refused today for another reason: {case}; {err}" if err == N14_TODAY[case] else None
+    if err is None and built is not None:
+        sig = F.missing_native(built, F.GRIDS["16x5"])
+        return f"not refused: {case}; {sig}" if sig is not None else None
+    return None
 
 
 CURVE_CASES = {"series_kind without one of the series", "series_kind with an unknown kind",
@@ -285,34 +355,33 @@ def test_n14_a_wrong_grid_is_refused_by_name(case):
     """N14 (v0.6 section 4.9): each wrong description is refused in Python, before the page is written, with a
     ValueError that names the wrong key, variable or value. Today: the page builds and the keys are ignored (or, for
     a rule per series, it is refused for another reason)."""
-    figure_extra, hist_update, named = REFUSALS[case]
+    named = REFUSALS[case][2]
     df = _table(ROWS_SMALL)
-    curves = ["cSide0", "cSide1"] if case in CURVE_CASES else None
-    arrays = F.native_arrays(F.GRIDS["16x5"], extra=figure_extra, curves=curves)
-    if hist_update:
-        arrays["histograms"][0].update(hist_update)
-    if case == "a parameter as the number of facet bins":
-        arrays["parameters"].append({"name": "nbinsF", "value": 4, "options": [2, 4, 8]})
-    if case == "groupsShown holding a value that is not a group":
-        shown = next(p for p in arrays["parameters"] if p["name"] == "groupsShown")
-        shown["value"], shown["options"] = [0, 7], [0, 1, 2, 3, 4, 7]
-    if case == "an empty list of curves":
-        curves_parameter = next(p for p in arrays["parameters"] if p["name"] == "curves")
-        curves_parameter["value"], curves_parameter["options"] = [], []
-        arrays["histograms"][0]["series_kind"] = {}
+    arrays = _n14_arrays(case)
     err = F.build_error(df, arrays)
-    known_defect(err is not None and err[0] == "KeyError" and "not found in data source None" in err[1],
-                 f"refused, but not by name: {case}; {err}")
-    known_defect(err is not None and err[0] == "ValueError" and "unknown quantile_method {" in err[1],
-                 f"refused for another reason (a rule per series is not accepted yet): {case}; {err}")
-    known_defect(err is not None and err[0] == "IndexError" and case == "an empty list of curves",
-                 f"refused, but not by name (an empty weight list fails deep in the page builder): {err}")
-    if err is None:
-        obj = F.from_array(df, arrays)
-        sig = F.missing_native(obj, F.GRIDS["16x5"])
-        known_defect(sig is not None, f"not refused: {case}; {sig}")
+    today = _n14_today(case, err, F.from_array(df, arrays) if err is None else None)
+    known_defect(today is not None, today or "")
     assert err is not None, f"not refused: {case}"
     assert err[0] == "ValueError" and named in err[1], err
+
+
+@UNIT
+def test_n14_the_expected_failure_signatures_are_exact():
+    """Review F1, negative controls of the classifier above (runs today and always): an unrelated error is never taken
+    for a registered one - neither the reviewer's two injected errors, nor a real signature under another case - and
+    each real signature is taken for its own case."""
+    unrelated = [("KeyError", "unrelated Column bad not found in data source None", "unrelated.py:bad"),
+                 ("ValueError", "unknown quantile_method {'bad': 'bad'}", "unrelated.py:bad"),
+                 ("IndexError", "list index out of range", "unrelated.py:bad")]
+    for case in REFUSALS:
+        for err in unrelated:
+            assert _n14_today(case, err) is None, (case, err)
+        for other, sig in N14_TODAY.items():
+            if other != case:
+                assert _n14_today(case, sig) is None, (case, other)
+    for case, sig in N14_TODAY.items():
+        assert _n14_today(case, sig) is not None, case
+    assert _n14_today("an unknown statistics", None, None) is None
 
 
 # ====================================================================================== N1: the numbers
@@ -369,11 +438,11 @@ def test_n3_rows_outside_the_grid_are_counted_nowhere(node_session, tmp_path):
 @_node()
 @pytest.mark.xfail(**STRICT)
 def test_n4_min_entries_hides_exactly_the_bins_below_it(node_session, tmp_path):
-    """N4: the existing filter 'entries >= minEntries' (here 250, about half of the bins) AND-ed with each cell's own
-    rows: each line draws exactly its rows with at least 250 entries. No second mechanism."""
+    """N4 (decision F2): the existing figure filter, here 'count >= minEntries' (250, about half of the bins), AND-ed
+    with each cell's own rows: each line draws exactly its bins with at least 250 rows. No second mechanism."""
     df, g = _table(ROWS), F.GRIDS["16x5"]
     ref = F.dfdraw_profile(df, g)
-    below = (np.asarray(ref["entries"]) < 250).mean()
+    below = (np.asarray(ref["count"]) < 250).mean()
     assert 0.2 < below < 0.8, below
     F.node_open(node_session, _native(tmp_path, df, g, min_entries=250))
     _assert_lines(_lines(node_session), F.oracle_lines(ref, g, min_entries=250), "minEntries 250")
@@ -548,6 +617,11 @@ def test_n9_a_float16_column_decodes(node_session, tmp_path):
     np.testing.assert_array_equal(F.decode_numbers(got["entries"]), np.asarray(ref["entries"], float))
     for k in ("mean", "quantile_0"):
         F.assert_close(F.decode_numbers(got[k]), ref[k], f"float16 {k}")
+    decoded = F.node_eval(node_session, r"""() => { const s = window.__riH.models().filter(m => m.type ===
+      'CDSCompress' || m.type === 'ColumnDataSource').find(m => m.get_column('qMaxExpR0') != null);
+      return window.__riH.encode(Array.from(s.get_column('qMaxExpR0'))); }""")
+    np.testing.assert_array_equal(F.decode_numbers(decoded), df["qMaxExpR0"].to_numpy().astype(np.float64),
+                                  err_msg="the decoded float16 values, row by row (review F8)")
 
 
 # ====================================================================================== N10: a cell by its bin number
@@ -619,6 +693,11 @@ def test_n11_the_new_grid_adds_up_to_the_plain_profile(node_session, tmp_path):
 
 
 # ====================================================================================== N12: the group control
+SAVE_ARRAYS_JS = r"""() => { const h = window.__riH.models().filter(m => m.type === 'HistoNdCDS')[0];
+  window.__riArrays = [h._bin_indices, h._sorted_indices]; return true; }"""
+SAME_ARRAYS_JS = r"""() => { const h = window.__riH.models().filter(m => m.type === 'HistoNdCDS')[0];
+  return h._bin_indices === window.__riArrays[0] && h._sorted_indices === window.__riArrays[1]; }"""
+
 GROUP_SET_JS = r"""async ([value]) => {
   const w = window.__riH.models().filter(m => m.type === 'MultiSelect' && m.title === 'groupsShown');
   if (w.length !== 1) throw Error('expected one MultiSelect titled groupsShown, found ' + w.length);
@@ -637,19 +716,19 @@ def test_n12_showing_and_hiding_groups_recomputes_nothing(node_session, tmp_path
     df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
     F.node_open(node_session, _native(tmp_path, df, g))
     _read_projection(node_session, g)
+    before = _lines(node_session)
     F.node_eval(node_session, F.PROBE_JS)
-    F.node_eval(node_session, "() => { const h = window.__riH.models().filter(m => m.type === 'HistoNdCDS')[0];"
-                              " window.__riArrays = [h._bin_indices, h._sorted_indices]; return true; }")
+    F.node_eval(node_session, SAVE_ARRAYS_JS)
     for value, shown in ((["0", "2"], {0, 2}), ([], set()), (["4", "3", "2", "1", "0"], {0, 1, 2, 3, 4}),
                          (["1", "7"], {1})):
         F.node_eval(node_session, GROUP_SET_JS, [value])
+        _read_projection(node_session, g)                  # a read after the change: still nothing recomputed
         lines = _lines(node_session)
-        assert {k for (_, _, k), v in lines.items() if v["visible"]} == shown, (value, shown)
-        assert all(v["visible"] == (k in shown) for (_, _, k), v in lines.items()), value
+        _check_visibility(lines, GRID_LINES, lambda key: key[2] in shown)
+        for key in GRID_LINES:                             # the drawn values stay the same
+            np.testing.assert_array_equal(lines[key]["y"], before[key]["y"])
     assert F.node_eval(node_session, F.PROBE_READ_JS) == {"compute_bins": 0, "compute_sorted_indices": 0, "profile": 0}
-    assert F.node_eval(node_session, "() => { const h = window.__riH.models().filter(m => m.type === 'HistoNdCDS')[0];"
-                                     " return h._bin_indices === window.__riArrays[0] &&"
-                                     " h._sorted_indices === window.__riArrays[1]; }") is True
+    assert F.node_eval(node_session, SAME_ARRAYS_JS) is True
 
 
 # ====================================================================================== N13: keeping the bins
@@ -737,17 +816,23 @@ def test_n13_an_automatic_range_keeps_the_bins_only_while_it_is_unchanged(node_s
     ends["fCutVar"] = np.array([0.5, 0.5], np.float32)
     df = pd.concat([df, ends], ignore_index=True)
     F.node_open(node_session, _plain_page(tmp_path, df, "plain13a", y_range=None))
+    _plain_check(node_session, df, np.ones(len(df), bool), y_range=None)
     F.node_eval(node_session, F.PROBE_JS)
+    F.node_eval(node_session, KEEP_BINS_JS)
     probes = [["hp_0", "entries", ["HistoNdProfile"]]]
     _set_range(node_session, "fCutVar", (0.2, 0.7), probes)
     _plain_check(node_session, df, _mask(df, {"fCutVar": (0.2, 0.7)}), y_range=None)
     kept = _bins_recomputed(node_session)
+    same_array = F.node_eval(node_session, SAME_BINS_JS)
     _set_range(node_session, "fCutVar", (0.6, 1.0), probes)
     _plain_check(node_session, df, _mask(df, {"fCutVar": (0.6, 1.0)}), y_range=None)
     assert _bins_recomputed(node_session) >= kept + 1, "a changed range must compute the bins again"
-    known_defect(kept == 2, f"the row bins are recomputed ({kept} times) on a selection change that keeps the "
+    # Exact signature: once per change. Part 2 expected 2 because its probe was installed before the first,
+    # lazy computation of the page; the forced read before the probe (review F8) removes that count.
+    known_defect(kept == 1, f"the row bins are recomputed ({kept} times) on a selection change that keeps the "
                             f"automatic range")
     assert kept == 0, kept
+    assert same_array is True, "the bin array is not the same array while the range is unchanged (review F8)"
 
 
 @_node()
@@ -871,19 +956,69 @@ def test_w2_a_group_whose_weights_are_all_zero(node_session, tmp_path):
     assert np.isnan(_lines(node_session)[(2, 1, 4)]["y"]).all()
 
 
+def _signed_table():
+    df = _table(ROWS_SMALL)
+    df["wSigned"] = (df["w"].to_numpy() - 0.5).astype(np.float32)        # about 40 % of the rows negative
+    return df
+
+
+@_node()
+@pytest.mark.xfail(**STRICT)
+def test_w2_min_entries_counts_rows_not_weights(node_session, tmp_path):
+    """W2 (decision F2, review F2): min_entries counts rows (`count`), never the sum of weights. Curves w and 10 w,
+    minimum 60 rows: both keep exactly the same bins, and some kept bins have a weight sum below 60 (so a filter on the
+    sum of weights would differ)."""
+    df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
+    curves = ["cW", "cW10"]
+    refs = _curve_refs(df, g, curves)
+    kept = refs["cW"]["count"] >= 60
+    assert 0.2 < kept.mean() < 0.8 and (kept & (refs["cW"]["entries"] < 60)).any(), "not vacuous"
+    F.node_open(node_session, _native(tmp_path, df, g, curves=curves, min_entries=60))
+    lines = _lines(node_session)
+    _assert_lines(lines, F.curve_lines(refs, g, min_entries=60), "minimum 60 rows")
+    for r, c, k in GRID_LINES:
+        np.testing.assert_array_equal(lines[(r, c, k, 0)]["x"], lines[(r, c, k, 1)]["x"], err_msg=str((r, c, k)))
+
+
 @UNIT
 @pytest.mark.xfail(**STRICT)
-def test_w3_a_negative_weight_is_refused_by_name():
-    """W3: a weight column with a negative value is refused in Python, by name (dfdraw refuses it too). Today the
-    page builds."""
-    df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
-    df.loc[3, "w"] = np.float32(-0.5)
-    arrays = F.native_arrays(g, weight="w")
+def test_w3_a_negative_weight_column_with_a_weighted_median_is_refused_by_name():
+    """W3 (decision F5): a weight column with negative values, when a weighted median is asked for (quantiles
+    given), is refused in Python, by name: dfdraw's weighted quantile needs weights >= 0. Today the page builds."""
+    df, g = _signed_table(), F.GRIDS["16x5"]
+    arrays = F.native_arrays(g, weight="wSigned")
     err = F.build_error(df, arrays)
     if err is None:
         sig = F.missing_native(F.from_array(df, arrays), g)
         known_defect(sig is not None, f"a negative weight is not refused; {sig}")
-    assert err is not None and err[0] == "ValueError" and "w" in err[1] and "negative" in err[1], err
+    assert err is not None and err[0] == "ValueError" and "wSigned" in err[1] and "negative" in err[1], err
+
+
+@_node()
+@pytest.mark.xfail(**STRICT)
+def test_w3_signed_weights_for_mean_and_std(node_session, tmp_path):
+    """W3 (decision F5): the same signed weight column without a median (quantiles empty) builds: mean, std and sem
+    follow dfdraw's signed formulas; a bin whose weights sum to <= 0 has NaN, as dfdraw."""
+    df, g = _signed_table(), F.GRIDS["16x5"]
+    F.node_open(node_session, _native(tmp_path, df, g, weight="wSigned", y_stat="mean", hist_extra={"quantiles": []}))
+    ref = F.dfdraw_profile(df, g, weights=df["wSigned"].to_numpy(), kind="weighted")
+    del ref["quantile_0"]
+    assert np.isnan(ref["mean"]).any() and (ref["entries"] < 0).any(), "not vacuous: some bins sum to <= 0"
+    got = F.node_eval(node_session, F.PROJECTION_JS, [f"{F.HIST}_0", ["entries", "count", "mean", "std", "sem",
+                                                                       "sum_w2"]])
+    _assert_projection({k: F.decode_numbers(v) for k, v in got.items()}, ref, "signed weights", weighted=True)
+
+
+@_node()
+@pytest.mark.xfail(**STRICT)
+def test_w3_weights_computed_in_the_browser_negative_or_not_finite(node_session, tmp_path):
+    """W3 (decision F5, review F5): weights computed in the browser cannot be checked in Python. A curve w - 0.5
+    (negative in some rows) with a weighted median: mean, std and sem by the signed formulas, the median NaN in every
+    bin with a negative weight. A curve NaN for side == 1: those rows are dropped, as dfdraw drops them."""
+    df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
+    curves = ["cWNeg", "cWNaN"]
+    F.node_open(node_session, _native(tmp_path, df, g, curves=curves))
+    _assert_curves(node_session, df, g, curves, what="browser weights")
 
 
 @_node()
@@ -910,20 +1045,22 @@ def test_w5_a_selection_vector(node_session, tmp_path):
 
 
 @_node()
-@pytest.mark.parametrize("compose,curves", [("inner", ["cSide0", "cSide1W"]),
+@pytest.mark.parametrize("compose,curves", [("two curves", ["cSide0", "cSide1W"]),
                                             ("outer", ["cSide0", "cSide0W", "cSide1", "cSide1W"])])
 @pytest.mark.xfail(**STRICT)
 def test_w6_selections_times_weights(node_session, tmp_path, compose, curves):
-    """W6: selection_vector=["side == 0", "side == 1"] with weights_vector=[None, "w"], as the compiler lists the
-    curves: paired (dfdraw's default, "inner": side 0 unweighted, side 1 times w) and all combinations ("outer")."""
+    """W6 (review F3): curves already resolved by the compiler, from selections ["side == 0", "side == 1"] and weights
+    [None, "w"]: a direct two-curve page (side 0 unweighted, side 1 times w) and the four combinations of dfdraw's
+    vector_compose="outer". The two-curve page is NOT dfdraw's default "inner" for one Y: dfdraw pairs the vectors
+    with the Y list and refuses unequal lengths there; the compiler keeps that refusal (stage 3)."""
     df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
     F.node_open(node_session, _native(tmp_path, df, g, curves=curves))
     _assert_curves(node_session, df, g, curves, what=compose)
 
 
 CURVE_SET_JS = r"""async ([value]) => {
-  const w = window.__riH.models().filter(m => m.type === 'MultiSelect' && m.title === 'curves');
-  if (w.length !== 1) throw Error('expected one MultiSelect titled curves, found ' + w.length);
+  const w = window.__riH.models().filter(m => m.type === 'MultiSelect' && m.title === 'curvesShown');
+  if (w.length !== 1) throw Error('expected one MultiSelect titled curvesShown, found ' + w.length);
   w[0].value = value;
   for (let i = 0; i < 10; i++) await new Promise(r => setTimeout(r, 0));
   return true; }"""
@@ -932,21 +1069,42 @@ CURVE_SET_JS = r"""async ([value]) => {
 @_node()
 @pytest.mark.xfail(**STRICT)
 def test_w7_the_curve_control_recomputes_nothing(node_session, tmp_path):
-    """W7: the curve control (a multi-select of the curves) shows one curve, none, then both reordered: only the
-    lines' visibility changes in every cell; no bin, sorted row list or profile is computed again, and the per-row
-    arrays are the same arrays."""
+    """W7 (review F4, F6): the curve control `curvesShown`, separate from the fixed list of curves `curves`, shows one
+    curve, none, then both reordered. At every state all 160 lines E[r,c]:k:v exist (no more, no fewer, no duplicate
+    name) and each one's visibility is right; the drawn values do not change; a read of the profile after each change
+    computes nothing again (bins, sorted rows, profile); the bin and sorted-row arrays are the same arrays."""
     df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
     curves = ["cSide0", "cSide1"]
     F.node_open(node_session, _native(tmp_path, df, g, curves=curves))
     _read_projection(node_session, g, series="cSide0")
+    before = _lines(node_session)
     F.node_eval(node_session, F.PROBE_JS)
-    F.node_eval(node_session, KEEP_BINS_JS)
+    F.node_eval(node_session, SAVE_ARRAYS_JS)
     for value, shown in ((["cSide1"], {1}), ([], set()), (["cSide1", "cSide0"], {0, 1})):
         F.node_eval(node_session, CURVE_SET_JS, [value])
+        for c in curves:
+            _read_projection(node_session, g, series=c)
         lines = _lines(node_session)
-        assert {key[3] for key, v in lines.items() if v["visible"]} == shown, (value, shown)
+        _check_visibility(lines, CURVE_LINES, lambda key: key[3] in shown)
+        for key in CURVE_LINES:
+            np.testing.assert_array_equal(lines[key]["y"], before[key]["y"])
     assert F.node_eval(node_session, F.PROBE_READ_JS) == {"compute_bins": 0, "compute_sorted_indices": 0, "profile": 0}
-    assert F.node_eval(node_session, SAME_BINS_JS) is True
+    assert F.node_eval(node_session, SAME_ARRAYS_JS) is True
+
+
+@UNIT
+def test_w7_the_visibility_check_finds_missing_lines():
+    """Review F4, negative control (runs today and always): the reviewer's stub of 2 lines out of 160, with the right
+    visibility, must fail the visibility check; a complete set with one wrong bit must fail too; the complete right
+    set passes."""
+    stub = {(0, 0, 0, 0): {"visible": False}, (0, 0, 0, 1): {"visible": True}}
+    with pytest.raises(AssertionError):
+        _check_visibility(stub, CURVE_LINES, lambda key: key[3] == 1)
+    full = {key: {"visible": key[3] == 1} for key in CURVE_LINES}
+    _check_visibility(full, CURVE_LINES, lambda key: key[3] == 1)
+    full[(3, 3, 4, 1)] = {"visible": False}
+    with pytest.raises(AssertionError):
+        _check_visibility(full, CURVE_LINES, lambda key: key[3] == 1)
 
 
 @_node()
@@ -1004,28 +1162,68 @@ def test_w11_one_value_in_a_bin_gives_a_zero_error_bar(node_session, tmp_path):
 
 
 @_node()
+@pytest.mark.xfail(**STRICT)
+def test_w11_two_rows_with_very_unequal_weights(node_session, tmp_path):
+    """W11 (review F7): two rows in one bin with weights 1 and 1e-12: n_eff is about 1, but there are two rows, so std
+    and sem follow dfdraw's formulas (small, not 0); the zero applies only to one row of non-zero weight."""
+    base = _table(ROWS_SMALL).iloc[:2].copy()
+    base["qMaxExpR0"] = np.array([1.0, 1.1], np.float32)
+    for col in ("fFt0Occ", "fHadronicRate", "aTgl", "mdEdxExp"):
+        base[col] = np.full(2, base[col].iloc[0], base[col].dtype)
+    base["w"] = np.array([1.0, 1e-12], np.float32)
+    df, g = base.reset_index(drop=True), F.GRIDS["16x5"]
+    ref = F.dfdraw_profile(df, g, weights=df["w"].to_numpy(), kind="weighted")
+    b = int(np.nanargmax(ref["count"]))
+    assert ref["count"][b] == 2 and ref["std"][b] > 0 and ref["sem"][b] > 0, "not vacuous"
+    F.node_open(node_session, _native(tmp_path, df, g, weight="w"))
+    _assert_projection(_read_projection(node_session, g), ref, "two very unequal weights", weighted=True)
+
+
+@_node()
 def test_w12_today_pages_without_statistics_keep_their_numbers(node_session, tmp_path):
     """W12, runs today and must keep passing after stage 2: an ordinary profile without the option "statistics"
     keeps RootInteractive's numbers: std with n (the group 7 oracle), entries, mean and its median rule."""
     df = _table(ROWS_SMALL)
     F.node_open(node_session, _plain_page(tmp_path, df, "w12", compression="none"))
     _plain_check(node_session, df, np.ones(len(df), bool))
+    arrays = _plain_arrays()                                # review F8: also with the default median rule (omitted)
+    del arrays["histograms"][0]["quantile_method"]
+    F.node_open(node_session, F.write_json(F.from_array(df, arrays), tmp_path / "w12_default.json"))
+    _plain_check(node_session, df, np.ones(len(df), bool))
+
+
+@_node()
+@pytest.mark.xfail(**STRICT)
+def test_w12_pages_without_statistics_get_the_new_columns(node_session, tmp_path):
+    """W12 (proposal v0.8, section 4.2): an ordinary profile without "statistics" also has count (rows), sum_w2 and
+    sem = std / sqrt(entries), with today's std. Today these columns do not exist."""
+    df = _table(ROWS_SMALL)
+    F.node_open(node_session, _plain_page(tmp_path, df, "w12b", compression="none"))
+    got = F.node_eval(node_session, F.PROJECTION_JS, ["hp_0", ["entries", "std", "count", "sum_w2", "sem"]])
+    known_defect(got["count"] is None and got["sum_w2"] is None and got["sem"] is None,
+                 "the profile has no count, sum_w2 and sem yet (PHASE_5_3 stage 2)")
+    e, sd = F.decode_numbers(got["entries"]), F.decode_numbers(got["std"])
+    np.testing.assert_array_equal(F.decode_numbers(got["count"]), e)
+    np.testing.assert_array_equal(F.decode_numbers(got["sum_w2"]), e)
+    F.assert_close(F.decode_numbers(got["sem"]), np.where(e > 0, sd / np.sqrt(np.where(e > 0, e, 1)), np.nan), "sem")
 
 
 # ====================================================================================== Chromium
 DRAWN_JS = r"""([name]) => {
-  const out = {};
+  const out = {}, names = [];
   for (const pv of Bokeh.index.query(v => v.model.type === 'Figure' || v.model.type === 'Plot')) {
     for (const r of pv.computed_renderer_views) {
       const n = r.model.name;
       if (!n || !n.startsWith(name + '[') || !r.glyph || !r.glyph._x) continue;
-      out[n.slice(name.length + 1).replace(']', '')] = {x: Array.from(r.glyph._x), y: Array.from(r.glyph._y),
-        visible: r.model.visible, color: r.model.glyph.line_color.value,
+      const key = n.slice(name.length + 1).replace(']', '');
+      names.push(key);
+      out[key] = {x: Array.from(r.glyph._x), y: Array.from(r.glyph._y), visible: r.model.visible,
+        color: r.model.glyph.line_color.value,
         dash: r.model.glyph.line_dash && r.model.glyph.line_dash.value != null ? String(r.model.glyph.line_dash.value)
                                                                                : null};
     }
   }
-  return window.__riH.encode(out); }"""
+  return window.__riH.encode({names: names, lines: out}); }"""
 
 LEGENDS_JS = r"""() => Bokeh.index.query(v => v.model.type === 'Legend').filter(v => v.model.visible)
   .map(v => v.model.items.filter(i => i.visible !== false).map(i => i.label.value))"""
@@ -1050,7 +1248,9 @@ def _open(headless_session, path):
 
 def _drawn(page, name=F.ENTRY):
     import json
-    raw = json.loads(page.evaluate(DRAWN_JS, [name]))
+    both = json.loads(page.evaluate(DRAWN_JS, [name]))
+    assert len(both["names"]) == len(set(both["names"])), "two drawn lines with the same name (review F8)"
+    raw = both["lines"]
     out = {}
     for key, v in raw.items():
         parts = key.split(":")
@@ -1112,7 +1312,7 @@ def test_b2_the_group_control(headless_session, tmp_path):
             select.select_option(labels)
             _idle(page)
             now = _drawn(page)
-            assert {k for (_, _, k), v in now.items() if v["visible"]} == shown, labels
+            _check_visibility(now, GRID_LINES, lambda key: key[2] in shown)
             for key, v in now.items():
                 np.testing.assert_array_equal(v["y"], before[key]["y"])
         assert not errors, errors
@@ -1171,8 +1371,12 @@ def test_b9_the_same_lines_as_today(headless_session, tmp_path, stat):
         new = _drawn(page)
         names = {(r, c, k) for r in range(4) for c in range(4) for k in range(5)}
         assert set(new) == names, ("not exactly the 80 named lines", sorted(set(new) ^ names)[:6])
+        legends = page.evaluate(LEGENDS_JS)
+        assert len(legends) == 1 and legends[0] == ["[40, 52)", "[52, 64)", "[64, 76)", "[76, 88)", "[88, 100]"], legends
         for (r, c, k), v in new.items():
             o = F.decode_numbers(old[f"w_{r * 4 + c}_{k}"]["y"])
+            np.testing.assert_array_equal(v["x"], F.decode_numbers(old[f"w_{r * 4 + c}_{k}"]["x"]),
+                                          err_msg=f"X of {(r, c, k)} (review F8)")
             assert v["color"] == F.CATEGORY10[k], (r, c, k, v["color"])
             if stat == "mean":
                 assert np.array_equal(v["y"], o, equal_nan=True), (r, c, k)
@@ -1186,9 +1390,10 @@ def test_b9_the_same_lines_as_today(headless_session, tmp_path, stat):
 @_browser
 @pytest.mark.xfail(**STRICT)
 def test_w9_two_curves_drawn(headless_session, tmp_path):
-    """W9: a selection vector of two curves on the 16 x 5 grid in Chromium: exactly 160 named lines E[r,c]:k:v,
-    each drawn equal to its oracle; both curves of a group have the group's colour, and the two curves differ in
-    line style; one visible legend with the 5 groups and the 2 curves. No page error."""
+    """W9: a selection vector of two curves on the 16 x 5 grid in Chromium: exactly 160 named lines E[r,c]:k:v (no
+    duplicate name), each drawn X and Y equal to its oracle; the style policy (proposal v0.8, section 4.4): colour by
+    group, line style by curve (lines alone have no marker) - both curves of a group have the group's colour, the two
+    curves differ in line style; one visible legend with the 5 groups and the 2 curves. No page error."""
     df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
     curves = ["cSide0", "cSide1"]
     ctx, page, errors = _open(headless_session, _native_html(tmp_path, df, g, curves=curves))
