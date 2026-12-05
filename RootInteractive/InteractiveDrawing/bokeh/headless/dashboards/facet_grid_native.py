@@ -113,6 +113,31 @@ def edge_table() -> pd.DataFrame:
                          "fCutVar": np.full(n, 0.5, np.float32)})
 
 
+def signed_table(df: pd.DataFrame, grid: dict) -> pd.DataFrame:
+    """W3 (decision F5, review C1): df plus wSigned, a weight column of either sign: w - 0.9 (negative in about 60 %
+    of the rows), so that bins of positive, negative and positive-but-negative-variance sums all occur; and three
+    bins set by hand, chosen by their bin number (the first three bins of X, cell 0, group 0):
+    - bin 0: weights +0.5 and -0.5 in turn, a sum of exactly 0 (an odd last row gets 0, which is not a row of the
+      curve);
+    - bin 1: one row of weight -0.75, the others 0: one row with a negative sum (NaN, not the zero of one value);
+    - bin 2: one row of weight +0.75, the others 0: one row with a positive sum (std 0 and sem 0, decision A1)."""
+    df = df.copy()
+    w = df["w"].to_numpy().astype(np.float64) - 0.9
+    flat, _ = _flat_bins(df, grid)
+    for b in (0, 1, 2):
+        rows = np.flatnonzero(flat == b)
+        assert rows.size >= 4, ("too few rows in bin", b, rows.size)
+        if b == 0:
+            w[rows] = np.where(np.arange(rows.size) % 2 == 0, 0.5, -0.5)
+            if rows.size % 2:
+                w[rows[-1]] = 0.0
+        else:
+            w[rows] = 0.0
+            w[rows[0]] = -0.75 if b == 1 else 0.75
+    df["wSigned"] = w.astype(np.float32)
+    return df
+
+
 # ----------------------------------------------------------------------------------- the native page (section 3.1)
 # Curves (proposal v0.6, section 4.4): each is one weight series of the shared histogram, an alias computed in the
 # browser, with its kind. The examples: dfdraw's selection_vector (0/1 weights) and weights_vector entries.
@@ -125,8 +150,13 @@ CURVES = {
     "cSide1W": {"variables": ["side", "w"], "func": "return side == 1 ? w : 0", "kind": "weighted"},
     "cSide0W": {"variables": ["side", "w"], "func": "return side == 0 ? w : 0", "kind": "weighted"},
     "cW10": {"variables": ["w"], "func": "return 10 * w", "kind": "weighted"},
-    "cWNeg": {"variables": ["w"], "func": "return w - 0.5", "kind": "weighted"},
-    "cWNaN": {"variables": ["side", "w"], "func": "return side == 1 ? NaN : w", "kind": "weighted"},
+    # review C2: negative in about 1 % of the rows, so that some bins have a negative weight (median NaN) and the
+    # others none (median finite), in every cell and group
+    "cWNegSome": {"variables": ["w", "w2"], "func": "return w2 < 0.52 ? -w : w", "kind": "weighted"},
+    # weights that are not finite (NaN, +inf, -inf): those rows are dropped, as dfdraw drops them
+    "cWNotFinite": {"variables": ["side", "w", "w2"],
+                    "func": "return side == 1 ? NaN : (w2 < 0.6 ? Infinity : (w2 > 1.9 ? -Infinity : w))",
+                    "kind": "weighted"},
 }
 
 
@@ -134,10 +164,13 @@ def curve_weights(df: pd.DataFrame, curve: str) -> np.ndarray:
     """The weight of each row for a curve of CURVES, computed in numpy as the alias computes it in the browser."""
     side = df["side"].to_numpy()
     w = df["w"].to_numpy().astype(np.float64)
+    w2 = df["w2"].to_numpy().astype(np.float64)                  # compared in float64, as in the browser
     return {"cSide0": (side == 0).astype(float), "cSide1": (side == 1).astype(float), "cOne": np.ones(len(df)),
             "cW": w, "cWW2": w * df["w2"].to_numpy().astype(np.float64),
             "cSide1W": np.where(side == 1, w, 0.0), "cSide0W": np.where(side == 0, w, 0.0), "cW10": 10 * w,
-            "cWNeg": w - 0.5, "cWNaN": np.where(side == 1, np.nan, w)}[curve]
+            "cWNegSome": np.where(w2 < 0.52, -w, w),
+            "cWNotFinite": np.where(side == 1, np.nan, np.where(w2 < 0.6, np.inf, np.where(w2 > 1.9, -np.inf, w)))
+            }[curve]
 
 
 def native_arrays(grid: dict, *, y_stat="quantile_0", min_entries=0, group_control=True, x_bins_parameter=False,
@@ -356,8 +389,8 @@ def curve_lines(refs: dict, grid: dict, stat="quantile_0", min_entries=0) -> dic
 
 
 def oracle_lines(ref: dict, grid: dict, stat="quantile_0", min_entries=0, x_bins: int = None) -> dict:
-    """What each line must draw: {(r, c, k): (x centres, y values)} from the oracle, rows with entries >= min_entries,
-    in X order. Facet bins: (r, c) = (first, second) variable; one facet variable: (0, its bin)."""
+    """What each line must draw: {(r, c, k): (x centres, y values)} from the oracle, rows with count >= min_entries
+    (rows, decision F2), in X order. Facet bins: (r, c) = (first, second) variable; one facet variable: (0, its bin)."""
     nx = X_AXIS[1] if x_bins is None else int(x_bins)
     edges = np.linspace(X_AXIS[2][0], X_AXIS[2][1], nx + 1)
     centres = 0.5 * (edges[:-1] + edges[1:])
@@ -429,15 +462,18 @@ def dfdraw_profile(df: pd.DataFrame, grid: dict, mask=None, weights=None, kind="
     """The oracle of a curve with dfdraw's statistics (plots/profile.py; proposal v0.8, section 3.3), one value per
     bin of X, the facet and the group axes, X fastest. weights: the curve's weight per row (None: every row 1).
     - Rows of the curve: finite y in its range, finite weight, weight not 0 (decision F2: a row of weight 0 is not in
-      the curve; rows of non-finite weight are dropped, as dfdraw drops them). count = their number (dfdraw's n,
-      used by min_entries).
+      the curve; rows of non-finite weight are dropped, as dfdraw drops them). count = their number, used by
+      min_entries (dfdraw's n also counts rows of physical weight exactly 0; decision F2 accepts the difference).
     - kind "unweighted" (weights 0 or 1): std with n - 1, sem = std / sqrt(n), median numpy "linear".
     - kind "weighted": W = sum w; mean = sum w y / W, std = sqrt(sum w (y - mean)^2 / W), sem = std / sqrt(n_eff),
-      n_eff = W^2 / sum w^2, as dfdraw, signed weights accepted (decision F5); W <= 0: mean, std, sem NaN as dfdraw.
+      n_eff = W^2 / sum w^2, as dfdraw, signed weights accepted (decision F5). The order of the rules (review C7):
+      1. W <= 0: mean, std, sem NaN, as dfdraw, even for one row (a negative single weight gives NaN, not 0);
+      2. one row (W > 0): std 0 and sem 0 (decision A1; dfdraw has NaN there);
+      3. two or more rows: the formulas, even when n_eff rounds to 1 (review F7); a negative sum w (y - mean)^2
+         (possible with signed weights) gives std and sem NaN, not clipped to 0.
       Median by dfdraw's weighted rule (`median`, default "inverted_cdf"); NaN in a bin with a negative weight
       (decision F5: a weighted median needs weights >= 0).
-    - One row in the curve's bin: std 0 and sem 0 (decision A1; dfdraw has NaN there). Two or more rows: the formulas,
-      even when n_eff rounds to 1 (review F7).
+    - kind "unweighted", one row: std 0 and sem 0 (decision A1).
     Columns: entries (n, or W), count, mean, std, sem, sum_w2, quantile_0."""
     flat, nbin = _flat_bins(df, grid, x_bins)
     y = df[Y_AXIS[0]].to_numpy().astype(np.float64)
@@ -476,7 +512,8 @@ def dfdraw_profile(df: pd.DataFrame, grid: dict, mask=None, weights=None, kind="
             m = float(np.sum(wb * yb) / sw)
             out["mean"][b] = m
             if n > 1:
-                sd = float(np.sqrt(np.sum(wb * (yb - m) ** 2) / sw))
+                var = float(np.sum(wb * (yb - m) ** 2) / sw)
+                sd = np.sqrt(var) if var >= 0 else np.nan             # review C7: not clipped
                 out["std"][b] = sd
                 out["sem"][b] = sd / np.sqrt(sw * sw / out["sum_w2"][b])
             else:

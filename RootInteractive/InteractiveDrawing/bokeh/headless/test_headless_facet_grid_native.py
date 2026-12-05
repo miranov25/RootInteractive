@@ -178,6 +178,47 @@ def _check_visibility(lines, names, shown):
     assert not wrong, ("lines with the wrong visibility", wrong[:6])
 
 
+def _check_lines_kept(lines, before, names, shown):
+    """Review C3: after a show/hide change, the visibility is right (as _check_visibility) and every line keeps its X,
+    Y, colour and dash exactly (NaN where NaN)."""
+    _check_visibility(lines, names, shown)
+    for key in names:
+        for k in ("x", "y"):
+            np.testing.assert_array_equal(lines[key][k], before[key][k], err_msg=f"{k} of {key} changed")
+        for k in ("color", "dash"):
+            assert lines[key][k] == before[key][k], (f"{k} of {key} changed", before[key][k], lines[key][k])
+
+
+WIDGETS_JS = r"""() => window.__riH.encode(window.__riH.models()
+  .filter(m => ['RangeSlider', 'Slider', 'MultiSelect', 'Select', 'MultiChoice'].includes(m.type))
+  .map(m => [m.type, m.title, Array.isArray(m.value) ? Array.from(m.value) : m.value]))"""
+
+
+def _page_state(session, grid, series=False):
+    """Review C3: what a show/hide control must not change: the lines, the whole profile (every column of every
+    row), the list of weight series it holds (the fixed curves), and the widgets' values."""
+    cols = _projection_columns(grid, series)
+    got = F.node_eval(session, F.PROJECTION_JS, [f"{F.HIST}_0", cols])
+    missing = [k for k, v in got.items() if v is None]
+    assert not missing, f"the projection has no column {missing}"
+    names = sorted({str(x) for x in got.pop("weights")}) if series else None
+    widgets = {(t, title): v for t, title, v in F.node_eval(session, WIDGETS_JS)}
+    return {"lines": _lines(session), "projection": {k: F.decode_numbers(v) for k, v in got.items()},
+            "series": names, "widgets": widgets}
+
+
+def _check_state(now, before, names, shown, control):
+    """Review C3: the lines as _check_lines_kept; the profile, the series and every widget other than the control
+    (title `control`) unchanged."""
+    _check_lines_kept(now["lines"], before["lines"], names, shown)
+    assert sorted(now["projection"]) == sorted(before["projection"])
+    for k, v in before["projection"].items():
+        np.testing.assert_array_equal(now["projection"][k], v, err_msg=f"profile column {k} changed")
+    assert now["series"] == before["series"], ("the weight series changed", before["series"], now["series"])
+    other = {k: v for k, v in before["widgets"].items() if k[1] != control}
+    assert {k: v for k, v in now["widgets"].items() if k[1] != control} == other, "another widget changed"
+
+
 GRID_LINES = {(r, c, k) for r in range(4) for c in range(4) for k in range(5)}
 CURVE_LINES = {(r, c, k, v) for r in range(4) for c in range(4) for k in range(5) for v in range(2)}
 
@@ -694,9 +735,15 @@ def test_n11_the_new_grid_adds_up_to_the_plain_profile(node_session, tmp_path):
 
 # ====================================================================================== N12: the group control
 SAVE_ARRAYS_JS = r"""() => { const h = window.__riH.models().filter(m => m.type === 'HistoNdCDS')[0];
-  window.__riArrays = [h._bin_indices, h._sorted_indices]; return true; }"""
+  const a = [h._bin_indices, h._sorted_indices];
+  window.__riArrays = a; window.__riCopies = a.map(x => x == null ? null : Array.from(x)); return true; }"""
+# review C3: the same arrays (identity) with the same contents (no change in place)
 SAME_ARRAYS_JS = r"""() => { const h = window.__riH.models().filter(m => m.type === 'HistoNdCDS')[0];
-  return h._bin_indices === window.__riArrays[0] && h._sorted_indices === window.__riArrays[1]; }"""
+  const a = [h._bin_indices, h._sorted_indices];
+  const same = (x, c) => (x == null && c == null) || (x != null && c != null && x.length === c.length &&
+                                                       Array.prototype.every.call(x, (v, i) => v === c[i]));
+  return a[0] === window.__riArrays[0] && a[1] === window.__riArrays[1] &&
+         same(a[0], window.__riCopies[0]) && same(a[1], window.__riCopies[1]); }"""
 
 GROUP_SET_JS = r"""async ([value]) => {
   const w = window.__riH.models().filter(m => m.type === 'MultiSelect' && m.title === 'groupsShown');
@@ -710,23 +757,21 @@ GROUP_SET_JS = r"""async ([value]) => {
 @pytest.mark.xfail(**STRICT)
 def test_n12_showing_and_hiding_groups_recomputes_nothing(node_session, tmp_path):
     """N12 (C-V4-1, C-S1-04): the group control's widget gives text values ("0", "2"), turned into group numbers.
-    Some, none, all reordered: only the lines' visibility changes; the bins, the sorted rows and the profile are not
-    computed again, and the per-row arrays are the same arrays. A value that is not a group cannot be built into the
-    page (N14); set from a script at run time, it shows nothing and changes nothing else."""
+    All 80 lines shown at load (review C3). Some, none, all reordered: only the lines' visibility changes. Every line
+    keeps its X, Y, colour and dash; the whole profile, the other widgets' values (the selection) stay the same; the
+    bins, the sorted rows and the profile are not computed again, and the per-row arrays are the same arrays with the
+    same contents. A value that is not a group cannot be built into the page (N14); set from a script at run time, it
+    shows nothing and changes nothing else."""
     df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
     F.node_open(node_session, _native(tmp_path, df, g))
-    _read_projection(node_session, g)
-    before = _lines(node_session)
+    before = _page_state(node_session, g)                  # reads the profile: any lazy computation is done
+    _check_visibility(before["lines"], GRID_LINES, lambda key: True)       # review C3: all shown at load
     F.node_eval(node_session, F.PROBE_JS)
     F.node_eval(node_session, SAVE_ARRAYS_JS)
     for value, shown in ((["0", "2"], {0, 2}), ([], set()), (["4", "3", "2", "1", "0"], {0, 1, 2, 3, 4}),
                          (["1", "7"], {1})):
         F.node_eval(node_session, GROUP_SET_JS, [value])
-        _read_projection(node_session, g)                  # a read after the change: still nothing recomputed
-        lines = _lines(node_session)
-        _check_visibility(lines, GRID_LINES, lambda key: key[2] in shown)
-        for key in GRID_LINES:                             # the drawn values stay the same
-            np.testing.assert_array_equal(lines[key]["y"], before[key]["y"])
+        _check_state(_page_state(node_session, g), before, GRID_LINES, lambda key: key[2] in shown, "groupsShown")
     assert F.node_eval(node_session, F.PROBE_READ_JS) == {"compute_bins": 0, "compute_sorted_indices": 0, "profile": 0}
     assert F.node_eval(node_session, SAME_ARRAYS_JS) is True
 
@@ -957,9 +1002,60 @@ def test_w2_a_group_whose_weights_are_all_zero(node_session, tmp_path):
 
 
 def _signed_table():
-    df = _table(ROWS_SMALL)
-    df["wSigned"] = (df["w"].to_numpy() - 0.5).astype(np.float32)        # about 40 % of the rows negative
-    return df
+    return F.signed_table(_table(ROWS_SMALL), F.GRIDS["16x5"])
+
+
+SIGNED_KINDS = ("ordinary", "positive sum, negative variance", "sum exactly 0", "negative sum", "one row, negative",
+                "one row, positive")
+
+
+def _signed_kinds(ref):
+    """Review C1: the bins of a signed weight curve by kind (non-empty bins only), from its oracle."""
+    n, w = ref["count"], ref["entries"]
+    return {"ordinary": (n > 1) & (w > 0) & np.isfinite(ref["std"]),
+            "positive sum, negative variance": (n > 1) & (w > 0) & np.isnan(ref["std"]),
+            "sum exactly 0": (n > 1) & (w == 0), "negative sum": (n > 1) & (w < 0),
+            "one row, negative": (n == 1) & (w < 0), "one row, positive": (n == 1) & (w > 0)}
+
+
+def _check_signed_fixtures(df, g):
+    """Review C1, C2: the W3 fixtures hold what the tests need, checked before any page is built.
+    - wSigned: every kind of SIGNED_KINDS occurs, and decision F5's rules hold in the oracle: a sum <= 0 gives NaN
+      mean, std and sem (also for one row); one row of positive weight gives std 0 and sem 0; a negative variance
+      gives NaN, not 0.
+    - cWNegSome: in the same curve, bins with a negative weight have a NaN median and all other non-empty bins a
+      finite one; both occur.
+    - cWNotFinite: NaN, +inf and -inf weights occur, and the curve equals the same curve without those rows."""
+    ref = F.dfdraw_profile(df, g, weights=df["wSigned"].to_numpy(), kind="weighted")
+    kinds = _signed_kinds(ref)
+    assert all(kinds[k].any() for k in SIGNED_KINDS), {k: int(v.sum()) for k, v in kinds.items()}
+    assert (ref["count"] > 0).all() and sum(int(v.sum()) for v in kinds.values()) == len(ref["count"])
+    bad = kinds["sum exactly 0"] | kinds["negative sum"] | kinds["one row, negative"]
+    assert all(np.isnan(ref[k][bad]).all() for k in ("mean", "std", "sem"))
+    one = kinds["one row, positive"]
+    assert (ref["std"][one] == 0).all() and (ref["sem"][one] == 0).all()
+    neg_var = kinds["positive sum, negative variance"]
+    assert np.isfinite(ref["mean"][neg_var]).all() and np.isnan(ref["sem"][neg_var]).all()
+    w = F.curve_weights(df, "cWNegSome")
+    flat, nbin = F._flat_bins(df, g)
+    has_negative = np.bincount(flat[(flat >= 0) & (w < 0)], minlength=nbin) > 0
+    q = F.dfdraw_profile(df, g, weights=w, kind="weighted")["quantile_0"]
+    assert has_negative.any() and (~has_negative).any(), "not vacuous: both kinds of bin in the same curve"
+    assert np.isnan(q[has_negative]).all() and np.isfinite(q[~has_negative]).all()
+    w = F.curve_weights(df, "cWNotFinite")
+    assert np.isnan(w).any() and (w == np.inf).any() and (w == -np.inf).any(), "not vacuous"
+    kept = np.isfinite(w)
+    with_drop = F.dfdraw_profile(df, g, weights=w, kind="weighted")
+    without = F.dfdraw_profile(df.loc[kept].reset_index(drop=True), g, weights=w[kept], kind="weighted")
+    for k in STATS:
+        np.testing.assert_array_equal(with_drop[k], without[k], err_msg=k)
+
+
+@UNIT
+def test_w3_the_signed_fixtures_hold_every_kind_of_bin():
+    """W3 (review C1, C2), runs today and always: the fixtures of the W3 tests hold every kind of bin those tests
+    need (see _check_signed_fixtures), so that no W3 test can pass or fail on an empty case."""
+    _check_signed_fixtures(_signed_table(), F.GRIDS["16x5"])
 
 
 @_node()
@@ -997,26 +1093,33 @@ def test_w3_a_negative_weight_column_with_a_weighted_median_is_refused_by_name()
 @_node()
 @pytest.mark.xfail(**STRICT)
 def test_w3_signed_weights_for_mean_and_std(node_session, tmp_path):
-    """W3 (decision F5): the same signed weight column without a median (quantiles empty) builds: mean, std and sem
-    follow dfdraw's signed formulas; a bin whose weights sum to <= 0 has NaN, as dfdraw."""
+    """W3 (decision F5, review C1, C7): the same signed weight column without a median (quantiles empty) builds: mean,
+    std and sem follow dfdraw's signed formulas. Every kind of bin is present (checked before the page is built): a
+    sum <= 0 gives NaN (also for one row), one row of positive weight gives 0, a negative variance gives NaN."""
     df, g = _signed_table(), F.GRIDS["16x5"]
-    F.node_open(node_session, _native(tmp_path, df, g, weight="wSigned", y_stat="mean", hist_extra={"quantiles": []}))
+    _check_signed_fixtures(df, g)
     ref = F.dfdraw_profile(df, g, weights=df["wSigned"].to_numpy(), kind="weighted")
     del ref["quantile_0"]
-    assert np.isnan(ref["mean"]).any() and (ref["entries"] < 0).any(), "not vacuous: some bins sum to <= 0"
+    F.node_open(node_session, _native(tmp_path, df, g, weight="wSigned", y_stat="mean", hist_extra={"quantiles": []}))
     got = F.node_eval(node_session, F.PROJECTION_JS, [f"{F.HIST}_0", ["entries", "count", "mean", "std", "sem",
                                                                        "sum_w2"]])
-    _assert_projection({k: F.decode_numbers(v) for k, v in got.items()}, ref, "signed weights", weighted=True)
+    got = {k: F.decode_numbers(v) for k, v in got.items()}
+    _assert_projection(got, ref, "signed weights", weighted=True)
+    for kind, bins in _signed_kinds(ref).items():           # each kind on its own, so that a failure names it
+        for k in ("mean", "std", "sem"):
+            F.assert_close(got[k][bins], ref[k][bins], f"{kind}: {k}")
 
 
 @_node()
 @pytest.mark.xfail(**STRICT)
 def test_w3_weights_computed_in_the_browser_negative_or_not_finite(node_session, tmp_path):
-    """W3 (decision F5, review F5): weights computed in the browser cannot be checked in Python. A curve w - 0.5
-    (negative in some rows) with a weighted median: mean, std and sem by the signed formulas, the median NaN in every
-    bin with a negative weight. A curve NaN for side == 1: those rows are dropped, as dfdraw drops them."""
-    df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
-    curves = ["cWNeg", "cWNaN"]
+    """W3 (decision F5, review C2): weights computed in the browser cannot be checked in Python. The curve cWNegSome
+    (negative in about 1 % of the rows) with a weighted median: in the same curve, the median is NaN in the bins with
+    a negative weight and finite in all the others (both kinds checked before the page is built); mean, std and sem
+    by the signed formulas. The curve cWNotFinite (NaN, +inf and -inf weights): those rows are dropped."""
+    df, g = _signed_table(), F.GRIDS["16x5"]
+    _check_signed_fixtures(df, g)
+    curves = ["cWNegSome", "cWNotFinite"]
     F.node_open(node_session, _native(tmp_path, df, g, curves=curves))
     _assert_curves(node_session, df, g, curves, what="browser weights")
 
@@ -1070,24 +1173,23 @@ CURVE_SET_JS = r"""async ([value]) => {
 @pytest.mark.xfail(**STRICT)
 def test_w7_the_curve_control_recomputes_nothing(node_session, tmp_path):
     """W7 (review F4, F6): the curve control `curvesShown`, separate from the fixed list of curves `curves`, shows one
-    curve, none, then both reordered. At every state all 160 lines E[r,c]:k:v exist (no more, no fewer, no duplicate
-    name) and each one's visibility is right; the drawn values do not change; a read of the profile after each change
-    computes nothing again (bins, sorted rows, profile); the bin and sorted-row arrays are the same arrays."""
+    curve, none, then both reordered. All 160 lines shown at load (review C3). At every state all 160 lines E[r,c]:k:v
+    exist (no more, no fewer, no duplicate name) and each one's visibility is right; every line keeps its X, Y, colour
+    and dash; the whole profile, its list of weight series (the fixed curves) and the other widgets' values stay the
+    same; a read of the profile after each change computes nothing again (bins, sorted rows, profile); the bin and
+    sorted-row arrays are the same arrays with the same contents."""
     df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
     curves = ["cSide0", "cSide1"]
     F.node_open(node_session, _native(tmp_path, df, g, curves=curves))
-    _read_projection(node_session, g, series="cSide0")
-    before = _lines(node_session)
+    before = _page_state(node_session, g, series=True)
+    _check_visibility(before["lines"], CURVE_LINES, lambda key: True)      # review C3: all shown at load
+    assert before["series"] == sorted(curves), before["series"]
     F.node_eval(node_session, F.PROBE_JS)
     F.node_eval(node_session, SAVE_ARRAYS_JS)
     for value, shown in ((["cSide1"], {1}), ([], set()), (["cSide1", "cSide0"], {0, 1})):
         F.node_eval(node_session, CURVE_SET_JS, [value])
-        for c in curves:
-            _read_projection(node_session, g, series=c)
-        lines = _lines(node_session)
-        _check_visibility(lines, CURVE_LINES, lambda key: key[3] in shown)
-        for key in CURVE_LINES:
-            np.testing.assert_array_equal(lines[key]["y"], before[key]["y"])
+        _check_state(_page_state(node_session, g, series=True), before, CURVE_LINES, lambda key: key[3] in shown,
+                     "curvesShown")
     assert F.node_eval(node_session, F.PROBE_READ_JS) == {"compute_bins": 0, "compute_sorted_indices": 0, "profile": 0}
     assert F.node_eval(node_session, SAME_ARRAYS_JS) is True
 
@@ -1105,6 +1207,51 @@ def test_w7_the_visibility_check_finds_missing_lines():
     full[(3, 3, 4, 1)] = {"visible": False}
     with pytest.raises(AssertionError):
         _check_visibility(full, CURVE_LINES, lambda key: key[3] == 1)
+
+
+def _fake_state():
+    lines = {key: {"x": np.arange(3.0), "y": np.array([1.0, np.nan, 2.0]), "visible": True,
+                   "color": F.CATEGORY10[key[2]], "dash": "solid" if key[3] == 0 else "dashed"} for key in CURVE_LINES}
+    return {"lines": lines, "projection": {"mean": np.array([1.0, np.nan]), "count": np.array([3.0, 0.0])},
+            "series": ["cSide0", "cSide1"], "widgets": {("RangeSlider", "fCutVar"): [0.0, 1.0],
+                                                        ("MultiSelect", "curvesShown"): ["cSide0", "cSide1"]}}
+
+
+@UNIT
+@pytest.mark.parametrize("change", ["hidden at load", "X of one line", "Y of one line", "colour of one line",
+                                    "dash of one line", "a profile value", "a weight series", "the selection"])
+def test_c3_the_state_check_finds_a_changed_page(change):
+    """Review C3, negative controls (run today and always): a page state with one wrong thing must fail the checks of
+    N12 and W7 (_check_visibility at load, _check_state after a change); the unchanged state passes."""
+    import copy
+    before = _fake_state()
+    shown = lambda key: key[3] == 1                                        # noqa: E731
+    now = copy.deepcopy(before)
+    for key in CURVE_LINES:
+        now["lines"][key]["visible"] = shown(key)
+    now["widgets"][("MultiSelect", "curvesShown")] = ["cSide1"]
+    _check_visibility(before["lines"], CURVE_LINES, lambda key: True)
+    _check_state(now, before, CURVE_LINES, shown, "curvesShown")
+    key = (2, 1, 3, 1)
+    if change == "hidden at load":
+        before["lines"][key]["visible"] = False
+        with pytest.raises(AssertionError):
+            _check_visibility(before["lines"], CURVE_LINES, lambda k: True)
+        return
+    if change in ("X of one line", "Y of one line"):
+        now["lines"][key]["x" if change.startswith("X") else "y"] = np.array([0.0, 1.0, 2.5])
+    elif change == "colour of one line":
+        now["lines"][key]["color"] = F.CATEGORY10[0]
+    elif change == "dash of one line":
+        now["lines"][key]["dash"] = "solid"
+    elif change == "a profile value":
+        now["projection"]["mean"] = np.array([1.0, 0.0])
+    elif change == "a weight series":
+        now["series"] = ["cSide1"]
+    elif change == "the selection":
+        now["widgets"][("RangeSlider", "fCutVar")] = [0.2, 1.0]
+    with pytest.raises(AssertionError):
+        _check_state(now, before, CURVE_LINES, shown, "curvesShown")
 
 
 @_node()
@@ -1164,19 +1311,23 @@ def test_w11_one_value_in_a_bin_gives_a_zero_error_bar(node_session, tmp_path):
 @_node()
 @pytest.mark.xfail(**STRICT)
 def test_w11_two_rows_with_very_unequal_weights(node_session, tmp_path):
-    """W11 (review F7): two rows in one bin with weights 1 and 1e-12: n_eff is about 1, but there are two rows, so std
-    and sem follow dfdraw's formulas (small, not 0); the zero applies only to one row of non-zero weight."""
+    """W11 (review F7, C4): two rows in one bin with weights 1 and 1e-18: n_eff is exactly 1.0 in float64, but there
+    are two rows, so std and sem follow dfdraw's formulas (small, not 0); the zero applies only to one row of
+    non-zero weight. Checked before the page is built: count 2, n_eff == 1.0, std > 0, sem > 0."""
     base = _table(ROWS_SMALL).iloc[:2].copy()
     base["qMaxExpR0"] = np.array([1.0, 1.1], np.float32)
     for col in ("fFt0Occ", "fHadronicRate", "aTgl", "mdEdxExp"):
         base[col] = np.full(2, base[col].iloc[0], base[col].dtype)
-    base["w"] = np.array([1.0, 1e-12], np.float32)
+    base["w"] = np.array([1.0, 1e-18], np.float32)
     df, g = base.reset_index(drop=True), F.GRIDS["16x5"]
     ref = F.dfdraw_profile(df, g, weights=df["w"].to_numpy(), kind="weighted")
     b = int(np.nanargmax(ref["count"]))
-    assert ref["count"][b] == 2 and ref["std"][b] > 0 and ref["sem"][b] > 0, "not vacuous"
+    n_eff = ref["entries"][b] ** 2 / ref["sum_w2"][b]
+    assert ref["count"][b] == 2 and n_eff == 1.0 and ref["std"][b] > 0 and ref["sem"][b] > 0, (n_eff, "not vacuous")
     F.node_open(node_session, _native(tmp_path, df, g, weight="w"))
-    _assert_projection(_read_projection(node_session, g), ref, "two very unequal weights", weighted=True)
+    got = _read_projection(node_session, g)
+    _assert_projection(got, ref, "two very unequal weights", weighted=True)
+    assert got["std"][b] > 0 and got["sem"][b] > 0, "a zero error bar for two rows (review C4)"
 
 
 @_node()
@@ -1287,7 +1438,7 @@ def test_b1_the_drawn_grid(headless_session, tmp_path, compression):
         _assert_lines(_drawn(page), F.oracle_lines(F.dfdraw_profile(df, g), g), "drawn")
         assert all(v["color"] == F.CATEGORY10[k] for (_, _, k), v in _drawn(page).items())
         legends = page.evaluate(LEGENDS_JS)
-        assert len(legends) == 1 and legends[0] == ["[40, 52)", "[52, 64)", "[64, 76)", "[76, 88)", "[88, 100]"], legends
+        assert legends == [GROUP_LABELS], legends
         page.evaluate("v => { window.__riH.slider('fCutVar').value = v; }", [0.2, 0.7])
         _idle(page)
         ref = F.dfdraw_profile(df, g, _mask(df, {"fCutVar": (0.2, 0.7)}))
@@ -1302,19 +1453,20 @@ def test_b1_the_drawn_grid(headless_session, tmp_path, compression):
 @pytest.mark.xfail(**STRICT)
 def test_b2_the_group_control(headless_session, tmp_path):
     """B2 (C-V4-1): the real MultiSelect, by the user's selection: some, none, all reordered. The lines of every cell
-    are shown and hidden; the drawn values of the shown lines do not change; no page error."""
+    are shown and hidden. All 80 lines shown at load; at every state every line's visibility is right and it keeps its
+    drawn X, Y, colour and dash (review C3); the selection slider keeps its value; no page error."""
     df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
     ctx, page, errors = _open(headless_session, _native_html(tmp_path, df, g))
     try:
         before = _drawn(page)
+        _check_visibility(before, GRID_LINES, lambda key: True)
+        cut = page.evaluate("() => Array.from(window.__riH.slider('fCutVar').value)")
         select = page.locator("select[multiple]")
         for labels, shown in ((["0", "2"], {0, 2}), ([], set()), (["4", "3", "2", "1", "0"], {0, 1, 2, 3, 4})):
             select.select_option(labels)
             _idle(page)
-            now = _drawn(page)
-            _check_visibility(now, GRID_LINES, lambda key: key[2] in shown)
-            for key, v in now.items():
-                np.testing.assert_array_equal(v["y"], before[key]["y"])
+            _check_lines_kept(_drawn(page), before, GRID_LINES, lambda key: key[2] in shown)
+            assert page.evaluate("() => Array.from(window.__riH.slider('fCutVar').value)") == cut
         assert not errors, errors
     finally:
         ctx.close()
@@ -1372,7 +1524,7 @@ def test_b9_the_same_lines_as_today(headless_session, tmp_path, stat):
         names = {(r, c, k) for r in range(4) for c in range(4) for k in range(5)}
         assert set(new) == names, ("not exactly the 80 named lines", sorted(set(new) ^ names)[:6])
         legends = page.evaluate(LEGENDS_JS)
-        assert len(legends) == 1 and legends[0] == ["[40, 52)", "[52, 64)", "[64, 76)", "[76, 88)", "[88, 100]"], legends
+        assert legends == [GROUP_LABELS], legends
         for (r, c, k), v in new.items():
             o = F.decode_numbers(old[f"w_{r * 4 + c}_{k}"]["y"])
             np.testing.assert_array_equal(v["x"], F.decode_numbers(old[f"w_{r * 4 + c}_{k}"]["x"]),
@@ -1387,13 +1539,59 @@ def test_b9_the_same_lines_as_today(headless_session, tmp_path, stat):
         ctx.close()
 
 
+GROUP_LABELS = ["[40, 52)", "[52, 64)", "[64, 76)", "[76, 88)", "[88, 100]"]
+
+
+def _check_style(drawn, legends, curves):
+    """Review C5 (proposal section 4.4): group k has Category10 colour k in every line; each curve has one dash in all
+    its lines (the same in every cell and group), and the curves' dashes differ; one visible legend, exactly the 5
+    group labels in group order, then the curves' labels (by default the series name) in the order of the fixed
+    list."""
+    for (r, c, k, v), line in drawn.items():
+        assert line["color"] == F.CATEGORY10[k], ("colour", (r, c, k, v), line["color"])
+    dashes = [{line["dash"] for key, line in drawn.items() if key[3] == v} for v in range(len(curves))]
+    assert all(len(d) == 1 for d in dashes), ("a curve with more than one dash", dashes)
+    assert len({next(iter(d)) for d in dashes}) == len(curves), ("two curves with the same dash", dashes)
+    assert legends == [GROUP_LABELS + list(curves)], legends
+
+
+@UNIT
+@pytest.mark.parametrize("change", ["swapped dash in one cell", "one dash for both curves", "a wrong colour",
+                                    "curve labels swapped", "group labels reordered", "a label missing",
+                                    "two legends"])
+def test_c5_the_style_check_finds_a_wrong_style(change):
+    """Review C5, negative controls (run today and always): W9's style check fails for a wrong dash, colour or legend;
+    the right style passes."""
+    curves = ["cSide0", "cSide1"]
+    drawn = {key: {"color": F.CATEGORY10[key[2]], "dash": ["solid", "dashed"][key[3]]} for key in CURVE_LINES}
+    legends = [GROUP_LABELS + curves]
+    _check_style(drawn, legends, curves)
+    if change == "swapped dash in one cell":
+        drawn[(1, 2, 3, 0)]["dash"], drawn[(1, 2, 3, 1)]["dash"] = "dashed", "solid"
+    elif change == "one dash for both curves":
+        for key in drawn:
+            drawn[key]["dash"] = "solid"
+    elif change == "a wrong colour":
+        drawn[(0, 3, 4, 1)]["color"] = F.CATEGORY10[3]
+    elif change == "curve labels swapped":
+        legends = [GROUP_LABELS + curves[::-1]]
+    elif change == "group labels reordered":
+        legends = [GROUP_LABELS[::-1] + curves]
+    elif change == "a label missing":
+        legends = [GROUP_LABELS + curves[:1]]
+    elif change == "two legends":
+        legends = [GROUP_LABELS, curves]
+    with pytest.raises(AssertionError):
+        _check_style(drawn, legends, curves)
+
+
 @_browser
 @pytest.mark.xfail(**STRICT)
 def test_w9_two_curves_drawn(headless_session, tmp_path):
     """W9: a selection vector of two curves on the 16 x 5 grid in Chromium: exactly 160 named lines E[r,c]:k:v (no
-    duplicate name), each drawn X and Y equal to its oracle; the style policy (proposal v0.8, section 4.4): colour by
-    group, line style by curve (lines alone have no marker) - both curves of a group have the group's colour, the two
-    curves differ in line style; one visible legend with the 5 groups and the 2 curves. No page error."""
+    duplicate name), each drawn X and Y equal to its oracle; the style policy (proposal section 4.4, review C5):
+    colour by group, one dash per curve in every cell and group, different for the two curves (lines alone have no
+    marker); one visible legend, exactly the 5 group labels then the 2 curve labels, in order. No page error."""
     df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
     curves = ["cSide0", "cSide1"]
     ctx, page, errors = _open(headless_session, _native_html(tmp_path, df, g, curves=curves))
@@ -1402,12 +1600,7 @@ def test_w9_two_curves_drawn(headless_session, tmp_path):
         names = {(r, c, k, v) for r in range(4) for c in range(4) for k in range(5) for v in range(2)}
         assert set(drawn) == names, ("not exactly the 160 named lines", sorted(set(drawn) ^ names)[:6])
         _assert_lines(drawn, F.curve_lines(_curve_refs(df, g, curves), g), "two curves")
-        for (r, c, k, v), line in drawn.items():
-            assert line["color"] == F.CATEGORY10[k], (r, c, k, v)
-        assert all(drawn[(r, c, k, 0)]["dash"] != drawn[(r, c, k, 1)]["dash"]
-                   for r in range(4) for c in range(4) for k in range(5))
-        legends = page.evaluate(LEGENDS_JS)
-        assert len(legends) == 1 and len(legends[0]) == 7, legends
+        _check_style(drawn, page.evaluate(LEGENDS_JS), curves)
         assert not errors, errors
     finally:
         ctx.close()
