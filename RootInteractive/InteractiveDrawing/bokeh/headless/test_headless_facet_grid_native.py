@@ -194,18 +194,33 @@ WIDGETS_JS = r"""() => window.__riH.encode(window.__riH.models()
   .map(m => [m.type, m.title, Array.isArray(m.value) ? Array.from(m.value) : m.value]))"""
 
 
-# review R1 C: the rows the histogram actually selects (its filter's vector), not only the slider's value: the
-# table's length, the number of selected rows among them, a hash (FNV-1a, both directions) of their 0/1 vector,
-# and the selected entries past the table (the vector is padded to whole words, as invariance_driver.bits reads it)
+# review R1 C, S1-5-R1C: the rows the histogram actually uses - its own copy `view` of the selection, which it counts
+# (HistoNdCDS.view; null means every row when no filter is active) - and, separately, its filter's output. For each:
+# the number selected among the table's rows, a hash (FNV-1a, both directions) of their 0/1 vector, and the selected
+# entries past the table (the vectors are padded to whole words, as invariance_driver.bits reads them). An active
+# filter without a view is reported as such (view_missing), never as a full selection.
 MASK_JS = r"""() => { const h = window.__riH.models().filter(m => m.type === 'HistoNdCDS')[0];
   if (h == null || h.filter == null) return null;
-  const v = h.filter.v_compute(), n = h.source.get_length();
-  let a = 0x811c9dc5, b = 0x050c5d1f, sel = 0, extra = 0;
-  for (let i = 0; i < n; i++) {
-    const x = v[i] ? 1 : 0; sel += x;
-    a = Math.imul(a ^ x, 0x01000193) >>> 0; b = Math.imul(b ^ (v[n - 1 - i] ? 1 : 0), 0x01000193) >>> 0 }
-  for (let i = n; i < v.length; i++) if (v[i]) extra++;
-  return {rows: n, selected: sel, hash: a.toString(16) + '-' + b.toString(16), padding_selected: extra}; }"""
+  const n = h.source.get_length();
+  const read = v => { let a = 0x811c9dc5, b = 0x050c5d1f, sel = 0, extra = 0;
+    for (let i = 0; i < n; i++) {
+      const x = v == null || v[i] ? 1 : 0; sel += x;
+      a = Math.imul(a ^ x, 0x01000193) >>> 0; b = Math.imul(b ^ (v == null || v[n - 1 - i] ? 1 : 0), 0x01000193) >>> 0 }
+    if (v != null) for (let i = n; i < v.length; i++) if (v[i]) extra++;
+    return {selected: sel, hash: a.toString(16) + '-' + b.toString(16), padding_selected: extra}; };
+  const active = !!h.filter.active, missing = active && h.view == null;
+  const used = missing ? {selected: null, hash: null, padding_selected: null} : read(h.view);
+  return {rows: n, selected: used.selected, hash: used.hash, padding_selected: used.padding_selected,
+          view_missing: missing, filter_active: active, filter: read(h.filter.v_compute())}; }"""
+
+
+def _full_selection(mask, n):
+    """Review S1-5-R1C: at load every row of the table is used by the histogram (its view), and the view equals its
+    filter's output."""
+    assert mask is not None and not mask["view_missing"], ("no selection the histogram uses", mask)
+    assert mask["rows"] == mask["selected"] == n, mask
+    used = {k: mask[k] for k in ("selected", "hash", "padding_selected")}
+    assert used == mask["filter"], ("the histogram's view differs from its filter", mask)
 
 
 def _page_state(session, grid, series=False, arrays=False):
@@ -793,7 +808,7 @@ def test_n12_showing_and_hiding_groups_recomputes_nothing(node_session, tmp_path
     F.node_open(node_session, _native(tmp_path, df, g))
     before = _page_state(node_session, g)                  # reads the profile: any lazy computation is done
     _check_visibility(before["lines"], GRID_LINES, lambda key: True)       # review C3: all shown at load
-    assert before["mask"] is not None and before["mask"]["rows"] == before["mask"]["selected"] == len(df), before["mask"]
+    _full_selection(before["mask"], len(df))
     F.node_eval(node_session, F.PROBE_JS)
     assert F.node_eval(node_session, SAVE_ARRAYS_JS) is True, "no bin or sorted-row array to compare"
     for value, shown in ((["0", "2"], {0, 2}), ([], set()), (["4", "3", "2", "1", "0"], {0, 1, 2, 3, 4}),
@@ -804,6 +819,11 @@ def test_n12_showing_and_hiding_groups_recomputes_nothing(node_session, tmp_path
     assert F.node_eval(node_session, F.PROBE_READ_JS) == {"compute_bins": 0, "compute_sorted_indices": 0, "profile": 0}
     assert F.node_eval(node_session, SAME_ARRAYS_JS) is True
 
+
+MUTATE_VIEW_JS = r"""([how]) => { const h = window.__riH.models().filter(m => m.type === 'HistoNdCDS')[0];
+  if (how === 'drop row 0') { window.__riView = h.view; h.view = Array.from(h.view); h.view[0] = false; }
+  if (how === 'restore') h.view = window.__riView;
+  return true; }"""
 
 MUTATE_ARRAYS_JS = r"""([how]) => { const h = window.__riH.models().filter(m => m.type === 'HistoNdCDS')[0];
   if (how === 'change') h._bin_indices[0] = h._bin_indices[0] + 1;
@@ -818,7 +838,9 @@ def test_r1_the_row_array_check_finds_a_change_in_place(node_session, tmp_path):
     """Review R1 B, negative control (runs today and always), on today's plain profile: SAVE_ARRAYS_JS finds both
     arrays; SAME_ARRAYS_JS is false after one bin number is changed in place, true again once it is restored, false
     for an equal copy (another array), and true again for the original. N12 and W7 read it at every state, so a
-    change that is restored before the end is still seen; MASK_JS reads the page's selected rows."""
+    change that is restored before the end is still seen. MASK_JS (review S1-5-R1C): at load the histogram uses every
+    row and its view equals its filter; a view that loses row 0 while the filter and the slider stay the same is
+    seen, and the restored view reads as at first."""
     df = _table(ROWS_SMALL)
     F.node_open(node_session, _plain_page(tmp_path, df, "r1", compression="none"))
     _plain_check(node_session, df, np.ones(len(df), bool))
@@ -828,7 +850,14 @@ def test_r1_the_row_array_check_finds_a_change_in_place(node_session, tmp_path):
         F.node_eval(node_session, MUTATE_ARRAYS_JS, [how])
         assert F.node_eval(node_session, SAME_ARRAYS_JS) is same, how
     mask = F.node_eval(node_session, MASK_JS)
-    assert mask is not None and mask["rows"] == mask["selected"] == len(df), mask
+    _full_selection(mask, len(df))
+    # review S1-5-R1C: the histogram's own view loses row 0 while the filter and the slider stay the same: the reader
+    # must see it; restored, the reader equals the first reading again
+    F.node_eval(node_session, MUTATE_VIEW_JS, ["drop row 0"])
+    dropped = F.node_eval(node_session, MASK_JS)
+    assert dropped["filter"] == mask["filter"] and dropped["selected"] == len(df) - 1 and dropped != mask, dropped
+    F.node_eval(node_session, MUTATE_VIEW_JS, ["restore"])
+    assert F.node_eval(node_session, MASK_JS) == mask
 
 
 # ====================================================================================== N13: keeping the bins
@@ -1240,7 +1269,7 @@ def test_w7_the_curve_control_recomputes_nothing(node_session, tmp_path):
     before = _page_state(node_session, g, series=True)
     _check_visibility(before["lines"], CURVE_LINES, lambda key: True)      # review C3: all shown at load
     assert before["series"] == sorted(curves), before["series"]
-    assert before["mask"] is not None and before["mask"]["rows"] == before["mask"]["selected"] == len(df), before["mask"]
+    _full_selection(before["mask"], len(df))
     F.node_eval(node_session, F.PROBE_JS)
     assert F.node_eval(node_session, SAVE_ARRAYS_JS) is True, "no bin or sorted-row array to compare"
     for value, shown in ((["cSide1"], {1}), ([], set()), (["cSide1", "cSide0"], {0, 1})):
@@ -1271,7 +1300,9 @@ def _fake_state():
                    "color": F.CATEGORY10[key[2]], "dash": "solid" if key[3] == 0 else "dashed"} for key in CURVE_LINES}
     return {"lines": lines, "projection": {"mean": np.array([1.0, np.nan]), "count": np.array([3.0, 0.0])},
             "series_rows": ["cSide0", "cSide1"], "series": ["cSide0", "cSide1"],
-            "mask": {"rows": 64, "selected": 50, "hash": "a1b2c3d4-e5f60718", "padding_selected": 0},
+            "mask": {"rows": 64, "selected": 50, "hash": "a1b2c3d4-e5f60718", "padding_selected": 0,
+                     "view_missing": False, "filter_active": True,
+                     "filter": {"selected": 50, "hash": "a1b2c3d4-e5f60718", "padding_selected": 0}},
             "widgets": {("RangeSlider", "fCutVar"): [0.0, 1.0],
                         ("MultiSelect", "curvesShown"): ["cSide0", "cSide1"]}}
 
@@ -1280,7 +1311,9 @@ def _fake_state():
 @pytest.mark.parametrize("change", ["hidden at load", "X of one line", "Y of one line", "colour of one line",
                                     "dash of one line", "a profile value", "a weight series", "the selection",
                                     "two rows' series swapped", "the selected rows, the slider unchanged",
-                                    "the row arrays changed at one state", "no selection to compare"])
+                                    "the row arrays changed at one state", "no selection to compare",
+                                    "the rows the histogram uses, the filter unchanged",
+                                    "an active filter without the histogram's view"])
 def test_c3_the_state_check_finds_a_changed_page(change):
     """Review C3, R1, negative controls (run today and always): a page state with one wrong thing must fail the
     checks of N12 and W7 (_check_visibility at load, _check_state after a change); the unchanged state passes. R1: the
@@ -1317,7 +1350,12 @@ def test_c3_the_state_check_finds_a_changed_page(change):
     elif change == "two rows' series swapped":
         now["series_rows"] = ["cSide1", "cSide0"]                          # the same set, other rows
     elif change == "the selected rows, the slider unchanged":
-        now["mask"] = {"rows": 64, "selected": 50, "hash": "0000c3d4-e5f60718", "padding_selected": 0}
+        now["mask"]["filter"] = {"selected": 50, "hash": "0000c3d4-e5f60718", "padding_selected": 0}
+        now["mask"]["hash"] = "0000c3d4-e5f60718"
+    elif change == "the rows the histogram uses, the filter unchanged":
+        now["mask"]["selected"], now["mask"]["hash"] = 49, "0000c3d4-e5f60718"
+    elif change == "an active filter without the histogram's view":
+        now["mask"].update(selected=None, hash=None, padding_selected=None, view_missing=True)
     elif change == "the row arrays changed at one state":
         now["arrays"] = False
     elif change == "no selection to compare":
@@ -1545,7 +1583,7 @@ def test_b2_the_group_control(headless_session, tmp_path):
         _check_visibility(before, GRID_LINES, lambda key: True)
         cut = page.evaluate("() => Array.from(window.__riH.slider('fCutVar').value)")
         mask = page.evaluate(MASK_JS)
-        assert mask is not None and mask["rows"] == mask["selected"] == len(df), mask
+        _full_selection(mask, len(df))
         select = page.locator("select[multiple]")
         for labels, shown in ((["0", "2"], {0, 2}), ([], set()), (["4", "3", "2", "1", "0"], {0, 1, 2, 3, 4})):
             select.select_option(labels)
