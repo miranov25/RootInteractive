@@ -430,15 +430,10 @@ CURVE_CASES = {"series_kind without one of the series", "series_kind with an unk
 REFUSALS = _refusal_cases()
 
 
-# PHASE_5_3 stage 2, step 1: the refusals of the profile's options exist; their expected failures are removed
-STEP1_REFUSALS = {"an unknown statistics", "series_kind without one of the series", "series_kind with an unknown kind",
-                  "an unknown median rule for one series", "a weighted median rule for an unweighted series",
-                  "an empty list of curves", "an unweighted kind on a weight column that is not 0 or 1"}
-
-
+# PHASE_5_3 stage 2: every refusal exists (the profile's options since step 1, the grid's since step 2); no case is an
+# expected failure any more
 @UNIT
-@pytest.mark.parametrize("case", [pytest.param(c, marks=() if c in STEP1_REFUSALS else pytest.mark.xfail(**STRICT))
-                                  for c in REFUSALS])
+@pytest.mark.parametrize("case", list(REFUSALS))
 def test_n14_a_wrong_grid_is_refused_by_name(case):
     """N14 (v0.6 section 4.9): each wrong description is refused in Python, before the page is written, with a
     ValueError that names the wrong key, variable or value. Today: the page builds and the keys are ignored (or, for
@@ -476,7 +471,6 @@ def test_n14_the_expected_failure_signatures_are_exact():
 @_node()
 @pytest.mark.parametrize("grid,rows", [("16x5", ROWS), ("4x3x5", ROWS_SMALL), ("4x3x2", ROWS_SMALL),
                                        ("codes", ROWS_SMALL)])
-@pytest.mark.xfail(**STRICT)
 def test_n1_every_bin_and_every_line_equal_the_oracle(node_session, tmp_path, grid, rows):
     """N1: for every X bin x cell x group, dfdraw's statistics (v0.6, section 3.3): entries and count exact; mean,
     std with n - 1, sem = std / sqrt(n), sum_w2 and the median by numpy's "linear" to 1e-9 (C-S1-01, A1); the
@@ -492,7 +486,6 @@ def test_n1_every_bin_and_every_line_equal_the_oracle(node_session, tmp_path, gr
 
 
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_n2_empty_cells_and_groups(node_session, tmp_path):
     """N2: on the sparse grid (three cells without rows, one cell without group 4): entries 0, mean, std and median
     NaN, no error; the empty cells still have their lines (all NaN), so the grid's legend is the same everywhere."""
@@ -509,7 +502,6 @@ def test_n2_empty_cells_and_groups(node_session, tmp_path):
 
 
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_n3_rows_outside_the_grid_are_counted_nowhere(node_session, tmp_path):
     """N3: rows with a facet value above and below its range, a group value NaN, or the category code's missing
     sentinel 255 are in no bin and raise no error; every bin equals the oracle of the table without them."""
@@ -524,7 +516,6 @@ def test_n3_rows_outside_the_grid_are_counted_nowhere(node_session, tmp_path):
 
 
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_n4_min_entries_hides_exactly_the_bins_below_it(node_session, tmp_path):
     """N4 (decision F2): the existing figure filter, here 'count >= minEntries' (250, about half of the bins), AND-ed
     with each cell's own rows: each line draws exactly its bins with at least 250 rows. No second mechanism."""
@@ -538,7 +529,6 @@ def test_n4_min_entries_hides_exactly_the_bins_below_it(node_session, tmp_path):
 
 @_node()
 @pytest.mark.parametrize("compression", F.COMPRESSIONS)
-@pytest.mark.xfail(**STRICT)
 def test_n5_a_selection_changed_and_set_back(node_session, tmp_path, compression):
     """N5: a cut on fCutVar, then a second cut on X: every bin and line equal the oracle on the selected rows. Both
     set back: every bin equals its value at load, exactly. With the data sent both ways (C-S1-08)."""
@@ -586,7 +576,6 @@ def _by_cell_group(ref, grid):
 
 
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_n6_old_way_against_new_way(node_session, tmp_path):
     """N6 (C-V4-8): the same rows built both ways, with the same given ranges. First today's way against the group 7
     oracle (entries, mean, std with n; the median is reported, see below); then the new way against dfdraw's
@@ -661,7 +650,6 @@ def test_n7_today_one_histogram_per_cell(node_session, tmp_path):
 
 @_node()
 @pytest.mark.parametrize("grid", ["4x5", "4x3x5", "16x5"])
-@pytest.mark.xfail(**STRICT)
 def test_n7_one_histogram_and_one_set_of_arrays(node_session, tmp_path, grid):
     """N7: whatever the number of cells (4, 12, 16): exactly one HistoNdCDS and one HistoNdProfile; one bin array
     of all rows, one list of the selected rows in bin order, at most one pooled copy of Y. The dense bin count is
@@ -713,7 +701,6 @@ def test_n9_a_float16_column_decodes(node_session, tmp_path):
 
 # ====================================================================================== N10: a cell by its bin number
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_n10_twelve_cells_chosen_by_their_bin_number(node_session, tmp_path):
     """N10: 12 cells over [0, 1.2] (centres such as 0.15000000000000002): each cell's lines draw exactly the rows of
     its bin number bin_index_2, never chosen by comparing the float centre."""
@@ -764,7 +751,6 @@ def test_n11_today_the_old_grid_adds_up_to_the_plain_profile(node_session, tmp_p
 
 
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_n11_the_new_grid_adds_up_to_the_plain_profile(node_session, tmp_path):
     """N11: the same for the new way's projection."""
     df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
@@ -801,7 +787,6 @@ GROUP_SET_JS = r"""async ([value]) => {
 
 
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_n12_showing_and_hiding_groups_recomputes_nothing(node_session, tmp_path):
     """N12 (C-V4-1, C-S1-04): the group control's widget gives text values ("0", "2"), turned into group numbers.
     All 80 lines shown at load (review C3). Some, none, all reordered: only the lines' visibility changes. Every line
@@ -968,7 +953,6 @@ def test_n13_an_automatic_range_keeps_the_bins_only_while_it_is_unchanged(node_s
 
 
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_n13_a_selection_change_keeps_the_bins_of_the_grid(node_session, tmp_path):
     """N13 on the native grid: a selection change computes the bins zero times; the lines equal the oracle."""
     df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
@@ -985,7 +969,6 @@ def test_n13_a_selection_change_keeps_the_bins_of_the_grid(node_session, tmp_pat
 
 # ====================================================================================== N15: the bin numbers
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_n15_bin_numbers_on_the_histogram_and_its_projection(node_session, tmp_path):
     """N15 (C-V4-2, C-S1-07): values on the lower edge, an inner edge and the upper edge (the range maximum in the
     last bin), just outside both ends, and NaN, for a facet and a group variable. The histogram has bin_index_0 ...
@@ -1033,7 +1016,6 @@ def test_n16_a_seven_dimension_histogram(node_session, tmp_path):
 
 
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_n16_a_grid_on_six_axes(node_session, tmp_path):
     """N16, the grid part: Y, X, two facet and two group variables (6 axes, 4 cells x 6 groups) equal the oracle."""
     df, g = _table(ROWS_SMALL), F.GRIDS["2x2x2x2"]
@@ -1062,7 +1044,6 @@ def _assert_curves(session, df, grid, curves, mask=None, what="", medians=None):
 
 @_node()
 @pytest.mark.parametrize("rule", ["inverted_cdf", "linear"])
-@pytest.mark.xfail(**STRICT)
 def test_w1_one_weight_column(node_session, tmp_path, rule):
     """W1: one weight column w (about 5 % of the rows have weight 0). entries = sum of w, count = rows of weight > 0,
     the weighted mean, std = sqrt(sum w (y - mean)^2 / W), sum_w2, sem = std / sqrt(n_eff), and the weighted median by
@@ -1075,7 +1056,6 @@ def test_w1_one_weight_column(node_session, tmp_path, rule):
 
 
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_w2_a_group_whose_weights_are_all_zero(node_session, tmp_path):
     """W2: rows of weight 0 carry nothing; in cell 9 every row of group 4 has weight 0: there entries 0, count 0,
     mean, std, sem and median NaN, the line exists with NaN values, no error."""
@@ -1146,7 +1126,6 @@ def test_w3_the_signed_fixtures_hold_every_kind_of_bin():
 
 
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_w2_min_entries_counts_rows_not_weights(node_session, tmp_path):
     """W2 (decision F2, review F2): min_entries counts rows (`count`), never the sum of weights. Curves w and 10 w,
     minimum 60 rows: both keep exactly the same bins, and some kept bins have a weight sum below 60 (so a filter on the
@@ -1177,7 +1156,6 @@ def test_w3_a_negative_weight_column_with_a_weighted_median_is_refused_by_name()
 
 
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_w3_signed_weights_for_mean_and_std(node_session, tmp_path):
     """W3 (decision F5, review C1, C7): the same signed weight column without a median (quantiles empty) builds: mean,
     std and sem follow dfdraw's signed formulas. Every kind of bin is present (checked before the page is built): a
@@ -1197,7 +1175,6 @@ def test_w3_signed_weights_for_mean_and_std(node_session, tmp_path):
 
 
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_w3_weights_computed_in_the_browser_negative_or_not_finite(node_session, tmp_path):
     """W3 (decision F5, review C2): weights computed in the browser cannot be checked in Python. The curve cWNegSome
     (negative in about 1 % of the rows) with a weighted median: in the same curve, the median is NaN in the bins with
@@ -1211,7 +1188,6 @@ def test_w3_weights_computed_in_the_browser_negative_or_not_finite(node_session,
 
 
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_w4_a_weights_vector(node_session, tmp_path):
     """W4: dfdraw's weights_vector=[None, "w", "w*w2"]: three curves (cOne unweighted, cW and cWW2 weighted, the
     last an expression), each against its oracle; lines E[r,c]:k:v, v the curve's position."""
@@ -1222,7 +1198,6 @@ def test_w4_a_weights_vector(node_session, tmp_path):
 
 
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_w5_a_selection_vector(node_session, tmp_path):
     """W5: dfdraw's selection_vector=["side == 0", "side == 1"]: two curves of weight 0 or 1, kind "unweighted":
     each equals the unweighted oracle on its rows: std with n - 1, sem = std / sqrt(n), the median by numpy's
@@ -1236,7 +1211,6 @@ def test_w5_a_selection_vector(node_session, tmp_path):
 @_node()
 @pytest.mark.parametrize("compose,curves", [("two curves", ["cSide0", "cSide1W"]),
                                             ("outer", ["cSide0", "cSide0W", "cSide1", "cSide1W"])])
-@pytest.mark.xfail(**STRICT)
 def test_w6_selections_times_weights(node_session, tmp_path, compose, curves):
     """W6 (review F3): curves already resolved by the compiler, from selections ["side == 0", "side == 1"] and weights
     [None, "w"]: a direct two-curve page (side 0 unweighted, side 1 times w) and the four combinations of dfdraw's
@@ -1256,7 +1230,6 @@ CURVE_SET_JS = r"""async ([value]) => {
 
 
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_w7_the_curve_control_recomputes_nothing(node_session, tmp_path):
     """W7 (review F4, F6): the curve control `curvesShown`, separate from the fixed list of curves `curves`, shows one
     curve, none, then both reordered. All 160 lines shown at load (review C3). At every state all 160 lines E[r,c]:k:v
@@ -1367,7 +1340,6 @@ def test_c3_the_state_check_finds_a_changed_page(change):
 
 
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_w8_a_selection_change_with_three_curves(node_session, tmp_path):
     """W8: three curves (cOne, cW, cSide1); a cut on fCutVar and its reset: every curve equals its oracle each time,
     and the rows' bins are not computed again."""
@@ -1403,7 +1375,6 @@ def test_w10_today_a_0_1_weight_gives_numpy_linear_median(node_session, tmp_path
 
 
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_w11_one_value_in_a_bin_gives_a_zero_error_bar(node_session, tmp_path):
     """W11 (the Architect's decision A1): a small table where many bins hold one row and some two. One row (or one
     row of positive weight): std 0 and sem 0 (dfdraw would give NaN); two rows: dfdraw's numbers. Unweighted and
@@ -1421,7 +1392,6 @@ def test_w11_one_value_in_a_bin_gives_a_zero_error_bar(node_session, tmp_path):
 
 
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_w11_two_rows_with_very_unequal_weights(node_session, tmp_path):
     """W11 (review F7, C4): two rows in one bin with weights 1 and 1e-18: n_eff is exactly 1.0 in float64, but there
     are two rows, so std and sem follow dfdraw's formulas (small, not 0); the zero applies only to one row of
@@ -1546,7 +1516,6 @@ def _idle(page):
 
 @_browser
 @pytest.mark.parametrize("compression", F.COMPRESSIONS)
-@pytest.mark.xfail(**STRICT)
 def test_b1_the_drawn_grid(headless_session, tmp_path, compression):
     """B1 (C-V4-4, C-V4-5, C-S1-08): the 16 x 5 grid in Chromium, the data sent both ways. 16 cells and 80
     identifiable lines; each line's drawn X and Y equal dfdraw's median of its cell and group; group k has Category10
@@ -1571,7 +1540,6 @@ def test_b1_the_drawn_grid(headless_session, tmp_path, compression):
 
 
 @_browser
-@pytest.mark.xfail(**STRICT)
 def test_b2_the_group_control(headless_session, tmp_path):
     """B2 (C-V4-1): the real MultiSelect, by the user's selection: some, none, all reordered. The lines of every cell
     are shown and hidden. All 80 lines shown at load; at every state every line's visibility is right and it keeps its
@@ -1599,7 +1567,6 @@ def test_b2_the_group_control(headless_session, tmp_path):
 
 
 @_browser
-@pytest.mark.xfail(**STRICT)
 def test_b8_a_live_number_of_x_bins(headless_session, tmp_path):
     """B8: X's number of bins is a parameter (select 5, 10, 20). Changing it to 20 recomputes every cell: each line
     has 20 points equal to the oracle with 20 X bins. No page error."""
@@ -1617,7 +1584,6 @@ def test_b8_a_live_number_of_x_bins(headless_session, tmp_path):
 
 @_browser
 @pytest.mark.parametrize("stat", ["mean", "quantile_0"])
-@pytest.mark.xfail(**STRICT)
 def test_b9_the_same_lines_as_today(headless_session, tmp_path, stat):
     """B9 (stage 0 re-review C7; C-V4-4, C-S1-05): today's grid G and the native grid N on the same rows and ranges,
     both drawing `stat` as lines. Today's 80 lines are read first and equal the oracle (this part runs today). Then
@@ -1755,7 +1721,6 @@ def test_c5_the_style_check_finds_a_wrong_style(change):
 
 
 @_browser
-@pytest.mark.xfail(**STRICT)
 def test_w9_two_curves_drawn(headless_session, tmp_path):
     """W9: a selection vector of two curves on the 16 x 5 grid in Chromium: exactly 160 named lines E[r,c]:k:v (no
     duplicate name), each drawn X and Y equal to its oracle; the style policy (proposal section 4.4, review C5):

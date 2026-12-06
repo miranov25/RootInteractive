@@ -184,6 +184,7 @@ export class HistoNdCDS extends ColumnarDataSource {
         let bin_bottom = []
         let bin_center = []
         let bin_top = []
+        let bin_index = []
         // PHASE_5 group 6 (L-46): the centre of a bin is the middle of its edges
         const centres = binCentres(this._bin_edges[i])
         for (let index = 0; index < length; index++) {
@@ -191,13 +192,17 @@ export class HistoNdCDS extends ColumnarDataSource {
           bin_bottom.push(this._bin_edges[i][true_index])
           bin_center.push(centres[true_index])
           bin_top.push(this._bin_edges[i][true_index+1])
+          bin_index.push(true_index)
         }
         this.data["bin_bottom_"+i] = bin_bottom
         this.data["bin_center_"+i]  = bin_center
         this.data["bin_top_"+i]  = bin_top
+        // PHASE_5_3 stage 2 (proposal v0.9, section 4.2; test N15): each dense bin's ordinal number on axis i
+        this.data["bin_index_"+i] = bin_index
         this.cached_columns.add("bin_bottom_"+i)
         this.cached_columns.add("bin_center_"+i)
         this.cached_columns.add("bin_top_"+i)
+        this.cached_columns.add("bin_index_"+i)
       }
 
       this.dim = dim

@@ -114,7 +114,6 @@ def _measure(headless_session, path, grid):
 
 @pytest.mark.parametrize("compression", F.COMPRESSIONS)
 @pytest.mark.parametrize("kind", list(KINDS))
-@pytest.mark.xfail(**STRICT)
 def test_b3_browser_memory_per_added_row(headless_session, tmp_path, kind, compression):
     """B3 (C-V4-4, C-V4-6, C-S1-02, C-S1-08): memory per added browser row between 2*10^5 and 10^6 rows, the median
     of three fresh contexts per size, with the data sent uncompressed (RootInteractive's default: at most 60 bytes)
@@ -181,7 +180,6 @@ def test_b3_today_memory_per_added_row(headless_session, tmp_path, page_kind, co
 TODAY = {}
 
 
-@pytest.mark.xfail(**STRICT)
 def test_b7_ten_million_rows(headless_session, tmp_path):
     """B7 (T2: measured and reported): the native 16 x 5 grid with two curves at 10^7 rows loads and draws; a
     selection is changed and set back; the groups and the curves are hidden and shown; no page error and no

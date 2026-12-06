@@ -6,7 +6,8 @@ import { quantile, weighted_kth_value, sorted_with_weights, quantile_of_sorted }
 // PHASE_5_3 stage 2 (proposal v0.9, sections 2 and 3.3): dfdraw's statistics of one cell of one weight series, over
 // the rows ranges[2k] <= i < ranges[2k+1] of the arrays sorted by bin (values, and the series' weights or null).
 // - The rows of the series: finite value, finite weight, weight not 0 (decision F2 a); count = their number.
-// - Unweighted: entries = count; std with n - 1; sem = std / sqrt(n); one row: std 0 and sem 0 (decision A1).
+// - Unweighted: entries = count; the running mean (as the classic profile: test N6, the same bits as the old grid
+//   of 0/1 weights); std with n - 1; sem = std / sqrt(n); one row: std 0 and sem 0 (decision A1).
 // - Weighted: entries = W = sum w; mean = sum w v / W; std = sqrt(sum w (v - mean)^2 / W); sem = std / sqrt(n_eff),
 //   n_eff = W^2 / sum w^2; signed weights accepted (decision F5 a). In this order (review C7): W <= 0 gives NaN mean,
 //   std and sem, even for one row; one row with W > 0 gives 0; a negative variance gives NaN, not 0.
@@ -22,6 +23,7 @@ export function dfdraw_cell(values: ArrayLike<number>, weights: ArrayLike<number
   let W = 0
   let W2 = 0
   let S = 0
+  let running = 0          // an unweighted series: the running mean, as the classic profile computes it
   let negative = false
   for (let r = 0; r < ranges.length; r += 2) {
     for (let i = ranges[r]; i < ranges[r + 1]; i++) {
@@ -35,7 +37,7 @@ export function dfdraw_cell(values: ArrayLike<number>, weights: ArrayLike<number
         S += w * v
         if (w < 0) negative = true
       } else {
-        S += v
+        running += (v - running) / n
       }
     }
   }
@@ -47,7 +49,10 @@ export function dfdraw_cell(values: ArrayLike<number>, weights: ArrayLike<number
   }
   const norm = weighted ? W : n
   if (!weighted || W > 0) {
-    const mean = S / norm
+    // unweighted: the running mean (PHASE_5_3 stage 2, test N6: the same bits as the classic profile of 0/1 weights,
+    // whose zero weights add exactly nothing); weighted: sum w v / W (a running mean would divide by a partial sum of
+    // signed weights that can be 0)
+    const mean = weighted ? S / norm : running
     let ss = 0
     for (let r = 0; r < ranges.length; r += 2) {
       for (let i = ranges[r]; i < ranges[r + 1]; i++) {
