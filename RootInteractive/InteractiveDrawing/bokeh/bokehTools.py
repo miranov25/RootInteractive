@@ -3163,8 +3163,9 @@ def checkProfileStatistics(histogram, paramDict, cdsDict):
     - "statistics": "classic" (the default: RootInteractive's numbers, existing pages unchanged) or "dfdraw"
       (dfdraw's statistics; unbinned projections only, as they read the rows);
     - the weight series of the histogram: its "weights" (one column, an alias, or None), or every option of the
-      parameter it names (all the series the page can show, not only the ones selected at load; review R5); a list of
-      weights is refused by name (a name belongs there), and so is an empty list of series;
+      parameter it names (all the series the page can show, not only the ones selected at load; review R5), and the
+      value it starts with when that value is not among the options (focused review C1); a list of weights is refused
+      by name (a name belongs there), and so is an empty list of series;
     - "series_kind": {series: "unweighted" | "weighted"}: every series listed, no other series, known kinds;
     - "quantile_method": one rule, or one per series of the histogram; with dfdraw's statistics: no "subbin" (the
       Architect's decision of 2026-12-06 on review R3: dfdraw means exact statistics), and no weighted "inverted_cdf"
@@ -3195,8 +3196,9 @@ def checkProfileStatistics(histogram, paramDict, cdsDict):
         if not selected:
             raise ValueError(f"histogram {name!r}: the list of weight series (curves) in the parameter {weights!r} is "
                              f"empty; give at least one series")
-        options = paramDict[weights].get("options", None)
-        series = list(options) if options else selected
+        options = list(paramDict[weights].get("options", None) or [])
+        # focused review C1: the starting value too, when the options do not list it
+        series = options + [s for s in selected if s not in options]
     else:
         series = [weights]
     keys = list(dict.fromkeys("None" if s is None or s == "None" else s for s in series))

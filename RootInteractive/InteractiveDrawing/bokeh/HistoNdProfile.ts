@@ -169,6 +169,13 @@ export class HistoNdProfile extends ColumnarDataSource {
 
   update(): void {
         const {source, axis_idx, unbinned, quantiles, sum_range, weights} = this
+        // PHASE_5_3 stage 2, focused review C2 (the Architect's decision of 2026-12-06: option a): dfdraw's statistics
+        // read the rows of a cell, so they need the unbinned projections; a profile switched to binned by JavaScript
+        // stops here, by name, instead of giving a mean of 0 (Python refuses this combination when the page is built)
+        if(this.statistics === "dfdraw" && !unbinned){
+          throw Error(`Profile "${this.name}": statistics "dfdraw" reads the rows of a cell, so it needs the unbinned ` +
+                      `projections (unbinned = true); set unbinned = true, or statistics = "classic"`)
+        }
         // PHASE_5 Batch 2B (ST-D4): the requested levels in ascending order (a stable sort of their positions)
         const order = quantiles.map((_q: number, i: number) => i).sort((a: number, b: number) => quantiles[a] - quantiles[b] || a - b)
         const mean_column = []

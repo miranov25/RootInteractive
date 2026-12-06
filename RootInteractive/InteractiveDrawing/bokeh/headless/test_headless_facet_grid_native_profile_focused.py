@@ -26,7 +26,7 @@ import pandas as pd
 import pytest
 
 from .dashboards import facet_grid_native as F
-from .test_headless_facet_grid_native import STRICT, UNIT, _node, known_defect
+from .test_headless_facet_grid_native import UNIT, _node, known_defect
 from .test_headless_facet_grid_native_profile_review import TINY, _q5_table, _tiny_arrays
 
 ROWS_Y = [1.0, 4.0, 10.0]                     # Y range 0 to 12 in two bins: 2 and 1 rows; mean 5, exact median 4
@@ -76,7 +76,6 @@ def _f1_base():
 
 
 @UNIT
-@pytest.mark.xfail(**STRICT)
 @pytest.mark.parametrize("case", list(F1_REFUSED))
 def test_f1_the_starting_value_of_the_weights_is_checked(case):
     """F1 [C1]: the weight control starts at "wNeg" (negative values), which is not among its options ["w"]; with
@@ -117,7 +116,6 @@ def _f2_page(node_session, tmp_path, name):
 
 
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_f2_a_dfdraw_profile_switched_to_binned_stops_with_a_named_error(node_session, tmp_path):
     """F2 [C2]: a dfdraw profile (mean 5 of the three rows) switched to binned by JavaScript stops with an error that
     names dfdraw and the unbinned projections. Before: mean 0 and a count column shorter than the profile."""
