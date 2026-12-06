@@ -2635,14 +2635,18 @@ def makeCDSDict(sourceArray, paramDict, options={}):
                 iSource["sources_all"] = sources
         if cdsType in ["histo2d", "histoNd"]:
             sample_variables = iSource["variables"]
+            # PHASE_5_3 stage 2: the statistics of the profiles, and the kind of each weight series; checked once per
+            # histogram, not once per projection (review R6)
+            profile_options = None
             for j in range(len(sample_variables)):
                 if f"{cds_name}_{str(j)}" not in cdsDict:
                     cdsDict[f"{cds_name}_{str(j)}"] = {"type": "projection", "name": f"{cds_name}_{str(j)}", "source":cds_name, "weights":iSource.get("weights", None), 
                             "quantiles": iSource.get("quantiles", []), "sum_range": iSource.get("sum_range", []), "axis":j,
                             "sources":iSource.get("sources", None), "unbinned":iSource.get("unbinned_projections", False),
                             "quantile_method": checkQuantileMethod(iSource)}
-                    # PHASE_5_3 stage 2: the statistics of the profiles, and the kind of each weight series
-                    statistics, series_kind, method = checkProfileStatistics(iSource, paramDict, cdsDict)
+                    if profile_options is None:
+                        profile_options = checkProfileStatistics(iSource, paramDict, cdsDict)
+                    statistics, series_kind, method = profile_options
                     cdsDict[f"{cds_name}_{str(j)}"].update({"statistics": statistics, "series_kind": series_kind,
                                                             "quantile_method": method})
 
@@ -3158,13 +3162,18 @@ def checkProfileStatistics(histogram, paramDict, cdsDict):
     """PHASE_5_3 stage 2 (proposal v0.9, sections 2, 3.3, 4.1, 4.9): the statistics of a histogram's profiles.
     - "statistics": "classic" (the default: RootInteractive's numbers, existing pages unchanged) or "dfdraw"
       (dfdraw's statistics; unbinned projections only, as they read the rows);
-    - "series_kind": {series: "unweighted" | "weighted"} for the weight series of the histogram (its "weights", or the
-      list of the parameter it names); every series must be listed, with a known kind;
-    - a list of weight series must not be empty;
-    - an unweighted series takes the median rules "linear" (numpy's) or "subbin", not the weighted "inverted_cdf";
+    - the weight series of the histogram: its "weights" (one column, an alias, or None), or every option of the
+      parameter it names (all the series the page can show, not only the ones selected at load; review R5); a list of
+      weights is refused by name (a name belongs there), and so is an empty list of series;
+    - "series_kind": {series: "unweighted" | "weighted"}: every series listed, no other series, known kinds;
+    - "quantile_method": one rule, or one per series of the histogram; with dfdraw's statistics: no "subbin" (the
+      Architect's decision of 2026-12-06 on review R3: dfdraw means exact statistics), and no weighted "inverted_cdf"
+      for an unweighted series however given (review R5); with the classic statistics, as before, only an explicit
+      unweighted kind refuses "inverted_cdf" in a rule per series;
     - a weight column of the table (not an alias, which only the browser computes) given as "unweighted" holds only
       0 and 1; with dfdraw's statistics and a median asked for (quantiles given), a weighted column must have no
-      negative value (dfdraw's weighted quantile needs weights >= 0; decision F5 a).
+      negative value (dfdraw's weighted quantile needs weights >= 0; decision F5 a). The columns are read only for
+      these two checks (review R6).
     Each wrong option is refused by name. Returns (statistics, series_kind or None, quantile_method): with dfdraw's
     statistics, the median rule of every series ({series: rule}): the one given, else its kind's (dfdraw's numpy
     "linear" for an unweighted series, "inverted_cdf" for a weighted one)."""
@@ -3177,15 +3186,20 @@ def checkProfileStatistics(histogram, paramDict, cdsDict):
         raise ValueError(f"histogram {name!r}: statistics 'dfdraw' reads the rows of a cell, so it needs "
                          f"\"unbinned_projections\": True")
     weights = histogram.get("weights", None)
+    if isinstance(weights, (list, tuple)):
+        raise ValueError(f"histogram {name!r}: weights {weights!r} is a list; give one weight column, an alias or a "
+                         f"parameter name (a parameter whose value is a list gives several weight series, the curves)")
     if isinstance(weights, str) and weights in paramDict:
         value = paramDict[weights]["value"]
-        series = list(value) if isinstance(value, list) else [value]
-        if not series:
+        selected = list(value) if isinstance(value, list) else [value]
+        if not selected:
             raise ValueError(f"histogram {name!r}: the list of weight series (curves) in the parameter {weights!r} is "
                              f"empty; give at least one series")
+        options = paramDict[weights].get("options", None)
+        series = list(options) if options else selected
     else:
         series = [weights]
-    keys = ["None" if s is None or s == "None" else s for s in series]
+    keys = list(dict.fromkeys("None" if s is None or s == "None" else s for s in series))
     series_kind = histogram.get("series_kind", None)
     if series_kind is not None:
         if not isinstance(series_kind, dict):
@@ -3194,37 +3208,28 @@ def checkProfileStatistics(histogram, paramDict, cdsDict):
         if missing:
             raise ValueError(f"histogram {name!r}: series_kind has no kind for the weight series {missing}; each "
                              f"series is " + " or ".join(repr(x) for x in SERIES_KINDS))
+        extra = [k for k in series_kind if k not in keys]
+        if extra:
+            raise ValueError(f"histogram {name!r}: series_kind names {extra}, which are not weight series of this "
+                             f"histogram; its series are {keys}")
         for k, kind in series_kind.items():
             if kind not in SERIES_KINDS:
                 raise ValueError(f"histogram {name!r}: series_kind {kind!r} of the series {k!r} is unknown; the "
                                  f"accepted kinds are " + ", ".join(repr(x) for x in SERIES_KINDS))
     kinds = {k: (series_kind or {}).get(k, "unweighted" if k == "None" else "weighted") for k in keys}
-    method = histogram.get("quantile_method", "subbin")
-    if isinstance(method, dict):
-        for k, m in method.items():
+    given = histogram.get("quantile_method", None)
+    if isinstance(given, dict):
+        extra = [k for k in given if k not in keys]
+        if extra:
+            raise ValueError(f"histogram {name!r}: quantile_method names {extra}, which are not weight series of this "
+                             f"histogram; its series are {keys}")
+        for k, m in given.items():
             if m == "inverted_cdf" and series_kind is not None and series_kind.get(k) == "unweighted":
                 raise ValueError(f"histogram {name!r}: quantile_method 'inverted_cdf' for the series {k!r}, which is "
                                  f"unweighted (series_kind): an unweighted series takes 'linear' (numpy's median) or "
                                  f"'subbin'")
-    source = cdsDict.get(histogram.get("source", None), {})
-    df = source.get("data", None) if isinstance(source, dict) else None
-    columns = getattr(df, "columns", ())
-    for k in keys:
-        if k == "None" or k not in columns:
-            continue
-        values = np.asarray(df[k], dtype=np.float64)
-        finite = values[np.isfinite(values)]
-        if series_kind is not None and series_kind.get(k) == "unweighted" and not np.isin(finite, (0.0, 1.0)).all():
-            raise ValueError(f"histogram {name!r}: the weight column {k!r} is given as unweighted (series_kind), but "
-                             f"holds values other than 0 and 1; give it as \"weighted\"")
-        if (statistics == "dfdraw" and kinds[k] == "weighted" and histogram.get("quantiles", [])
-                and (finite < 0).any()):
-            raise ValueError(f"histogram {name!r}: the weight column {k!r} has negative values; a weighted median "
-                             f"(quantiles {histogram.get('quantiles')}) needs weights >= 0 (dfdraw); without quantiles, "
-                             f"mean, std and sem accept signed weights")
+    method = given if given is not None else "subbin"
     if statistics == "dfdraw":
-        given = histogram.get("quantile_method", None)
-
         def rule(k):
             if isinstance(given, dict) and k in given:
                 return given[k]
@@ -3232,6 +3237,36 @@ def checkProfileStatistics(histogram, paramDict, cdsDict):
                 return given
             return "linear" if kinds[k] == "unweighted" else "inverted_cdf"
         method = {k: rule(k) for k in keys}
+        for k, m in method.items():
+            if m == "subbin":
+                raise ValueError(f"histogram {name!r}: quantile_method 'subbin' (the median from the sub-bins) for the "
+                                 f"series {k!r} with statistics 'dfdraw', which are exact; give 'linear' or "
+                                 f"'inverted_cdf', or the classic statistics")
+            if m == "inverted_cdf" and kinds[k] == "unweighted":
+                raise ValueError(f"histogram {name!r}: quantile_method 'inverted_cdf' for the series {k!r}, which is "
+                                 f"unweighted: with statistics 'dfdraw' an unweighted series takes 'linear' (numpy's "
+                                 f"median)")
+    source = cdsDict.get(histogram.get("source", None), {})
+    df = source.get("data", None) if isinstance(source, dict) else None
+    columns = getattr(df, "columns", ())
+    median = statistics == "dfdraw" and bool(histogram.get("quantiles", []))
+    for k in keys:
+        if k == "None" or k not in columns:
+            continue
+        check_binary = series_kind is not None and series_kind.get(k) == "unweighted"
+        check_negative = median and kinds[k] == "weighted"
+        if not (check_binary or check_negative):
+            continue
+        values = np.asarray(df[k])
+        if values.dtype.kind not in "biuf":
+            values = values.astype(np.float64)
+        if check_binary and (np.isfinite(values) & (values != 0) & (values != 1)).any():
+            raise ValueError(f"histogram {name!r}: the weight column {k!r} is given as unweighted (series_kind), but "
+                             f"holds values other than 0 and 1; give it as \"weighted\"")
+        if check_negative and (np.isfinite(values) & (values < 0)).any():
+            raise ValueError(f"histogram {name!r}: the weight column {k!r} has negative values; a weighted median "
+                             f"(quantiles {histogram.get('quantiles')}) needs weights >= 0 (dfdraw); without quantiles, "
+                             f"mean, std and sem accept signed weights")
     return statistics, series_kind, method
 
 

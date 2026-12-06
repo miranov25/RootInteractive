@@ -11,9 +11,11 @@ import { quantile, weighted_kth_value, sorted_with_weights, quantile_of_sorted }
 //   n_eff = W^2 / sum w^2; signed weights accepted (decision F5 a). In this order (review C7): W <= 0 gives NaN mean,
 //   std and sem, even for one row; one row with W > 0 gives 0; a negative variance gives NaN, not 0.
 // - The quantiles by `rule` ("linear" or "inverted_cdf", MathUtils.quantile_of_sorted); a weighted series with a
-//   negative weight in the cell has NaN quantiles (dfdraw's weighted quantile needs w >= 0). "subbin" is left to the
-//   caller (its existing method).
-// Two passes (the mean, then the squares), as numpy and dfdraw compute them.
+//   negative weight in the cell has NaN quantiles (dfdraw's weighted quantile needs w >= 0). Equal values are ordered
+//   by weight, as dfdraw orders them (review R2). The caller never gives "subbin" (refused with dfdraw, review R3).
+// Two passes (the mean, then the squares), as numpy and dfdraw compute them. finite(x) is isFinite(x), written as
+// x - x === 0 because isFinite is about 15 times slower in the Node test harness (not in Chromium; review R6).
+const finite = (x: number): boolean => x - x === 0
 export function dfdraw_cell(values: ArrayLike<number>, weights: ArrayLike<number> | null, ranges: number[],
                             weighted: boolean, quantiles: number[], rule: string) {
   let n = 0
@@ -25,7 +27,7 @@ export function dfdraw_cell(values: ArrayLike<number>, weights: ArrayLike<number
     for (let i = ranges[r]; i < ranges[r + 1]; i++) {
       const v = values[i]
       const w = weights == null ? 1 : weights[i]
-      if (!isFinite(v) || !isFinite(w) || w === 0) continue
+      if (!finite(v) || !finite(w) || w === 0) continue
       n++
       W2 += w * w
       if (weighted) {
@@ -51,7 +53,7 @@ export function dfdraw_cell(values: ArrayLike<number>, weights: ArrayLike<number
       for (let i = ranges[r]; i < ranges[r + 1]; i++) {
         const v = values[i]
         const w = weights == null ? 1 : weights[i]
-        if (!isFinite(v) || !isFinite(w) || w === 0) continue
+        if (!finite(v) || !finite(w) || w === 0) continue
         ss += (weighted ? w : 1) * (v - mean) * (v - mean)
       }
     }
@@ -74,10 +76,10 @@ export function dfdraw_cell(values: ArrayLike<number>, weights: ArrayLike<number
     for (let r = 0; r < ranges.length; r += 2) {
       for (let i = ranges[r]; i < ranges[r + 1]; i++) {
         const w = weights == null ? 1 : weights[i]
-        if (isFinite(values[i]) && isFinite(w) && w !== 0) indices.push(i)
+        if (finite(values[i]) && finite(w) && w !== 0) indices.push(i)
       }
     }
-    const cell = sorted_with_weights(values, weighted ? weights : null, indices)
+    const cell = sorted_with_weights(values, weighted ? weights : null, indices, true)    // review R2: ties as dfdraw
     for (let k = 0; k < quantiles.length; k++) {
       out.quantiles[k] = cell == null ? NaN : quantile_of_sorted(cell.xs, cell.ws, quantiles[k], rule)
     }
@@ -258,12 +260,10 @@ export class HistoNdProfile extends ColumnarDataSource {
           const series_key = current_weights == null || current_weights === "None" ? "None" : current_weights
           const kind = dict_get(this.series_kind, series_key) ?? (series_key === "None" ? "unweighted" : "weighted")
           const qm: any = this.quantile_method
-          const rule: string = typeof qm === "string" ? qm :
-            (dict_get(qm, series_key) ?? (dfdraw ? (kind === "unweighted" ? "linear" : "inverted_cdf") : "subbin"))
-          // classic: the rows' count and sum of squared weights, from the rows (unbinned) or the histogram (binned)
-          const bin_rows = unbinned ? null : source.histogram(null) as number[]
-          const bin_w2 = unbinned || current_weights == null ? null :
-            source.histogram(current_weights, (w: number) => w * w) as number[]
+          const given: string = typeof qm === "string" ? qm : (dict_get(qm, series_key) ?? "subbin")
+          // with dfdraw's statistics the median is exact (review R3: Python refuses "subbin" with dfdraw; a model made
+          // without Python, whose default is "subbin", gets the kind's rule: numpy's "linear" or "inverted_cdf")
+          const rule: string = dfdraw && given === "subbin" ? (kind === "unweighted" ? "linear" : "inverted_cdf") : given
 
           let entries_total = 0
           const offset: number = cdf_column.length
@@ -288,9 +288,11 @@ export class HistoNdProfile extends ColumnarDataSource {
                 entries_column.push(NaN)
                 isOK_column.push(false)
                 cumulative_column.push(NaN)
-                count_column.push(NaN)
-                sum_w2_column.push(NaN)
-                sem_column.push(NaN)
+                if(dfdraw){
+                  count_column.push(NaN)
+                  sum_w2_column.push(NaN)
+                  sem_column.push(NaN)
+                }
                 continue
               }
               let cumulative_histogram = []
@@ -333,7 +335,7 @@ export class HistoNdProfile extends ColumnarDataSource {
                       }
                     }
                   }
-                } else 
+                } else if(!dfdraw)    // review R6: with dfdraw's statistics dfdraw_cell gives the moments
                 {
                   for (let y = 0; y < stride_high; y+= stride_low) {
                     mean += bin_count[x+y+z] * bin_centers[x+y+z]
@@ -441,8 +443,8 @@ export class HistoNdProfile extends ColumnarDataSource {
                   quantile_columns[iQuantile].push(NaN)
                 }
               }
-              // PHASE_5_3 stage 2: the new columns; with dfdraw's statistics, the cell's numbers by dfdraw_cell replace
-              // the classic ones just written (the classic "subbin" quantiles are kept for a series with that rule)
+              // PHASE_5_3 stage 2: with dfdraw's statistics, the cell's numbers by dfdraw_cell, with the new columns;
+              // the classic statistics give the new columns only when a page reads them (update_classic_extra)
               const last: number = mean_column.length - 1
               if(dfdraw && unbinned){
                 const ranges: number[] = []
@@ -457,35 +459,9 @@ export class HistoNdProfile extends ColumnarDataSource {
                 count_column.push(cell.count)
                 sum_w2_column.push(cell.sum_w2)
                 sem_column.push(cell.sem)
-                if(rule !== "subbin"){
-                  for (let i = 0; i < quantiles.length; i++) {
-                    quantile_columns[i][quantile_columns[i].length - 1] = cell.quantiles[i]
-                  }
+                for (let i = 0; i < quantiles.length; i++) {
+                  quantile_columns[i][quantile_columns[i].length - 1] = cell.quantiles[i]
                 }
-              } else {
-                let rows = 0
-                let w2 = 0
-                if(unbinned){
-                  for (let y = 0; y < stride_high; y += stride_low) {
-                    const index_low = x+y+z ? global_cumulative_histogram![x+y+z-1] : 0
-                    for (let i = index_low; i < global_cumulative_histogram![x+y+z]; i++) {
-                      const w = sorted_weights == null ? 1 : sorted_weights[i]
-                      if (isFinite(sorted_entries![i]) && isFinite(w) && w !== 0) {
-                        rows++
-                        w2 += w * w
-                      }
-                    }
-                  }
-                } else {
-                  for (let y = 0; y < stride_high; y += stride_low) {
-                    rows += bin_rows![x+y+z]
-                    w2 += bin_w2 == null ? bin_rows![x+y+z] : bin_w2[x+y+z]
-                  }
-                }
-                count_column.push(rows)
-                sum_w2_column.push(w2)
-                const e: number = entries_column[last]
-                sem_column.push(e > 0 ? std_column[last] / Math.sqrt(e) : NaN)
               }
               // XXX: This assumes uniform binning
               const low = edges_left[0]
@@ -536,9 +512,16 @@ export class HistoNdProfile extends ColumnarDataSource {
         this.data["std"] = std_column
         this.data["entries"] = entries_column
         this.data["isOK"] = isOK_column
-        this.data["count"] = count_column
-        this.data["sum_w2"] = sum_w2_column
-        this.data["sem"] = sem_column
+        if(dfdraw){
+          this.data["count"] = count_column
+          this.data["sum_w2"] = sum_w2_column
+          this.data["sem"] = sem_column
+        } else {
+          delete this.data["count"]
+          delete this.data["sum_w2"]
+          delete this.data["sem"]
+        }
+        this._extra_stale = !dfdraw
         this.data["cumulative"] = cumulative_column
         this.data["cdf"] = cdf_column
         for (let iQuantile = 0; iQuantile < quantile_columns.length; iQuantile++) {
@@ -578,7 +561,49 @@ export class HistoNdProfile extends ColumnarDataSource {
     if(this._stale){
       this.update()
     }
+    if(this._extra_stale && (key === "count" || key === "sum_w2" || key === "sem")){
+      this.update_classic_extra()
+    }
     return this.data[key]
+  }
+
+  // PHASE_5_3 stage 2 (proposal v0.9, section 4.2; review R1, the Architect's decision of 2026-12-06 on R6): the new
+  // columns of the classic statistics, computed only when a page reads one of them, so that existing pages cost what
+  // they cost before. For every profile row, in update()'s order: count = the rows of the series whose value and
+  // weight are finite and whose weight is not 0 (decision F2 a), sum_w2 = the sum of their squared weights, and
+  // sem = std / sqrt(entries) from the classic std and entries.
+  private _extra_stale: boolean = false
+
+  update_classic_extra(): void {
+    const {source, axis_idx, weights} = this
+    const count_column: number[] = []
+    const sum_w2_column: number[] = []
+    const stride_low = source.get_stride(axis_idx)
+    const stride_high = source.get_stride(axis_idx+1)
+    const nbins_total = source.length
+    const weights_array = Array.isArray(weights) ? weights : [weights]
+    for(const current_weights of weights_array){
+      // the rows of a cell are the rows of its bins, binned or unbinned: one pass over the selected rows
+      const [count, w2] = source.histogram_count_w2(current_weights === "None" ? null : current_weights)
+      for(let x = 0; x < nbins_total; x += stride_high){
+        for(let z = 0; z < stride_low; z++){
+          let rows = 0
+          let sum = 0
+          for (let y = 0; y < stride_high; y += stride_low) {
+            rows += count[x+y+z]
+            sum += w2[x+y+z]
+          }
+          count_column.push(rows)
+          sum_w2_column.push(sum)
+        }
+      }
+    }
+    const std = this.data["std"] as number[]
+    const entries = this.data["entries"] as number[]
+    this.data["count"] = count_column
+    this.data["sum_w2"] = sum_w2_column
+    this.data["sem"] = std.map((s: number, i: number) => entries[i] > 0 ? s / Math.sqrt(entries[i]) : NaN)
+    this._extra_stale = false
   }
 
   get_weights_label(){

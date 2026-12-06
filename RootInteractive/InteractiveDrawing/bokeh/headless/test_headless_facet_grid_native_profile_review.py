@@ -21,8 +21,9 @@ with the reviewers' own counterexample and a larger table where it helps. The re
       column with negative values among the options of the weight control, a list of weights where a name belongs.
       They were accepted, or refused by an error that did not name them.
 
-Before the correction each test fails with one named reason (strict expected failure, KnownDefect); the correction
-makes them pass and removes the markers. Positive controls (the right options still build) run always.
+Before the correction each test failed with one named reason (strict expected failure, KnownDefect; part 3 of
+step 1); the correction (part 4) makes them pass and removes the markers. Positive controls (the right options still
+build) run always.
 """
 from __future__ import annotations
 
@@ -31,7 +32,7 @@ import pandas as pd
 import pytest
 
 from .dashboards import facet_grid_native as F
-from .test_headless_facet_grid_native import (KnownDefect, STRICT, UNIT, ROWS_SMALL, _node, _table, _set_range,
+from .test_headless_facet_grid_native import (UNIT, ROWS_SMALL, _node, _table, _set_range,
                                               known_defect)
 from .test_headless_facet_grid_native_profile import _profile_page, _read
 
@@ -123,9 +124,7 @@ def _q1_hist_sum(df, mask, power):
 
 @_node()
 @pytest.mark.parametrize("weights,unbinned,widget",
-                         [pytest.param("w", False, True, marks=pytest.mark.xfail(**STRICT)),
-                          pytest.param("w", False, False, marks=pytest.mark.xfail(**STRICT)),
-                          pytest.param("w", True, True, marks=pytest.mark.xfail(**STRICT)), (None, False, True)],
+                         [("w", False, True), ("w", False, False), ("w", True, True), (None, False, True)],
                          ids=["weight w", "weight w, no selection widget", "weight w unbinned", "no weight"])
 def test_q1_classic_count_and_squared_weights(node_session, tmp_path, weights, unbinned, widget):
     """Q1 [R1]: a classic profile, of a binned histogram (today's default way) and with unbinned projections:
@@ -188,7 +187,6 @@ def _index_order_median(x, w, method):
 
 
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_q2_the_weighted_median_of_equal_values_does_not_depend_on_the_row_order(node_session, tmp_path):
     """Q2 [R2]: dfdraw's statistics, one weight, both weighted median rules. (a) The reviewers' case: values 0, 0, 10
     in one cell, weights 9, 1, 9 and 1, 9, 9 (the two equal values exchanged): the same median as dfdraw, 0 for
@@ -231,9 +229,8 @@ def test_q2_the_weighted_median_of_equal_values_does_not_depend_on_the_row_order
 
 # ============================================================================== Q3 [R3]: dfdraw with the sub-bin median
 @UNIT
-@pytest.mark.parametrize("given", [pytest.param("subbin", marks=pytest.mark.xfail(**STRICT)),
-                                   pytest.param({"w": "subbin"}, marks=pytest.mark.xfail(**STRICT)),
-                                   "classic"], ids=["one rule", "rule of the series", "classic"])
+@pytest.mark.parametrize("given", ["subbin", {"w": "subbin"}, "classic"],
+                         ids=["one rule", "rule of the series", "classic"])
 def test_q3_dfdraw_with_the_subbin_median_is_refused_by_name(given):
     """Q3 [R3]: with dfdraw's statistics the sub-bin median is refused, by name, whether given as one rule or as the
     rule of the series (the Architect's decision of 2026-12-06: dfdraw means exact statistics). Positive control: the
@@ -266,12 +263,10 @@ DIRECT_JS = r"""([how]) => {
 
 @_node()
 @pytest.mark.parametrize("how,expected", [("nbins", [1, 1, 1]), ("variable", [0, 3]), ("nothing", [2, 1])])
-def test_q4_a_direct_change_of_the_binning_computes_the_bins_again(node_session, tmp_path, request, how, expected):
+def test_q4_a_direct_change_of_the_binning_computes_the_bins_again(node_session, tmp_path, how, expected):
     """Q4 [R4]: Y = 1, 4, 10 (range 0 to 12, two bins: 2 and 1 rows). JavaScript changes the histogram directly and
     calls change_selection(), as pages written by hand may: three bins give 1, 1, 1; the variable yy (10, 10, 10)
     gives 0, 3. Positive control: change_selection() alone keeps 2, 1."""
-    if how != "nothing":
-        request.applymarker(pytest.mark.xfail(**STRICT))
     df = pd.DataFrame({"y": [1.0, 4.0, 10.0], "yy": [10.0] * 3, "x": [0.5] * 3, "cut": [0.5] * 3})
     h = {"name": TINY, "variables": ["y", "x"], "nbins": [2, 1], "range": [[0.0, 12.0], [0.0, 1.0]]}
     # the range widget on yy only makes the page send that column
@@ -331,7 +326,7 @@ Q5_BUILDS = ["positive control: linear without weight", "positive control: class
 
 
 @UNIT
-@pytest.mark.parametrize("case", [pytest.param(c, marks=pytest.mark.xfail(**STRICT)) for c in Q5_REFUSED] + Q5_BUILDS)
+@pytest.mark.parametrize("case", list(Q5_REFUSED) + Q5_BUILDS)
 def test_q5_the_checks_use_the_series_and_rules_in_effect(case):
     """Q5 [R5]: refused by name, each: a weighted median rule ("inverted_cdf") for the series without weight, given
     as one rule for all or as its rule with its kind not given (dfdraw's statistics); a kind for a series the

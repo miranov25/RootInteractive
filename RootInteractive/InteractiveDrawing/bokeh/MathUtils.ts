@@ -245,9 +245,11 @@ export function solve(x:number[], y:number[]){
 
 // The finite values with positive weight, sorted, with their weights (null when no weights are given); null when a
 // weight is negative or not finite. `indices`: the rows to take, or null for all rows. Typed arrays, so that 10^7
-// selected rows stay affordable.
+// selected rows stay affordable. Equal values keep the order of their rows, or (ties_by_weight, PHASE_5_3 stage 2,
+// review R2) are ordered by weight as dfdraw orders them (numpy lexsort by value, then weight), then by row.
 export function sorted_with_weights(values: ArrayLike<number>, weights: ArrayLike<number> | null,
-                                    indices: ArrayLike<number> | null): {xs: Float64Array, ws: Float64Array | null} | null {
+                                    indices: ArrayLike<number> | null,
+                                    ties_by_weight: boolean = false): {xs: Float64Array, ws: Float64Array | null} | null {
   // memory: 8 bytes per kept row without weights, 20 with weights (one typed array per column and the row order)
   const n = indices == null ? values.length : indices.length
   let count = 0
@@ -277,7 +279,11 @@ export function sorted_with_weights(values: ArrayLike<number>, weights: ArrayLik
     const i = indices == null ? j : indices[j]
     if (isFinite(values[i]) && weights[i] > 0) kept[k++] = i
   }
-  kept.sort((a, b) => values[a] - values[b] || a - b)
+  if (ties_by_weight) {
+    kept.sort((a, b) => values[a] - values[b] || weights[a] - weights[b] || a - b)
+  } else {
+    kept.sort((a, b) => values[a] - values[b] || a - b)
+  }
   const xs = new Float64Array(count)
   const ws = new Float64Array(count)
   for (let j = 0; j < count; j++) { xs[j] = values[kept[j]]; ws[j] = weights[kept[j]] }
