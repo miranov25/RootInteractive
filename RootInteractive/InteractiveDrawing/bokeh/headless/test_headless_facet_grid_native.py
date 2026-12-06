@@ -1487,11 +1487,12 @@ DRAWN_JS = r"""([name]) => {
   }
   return window.__riH.encode({names: names, lines: out}); }"""
 
-LEGENDS_JS = r"""() => Bokeh.index.query(v => v.model.type === 'Legend').filter(v => v.model.visible)
+# Bokeh.index.query gives an iterator: Array.from, else filter/map give iterators, which reach Python as {} (stage 2)
+LEGENDS_JS = r"""() => Array.from(Bokeh.index.query(v => v.model.type === 'Legend')).filter(v => v.model.visible)
   .map(v => v.model.items.filter(i => i.visible !== false).map(i => i.label.value))"""
 
 # review R2: each visible legend item with the line colour and dash of the renderers that draw its swatch
-LEGEND_ITEMS_JS = r"""() => Bokeh.index.query(v => v.model.type === 'Legend').filter(v => v.model.visible)
+LEGEND_ITEMS_JS = r"""() => Array.from(Bokeh.index.query(v => v.model.type === 'Legend')).filter(v => v.model.visible)
   .map(v => v.model.items.filter(i => i.visible !== false).map(i => ({label: i.label.value,
     renderers: i.renderers.map(r => ({
       color: r.glyph && r.glyph.line_color && r.glyph.line_color.value != null ? r.glyph.line_color.value : null,
