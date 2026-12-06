@@ -107,6 +107,10 @@ export class HistoNdCDS extends ColumnarDataSource {
   private cached_columns: Set<string>
 
   update_range(): void {
+    // PHASE_5_3 stage 2 (the Architect's decision, test N13): the rows' bins depend only on the bin transform (the
+    // ranges and the numbers of bins); a selection change that keeps it keeps the bins of every row
+    const old_transform = this._bin_indices == null ? null :
+      [this._nbins.slice(), this._range_min.slice(), this._range_max.slice()]
     this._nbins = this.nbins;
     this._sorted_indices = null
     this._unweighted_histogram = null
@@ -202,7 +206,11 @@ export class HistoNdCDS extends ColumnarDataSource {
 
       this.dim = dim
       this._stale_range = false
-      this._bin_indices_dirty = true
+      const same = (a: number[], b: number[]) => a.length === b.length && a.every((v, i) => v === b[i])
+      if(old_transform == null || !same(old_transform[0], this._nbins) || !same(old_transform[1], this._range_min) ||
+         !same(old_transform[2], this._range_max)){
+        this._bin_indices_dirty = true
+      }
   }
 
   histogram(weights: string | null, weights_transform: ((x:number) => number) | null=null): number[]{

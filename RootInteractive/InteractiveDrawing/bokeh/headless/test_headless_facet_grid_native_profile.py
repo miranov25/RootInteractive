@@ -19,8 +19,9 @@ What they check, for every bin of X, the facet and the group axes:
 - P0  (runs today and always) the checks refuse wrong numbers: std with n, sem with entries, the other median
       rule, a NaN where a number belongs, a count of weights instead of rows.
 
-Today each P test fails with one named reason (strict expected failures): the profile has no count, sum_w2 and sem,
-or a median rule per series is not accepted. Step 1 makes them pass.
+Before step 1's code, each P test failed with one named reason (part 1 of step 1: strict expected failures): the
+profile had no count, sum_w2 and sem, or a median rule per series was not accepted. Step 1's code (part 2) makes them
+pass, and their expected-failure markers are removed.
 """
 from __future__ import annotations
 
@@ -30,7 +31,7 @@ import numpy as np
 import pytest
 
 from .dashboards import facet_grid_native as F
-from .test_headless_facet_grid_native import (KnownDefect, STRICT, UNIT, ROWS, ROWS_SMALL, STATS, _node, _browser,
+from .test_headless_facet_grid_native import (KnownDefect, UNIT, ROWS, ROWS_SMALL, STATS, _node, _browser,
                                               _table, _dict_rule_refusal, _assert_projection, _expected_bin_index,
                                               _curve_refs, _signed_table, _signed_kinds, _check_signed_fixtures,
                                               _set_range, _probes, _mask, _open, _idle, known_defect)
@@ -154,7 +155,6 @@ def test_p0_the_expected_failure_is_taken_only_for_its_own_state():
 # ============================================================================== P1-P7: Node
 @_node()
 @pytest.mark.parametrize("grid,rows", [("16x5", ROWS), ("4x3x5", ROWS_SMALL), ("codes", ROWS_SMALL)])
-@pytest.mark.xfail(**STRICT)
 def test_p1_no_weight(node_session, tmp_path, grid, rows):
     """P1: no weight, dfdraw's statistics: entries and count exact; mean, std with n - 1, sem = std / sqrt(n), sum_w2
     and the median by numpy's "linear" to 1e-9; the bin_index_j columns number the histogram's own bins."""
@@ -167,7 +167,6 @@ def test_p1_no_weight(node_session, tmp_path, grid, rows):
 
 @_node()
 @pytest.mark.parametrize("rule", ["inverted_cdf", "linear"])
-@pytest.mark.xfail(**STRICT)
 def test_p2_one_weight_column(node_session, tmp_path, rule):
     """P2: one weight column w (about 5 % of the rows weight 0): entries = sum w, count = rows of weight not 0, the
     weighted mean, std = sqrt(sum w (y - mean)^2 / W), sum_w2, sem = std / sqrt(n_eff), and the weighted median by
@@ -180,7 +179,6 @@ def test_p2_one_weight_column(node_session, tmp_path, rule):
 
 @_node()
 @pytest.mark.parametrize("curves", [["cOne", "cW", "cWW2"], ["cSide0", "cSide1"]], ids=["weights", "selections"])
-@pytest.mark.xfail(**STRICT)
 def test_p3_curves(node_session, tmp_path, curves):
     """P3: a weights vector [None, w, w*w2] (one unweighted and two weighted curves, the last an expression) and a
     selection vector [side == 0, side == 1] (two unweighted curves of weight 0 or 1): each curve's rows equal its
@@ -191,7 +189,6 @@ def test_p3_curves(node_session, tmp_path, curves):
 
 
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_p4_signed_weights(node_session, tmp_path):
     """P4 (decision F5 a, reviews C1, C7): a signed weight column without a median: mean, std and sem by dfdraw's
     signed formulas; every kind of bin present (checked first) and compared on its own: a sum <= 0 gives NaN (also
@@ -210,7 +207,6 @@ def test_p4_signed_weights(node_session, tmp_path):
 
 
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_p5_weights_computed_in_the_browser(node_session, tmp_path):
     """P5 (decision F5 a, review C2): cWNegSome (negative in about 1 % of the rows): the median NaN exactly in the
     bins with a negative weight, finite in the others; cWNotFinite (NaN, +inf, -inf): those rows are dropped."""
@@ -222,7 +218,6 @@ def test_p5_weights_computed_in_the_browser(node_session, tmp_path):
 
 
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_p6_one_row_and_two_unequal_rows(node_session, tmp_path):
     """P6 (decision A1, review F7, C4): a small table where many bins hold one row: std 0 and sem 0 there, for an
     unweighted and a weighted curve; and a table of two rows of weights 1 and 1e-18 in one bin: n_eff is exactly 1,
@@ -253,7 +248,6 @@ def test_p6_one_row_and_two_unequal_rows(node_session, tmp_path):
 
 
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_p7_a_selection_change_with_three_curves(node_session, tmp_path):
     """P7: three curves (cOne, cW, cSide1); a cut on fCutVar and its reset: every curve equals its reference each
     time."""
@@ -270,7 +264,6 @@ def test_p7_a_selection_change_with_three_curves(node_session, tmp_path):
 # ============================================================================== P8: Chromium
 @_browser
 @pytest.mark.parametrize("compression", F.COMPRESSIONS)
-@pytest.mark.xfail(**STRICT)
 def test_p8_the_browser_computes_the_same(headless_session, tmp_path, compression):
     """P8: the page of P3 (three curves) in Chromium, the data sent both ways: each curve's profile, computed by the
     browser, equals its reference; no page error."""

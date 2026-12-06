@@ -430,9 +430,15 @@ CURVE_CASES = {"series_kind without one of the series", "series_kind with an unk
 REFUSALS = _refusal_cases()
 
 
+# PHASE_5_3 stage 2, step 1: the refusals of the profile's options exist; their expected failures are removed
+STEP1_REFUSALS = {"an unknown statistics", "series_kind without one of the series", "series_kind with an unknown kind",
+                  "an unknown median rule for one series", "a weighted median rule for an unweighted series",
+                  "an empty list of curves", "an unweighted kind on a weight column that is not 0 or 1"}
+
+
 @UNIT
-@pytest.mark.parametrize("case", list(REFUSALS))
-@pytest.mark.xfail(**STRICT)
+@pytest.mark.parametrize("case", [pytest.param(c, marks=() if c in STEP1_REFUSALS else pytest.mark.xfail(**STRICT))
+                                  for c in REFUSALS])
 def test_n14_a_wrong_grid_is_refused_by_name(case):
     """N14 (v0.6 section 4.9): each wrong description is refused in Python, before the page is written, with a
     ValueError that names the wrong key, variable or value. Today: the page builds and the keys are ignored (or, for
@@ -679,7 +685,6 @@ FLOAT16_JS = r"""() => { const ms = window.__riH.models().filter(m => m.type ===
 
 
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_n9_a_float16_column_decodes(node_session, tmp_path):
     """N9 (C-S1-03): a float16 column (Y) in a compressed page decodes to numpy's values: the profile's entries, mean
     and median equal numpy's on the float16 values computed in float64 (float16 is storage only). Today the page
@@ -889,7 +894,6 @@ def _bins_recomputed(session):
 
 
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_n13_a_selection_change_keeps_the_bins_of_a_plain_profile(node_session, tmp_path):
     """N13 (the Architect's decision; C-V4-3, C-S1-06): an ordinary profile with every range given. A selection change
     and its reset do not compute the rows' bins again, the bin array is the same array, and every bin still equals
@@ -934,7 +938,6 @@ def test_n13_a_changed_column_of_the_same_length_recomputes_the_bins(node_sessio
 
 
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_n13_an_automatic_range_keeps_the_bins_only_while_it_is_unchanged(node_session, tmp_path):
     """N13: Y with an automatic range. Two rows at Y = 0.3 and 1.9 with fCutVar = 0.5 fix the range for a cut that
     keeps them: the bins are kept. A cut that drops them changes the range: the bins are computed again, and every bin
@@ -1161,7 +1164,6 @@ def test_w2_min_entries_counts_rows_not_weights(node_session, tmp_path):
 
 
 @UNIT
-@pytest.mark.xfail(**STRICT)
 def test_w3_a_negative_weight_column_with_a_weighted_median_is_refused_by_name():
     """W3 (decision F5): a weight column with negative values, when a weighted median is asked for (quantiles
     given), is refused in Python, by name: dfdraw's weighted quantile needs weights >= 0. Today the page builds."""
@@ -1454,7 +1456,6 @@ def test_w12_today_pages_without_statistics_keep_their_numbers(node_session, tmp
 
 
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_w12_pages_without_statistics_get_the_new_columns(node_session, tmp_path):
     """W12 (proposal v0.8, section 4.2): an ordinary profile without "statistics" also has count (rows), sum_w2 and
     sem = std / sqrt(entries), with today's std. Today these columns do not exist."""

@@ -90,10 +90,26 @@ function swap64(buffer: ArrayBuffer, offset?: number, bytelength?: number) {
   }
 }
 
+// PHASE_5_3 stage 2 (test N9, C-S1-03): numpy's float16 is storage only; each value is decoded exactly to a float64
+// (sign, 5 exponent bits, 10 fraction bits; subnormals, +-inf and NaN as numpy)
+export function float16ToNumber(h: number): number {
+  const sign = (h & 0x8000) ? -1 : 1
+  const exponent = (h >> 10) & 0x1f
+  const fraction = h & 0x3ff
+  if (exponent === 0) {
+    return sign * fraction * 2 ** -24
+  }
+  if (exponent === 0x1f) {
+    return fraction ? NaN : sign * Infinity
+  }
+  return sign * (1 + fraction / 1024) * 2 ** (exponent - 15)
+}
+
 export function swap(buffer: ArrayBuffer, dtype: string, offset?: number, bytelength?: number) {
   switch (dtype) {
       case "uint16":
       case "int16":
+      case "float16":
           swap16(buffer, offset, bytelength);
           break;
       case "uint32":
@@ -222,7 +238,7 @@ export function interpretArray(ab: ArrayBuffer, byteorder: "little" | "big", dty
     swap(ab, dtype, offset, bytelength)
   }
   let elementSize = 1
-  if (dtype == "int16" || dtype == "uint16"){
+  if (dtype == "int16" || dtype == "uint16" || dtype == "float16"){
     elementSize = 2
   } else if (dtype == "int32" || dtype == "uint32" || dtype == "float32"){
     elementSize = 4
@@ -254,6 +270,14 @@ export function interpretArray(ab: ArrayBuffer, byteorder: "little" | "big", dty
     const arrayOut = new Float32Array(ab, offset, bytelength >> 2)
     return new Float64Array(arrayOut)
   }
+  if (dtype == "float16"){
+    const halves = new Uint16Array(ab, offset, bytelength >> 1)
+    const arrayOut = new Float64Array(halves.length)
+    for (let i = 0; i < halves.length; i++) {
+      arrayOut[i] = float16ToNumber(halves[i])
+    }
+    return arrayOut
+  }
   if (dtype == "float64"){
     return new Float64Array(ab, offset, bytelength >> 3)
   }
@@ -279,7 +303,7 @@ function makeTypedArray(n_elems: number, dtype: string){
   if (dtype == "uint32"){
     return new Uint32Array(n_elems)
   }
-  if (dtype == "float32"){
+  if (dtype == "float16" || dtype == "float32"){
     return new Float64Array(n_elems)
   }
   if (dtype == "float64"){
@@ -296,6 +320,7 @@ function getElementSize(dtype: string): number {
       return 1;
     case "int16":
     case "uint16":
+    case "float16":
       return 2;
     case "int32":
     case "uint32":
