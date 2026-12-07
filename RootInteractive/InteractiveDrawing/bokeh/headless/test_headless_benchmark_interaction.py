@@ -15,7 +15,10 @@ only, 2 more moves are taken with the CPU profiler, apart from the timed ones, a
 
 The pages (dashboards/benchmark_pages.py): G, today's grid (16 cells x 5 groups, one histogram per cell); P, a plain
 profile; TXY and TXYZ, the template with weights on its own 2-D and 3-D histogram tabs (the main use case; decision
-D1a, 2026-12-01); N, the new way, skipped until PHASE_5_3 stage 2 builds it. RI_BENCHMARK_CASES=G,P,... picks pages.
+D1a, 2026-12-01); N, the new way (PHASE_5_3 stage 2). RI_BENCHMARK_CASES=G,P,... picks pages.
+RI_BENCHMARK_COMPRESSION=lossy8 sends the pages' data compressed, about one byte per value (the Architect, 2026-12-07);
+the numbers of G, P and N are then compared with numpy on the values the page receives, and the results are written
+under their own method.
 
 Sizes (the Architect, 2026-11-30 and 2026-12-01: three linearly spaced sizes, 10^7 projected, never run by default):
 - fast, the default: 5*10^4, 10^5, 1.5*10^5 rows - did a change make a page slower?
@@ -68,6 +71,12 @@ def _run_dir() -> Path:
     return bi.repo_root() / "test_logs" / f"benchmark_interaction_{RUN['stamp']}"
 
 
+def _suffix() -> str:
+    """The page files of a compressed run end in _<compression>."""
+    c = bi.compression()
+    return "" if c == "none" else f"_{c}"
+
+
 def _page_name(case: str) -> str:
     return "T" if case in bi.TAB else case
 
@@ -76,22 +85,23 @@ def _page(case: str, rows: int) -> Path:
     """Build the page once per run, in the run's folder (TXY and TXYZ share the template's page)."""
     key = (_page_name(case), rows)
     if key not in RUN["pages"]:
-        path = _run_dir() / "pages" / f"{key[0]}_{rows}.html"
+        path = _run_dir() / "pages" / f"{key[0]}_{rows}{_suffix()}.html"
         t0 = time.perf_counter()
-        info = bp.build_page(key[0], path, rows)
+        info = bp.build_page(key[0], path, rows, compression=bi.compression())
         info["build_s"] = round(time.perf_counter() - t0, 1)
         RUN["pages"][key] = (path, info)
     return RUN["pages"][key][0]
 
 
 def _table(rows: int):
+    """The table of G, P and N as their pages receive it (rounded when the data are compressed)."""
     if rows not in RUN["tables"]:
-        RUN["tables"][rows] = bp.grid_table(rows)
+        RUN["tables"][rows] = bp.grid_table_as_sent(bp.grid_table(rows), bi.compression())
     return RUN["tables"][rows]
 
 
 def _selected(rows: int, cut) -> int:
-    """The rows a cut on fCutVar selects in G and P (RootInteractive's rule low <= v <= high, in float64)."""
+    """The rows a cut on fCutVar selects in G, P and N (RootInteractive's rule low <= v <= high, in float64)."""
     v = _table(rows)[bp.CUT].to_numpy().astype(np.float64)
     return int(((v >= cut[0]) & (v <= cut[1])).sum())
 
@@ -205,7 +215,7 @@ def _measure_once(headless_session, case, rows):
             if target is r0 and not _same(state, at_load):
                 problems.append(f"move {i}: back at the full range, the drawing differs from the one at load")
             if target is r1:
-                if case in ("G", "P"):
+                if case in bi.NUMBER_CHECKED:
                     bad = _check_numbers(case, rows, page, r1)
                     if bad:
                         problems.append(f"move {i}: profiles differ from numpy: {bad[:3]}")
@@ -235,7 +245,7 @@ def _measure_once(headless_session, case, rows):
 @pytest.mark.parametrize("case", CASES)
 def test_chromium_slider_move(headless_session, case, rows):
     """Load, first computation and slider move until drawn again, in Chromium; the numbers checked after every move
-    (G and P against numpy, and every one of their plots must change; every case: back at R0 the drawn values equal
+    (G, P and N against numpy, every plot of G and P must change; every case: back at R0 the drawn values equal
     the ones at load exactly, and at R1 the first R1). An unsteady series is measured once more on a fresh page."""
     reason = bi.case_skip(case, rows)
     if reason:
@@ -246,7 +256,7 @@ def test_chromium_slider_move(headless_session, case, rows):
         o, retried = _measure_once(headless_session, case, rows), True    # review condition C4
     info = RUN["pages"][(_page_name(case), rows)][1]
     r0, r1 = o["r0"], o["r1"]
-    selected = {"R0": _selected(rows, r0), "R1": _selected(rows, r1)} if case in ("G", "P") else None
+    selected = {"R0": _selected(rows, r0), "R1": _selected(rows, r1)} if case in bi.NUMBER_CHECKED else None
     _record("chromium", case, rows, "load", [first["load_ms"]], {"page": info, "heap_mb": first["heap_load"]})
     _record("chromium", case, rows, "first", [first["first_ms"]])
     r = _record("chromium", case, rows, "move", o["times"],
@@ -271,7 +281,7 @@ def test_chromium_slider_move(headless_session, case, rows):
 def _node_document(case: str, rows: int) -> Path:
     """The page's own document (the JSON Bokeh embeds in it), for the Node harness: the same models as in Chromium."""
     name = _page_name(case)
-    out = _run_dir() / "pages" / f"{name}_{rows}_document.json"
+    out = _run_dir() / "pages" / f"{name}_{rows}{_suffix()}_document.json"
     if not out.exists():
         text = _page(case, rows).read_text(encoding="utf-8")
         m = re.search(r'<script type="application/json" id="[^"]*">\s*(.*?)\s*</script>', text, re.S)
@@ -338,8 +348,8 @@ def test_self_checks_the_benchmark_can_fail(headless_session):
     it. S2a: a paint held back for 300 ms makes the move at least 300 ms longer. S2b: a plot never drawn again makes
     the move INVALID instead of fast. S3: a move after which no plot changed gives no time, never 0 ms. All on P at
     the smallest size. S2c: on the template's 2-D tab, a canvas change of a plot the value check cannot see (no y
-    column), put off by 300 ms, still ends the move."""
-    rows = min(ROWS)
+    column), put off by 300 ms, still ends the move. At SELF_CHECK_ROWS rows at most, at every level."""
+    rows = min(min(ROWS), bi.SELF_CHECK_ROWS)
     ctx, page, errors, _ = _open_shown(headless_session, "P", rows)
     try:
         page.evaluate(bi.INSTALL_JS)
@@ -452,9 +462,9 @@ def test_summary_and_gates():
         for r in chromium_moves:
             if r["case"] not in bi.PAGES_WITHOUT_GRID:
                 continue
-            found = bi.baselines(accepted, env["machine"], "chromium", r["case"], r["rows"], "move")
+            found = bi.baselines(accepted, env["machine"], "chromium", r["case"], r["rows"], "move", bi.method())
             if not found:
-                gates.append(f"NOTE no accepted baseline yet for chromium {r['case']} {r['rows']} ({bi.METHOD[:7]})")
+                gates.append(f"NOTE no accepted baseline yet for chromium {r['case']} {r['rows']} ({bi.method()[:7]})")
             for which, b in found.items():
                 ok, why = bi.plain_not_slower(r, b)
                 gates.append(("PASS" if ok else "FAIL") + f" page without a grid vs {which} baseline ({b['commit']}), "
@@ -472,14 +482,14 @@ def test_summary_and_gates():
                 and RUN.get("self_checks_ok") is True)
     run_status = "COMPLETE" if complete else "INCOMPLETE"
     baseline = "yes" if allowed and complete else "no"
-    common = {**env, "date": date, "baseline": baseline, "method": bi.METHOD, "run_status": run_status}
+    common = {**env, "date": date, "baseline": baseline, "method": bi.method(), "run_status": run_status}
     lines = [{**common, **r} for r in RUN["results"]] + [{**common, **x} for x in extra_lines]
     path = bi.append(lines)
     if baseline == "yes":
         bi.append(lines, bi.baseline_file())
     RUN["load_average_end"] = bi.load_average()
     run = _run_dir()
-    bi.write_json(run / "results.json", {"environment": env, "versions": versions, "method": bi.METHOD,
+    bi.write_json(run / "results.json", {"environment": env, "versions": versions, "method": bi.method(),
                                          "baseline": baseline, "baseline_reason": allowed_why, "run_status": run_status,
                                          "load_average": [RUN["load_average_start"], RUN["load_average_end"]],
                                          "results": RUN["results"], "projections": projections, "gates": gates,
@@ -492,7 +502,7 @@ def test_summary_and_gates():
             f"run {run_status}, baseline {baseline} ({allowed_why})",
             f"  versions: {env['versions']}; processor {env['cpu']}, {env['cores']} cores; load "
             f"{RUN['load_average_start']} -> {RUN['load_average_end']}",
-            f"  method: {bi.METHOD}",
+            f"  method: {bi.method()}",
             f"  rules: {bi.RULES}"]
     text += [f"  {r['backend']:8} {r['case']:4} {r['rows']:>8} {r['measurement']:6} n {r['n']:2}  mean "
              f"{r['mean_ms']:9.1f}  median {r['median_ms']:9.1f}  MAD {r['mad_ms']:7.1f} ms  {r['status']}"

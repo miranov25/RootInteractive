@@ -80,6 +80,11 @@ NODE_ALL_SIZES = {"fast", "1e7"}  # at the critical level Node is measured at th
 CASES = ["G", "P", "TXY", "TXYZ", "N"]
 TAB = {"TXY": "histoXY", "TXYZ": "histoXYZ"}
 PAGES_WITHOUT_GRID = ["P", "TXY", "TXYZ"]
+NUMBER_CHECKED = ("G", "P", "N")  # pages whose profiles are compared with numpy after every move (N since part 13)
+SELF_CHECK_ROWS = 50_000          # the self-checks' size at every level (at 10^7 rows the template is 1.47 GB)
+# RI_BENCHMARK_COMPRESSION: how the pages send their data. "none" (default): as before. "lossy8": the Architect's rule
+# of 2026-12-07, about one byte per value (dashboards/benchmark_pages.py, array_compression)
+COMPRESSIONS = ("none", "lossy8")
 TSV_COLUMNS = ["date", "commit", "branch", "code_id", "machine", "cpu", "cores", "versions", "baseline", "backend",
                "case", "rows", "measurement", "n", "median_ms", "p95_ms", "status", "note", "mean_ms", "mad_ms",
                "method", "run_status", "shown_tab"]
@@ -318,6 +323,21 @@ def sizes() -> list:
 def node_sizes() -> list:
     s = sizes()
     return s if os.environ.get("RI_BENCHMARK_ROWS") or level() in NODE_ALL_SIZES else s[:1]
+
+
+def compression() -> str:
+    """How this run's pages send their data: RI_BENCHMARK_COMPRESSION, "none" by default."""
+    name = os.environ.get("RI_BENCHMARK_COMPRESSION", "none")
+    if name not in COMPRESSIONS:
+        raise ValueError(f"RI_BENCHMARK_COMPRESSION={name!r}: use one of {list(COMPRESSIONS)}")
+    return name
+
+
+def method() -> str:
+    """This run's method, written with every result: METHOD, plus the compression when the data are compressed, so a
+    compressed run never shares baselines with an uncompressed one."""
+    c = compression()
+    return METHOD if c == "none" else f"{METHOD}; data compressed: {c}"
 
 
 def case_skip(case: str, rows: int):

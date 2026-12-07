@@ -11,7 +11,10 @@ own page builder (`bokehDrawSA.fromArray`) from one fixed-seed table:
   the main use case, shown on the template's own 2-D histogram tab "histoXY" and 3-D tab "histoXYZ" (decision D1a,
   2026-12-01). One page, built once; the benchmark shows the tab before it times. The page opens on the Group 7 tab
   "Invariances" (four ratio plots of one 1-D histogram), which is not timed.
-- N, the new way: one 4-dimension histogram per grid (PHASE_5_3 stage 2). Not built here until stage 2 exists.
+- N, the new way: one histogram for the whole grid (PHASE_5_3 stage 2), on G's table and with G's slider.
+
+The data are sent as RootInteractive sends them by default (uncompressed), or compressed with the Architect's rule of
+2026-12-07 (compression "lossy8", about one byte per value; see array_compression).
 
 The column names of G and P are those of the Architect's call in dEdxCalibAI.py (qMaxExpR0 against fFt0Occ, facets
 fHadronicRate and aTgl, groups mdEdxExp). G and P have one range slider on `fCutVar`, a column used only for the cut,
@@ -21,6 +24,7 @@ moves the first, A, which is also the x of the template's histograms.
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 
 import numpy as np
@@ -69,6 +73,57 @@ def add_weights(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+RELATIVE8 = (("relative", 8), ("code", 0), ("zip", 0), ("base64", 0))
+LOSSLESS = (("code", 0), ("zip", 0), ("base64", 0))
+TEMPLATE_ABSOLUTE = ("A", "B", "C", "D")              # the template's four variables
+TEMPLATE_PRODUCTS = ("A*B", "B*A", "A+B", "B+A")      # its derived columns sent by the page
+
+
+def _exactly(name: str) -> str:
+    return re.escape(name) + r"\Z"
+
+
+def array_compression(case: str, compression: str, df: pd.DataFrame = None):
+    """The `arrayCompression` of RootInteractive's page builder for `case` (None: uncompressed). "lossy8", the
+    Architect's rule of 2026-12-07, about one byte per value:
+    - G, P and N: every float column relative, 8 bits of mantissa;
+    - the template (T, TXY, TXYZ): A, B, C, D in absolute steps of their range / 256 (needs the table `df`), the
+      products and the weights relative 8 bits, every other column lossless.
+    Integer columns are never rounded (RootInteractive drops "relative" for them, PHASE_5 Batch 2A). The first rule
+    whose regular expression matches a column's name is used (compressCDSPipe)."""
+    if compression == "none":
+        return None
+    if compression != "lossy8":
+        raise ValueError(f"compression {compression!r}: one of 'none', 'lossy8'")
+    if case in ("G", "P", "N"):
+        return [(".*", list(RELATIVE8))]
+    if case not in ("T", "TXY", "TXYZ"):
+        raise ValueError(f"no compression rule for case {case!r}")
+    from .invariance_dashboards import WEIGHTS
+    rules = [(_exactly(c), list(RELATIVE8)) for c in TEMPLATE_PRODUCTS]
+    rules += [(_exactly(w), list(RELATIVE8)) for w in WEIGHTS if w]
+    for c in TEMPLATE_ABSOLUTE:
+        lo, hi = float(df[c].min()), float(df[c].max())
+        rules.append((_exactly(c), ([("delta", (hi - lo) / 256)] if hi > lo else []) + list(LOSSLESS)))
+    return rules + [(".*", list(LOSSLESS))]
+
+
+def grid_table_as_sent(df: pd.DataFrame, compression: str) -> pd.DataFrame:
+    """The table of G, P or N as the page receives it: with "lossy8" every float column rounded to 8 bits relative
+    exactly as RootInteractive rounds it (roundRelativeBinary), integer columns (cell and group codes, 0/1 weights)
+    unchanged. The numbers after a move are compared with numpy on this table."""
+    if compression == "none":
+        return df
+    if compression != "lossy8":
+        raise ValueError(f"compression {compression!r}: one of 'none', 'lossy8'")
+    from RootInteractive.Tools.compressArray import roundRelativeBinary
+    out = df.copy()
+    for c in df.columns:
+        if df[c].dtype.kind == "f":
+            out[c] = roundRelativeBinary(df[c].to_numpy(), 8)
+    return out
+
+
 def table_digest(df: pd.DataFrame) -> str:
     """A short fingerprint of the table, written with every result (review condition 6)."""
     h = hashlib.sha256()
@@ -105,8 +160,9 @@ def plain_arrays():
     return [_profile_entry("h")], [], [[["bin_center_0"], ["mean"], {"source": "h_1"}]], [[0], {"plot_height": 200}]
 
 
-def build_page(case: str, output: Path, rows: int) -> dict:
-    """Build the page of `case` into `output`; returns what the results record (rows, table digest, page size)."""
+def build_page(case: str, output: Path, rows: int, compression: str = "none") -> dict:
+    """Build the page of `case` into `output`, its data sent with `compression` ("none" or "lossy8"); returns what
+    the results record (rows, table digest, page size, compression)."""
     from bokeh.plotting import output_file
     import RootInteractive.InteractiveDrawing.bokeh.bokehDrawSA as sa
     from ..engine import compile_cache
@@ -115,16 +171,20 @@ def build_page(case: str, output: Path, rows: int) -> dict:
     output.parent.mkdir(parents=True, exist_ok=True)
     if case in ("T", "TXY", "TXYZ"):
         from .invariance_dashboards import build_template_page
-        manifest = build_template_page(output, rows=rows, weights=True)
-        return {"rows": rows, "table": manifest["table_sha256"][:16], "page_bytes": output.stat().st_size}
+        manifest = build_template_page(output, rows=rows, weights=True,
+                                       array_compression=lambda df: array_compression(case, compression, df))
+        return {"rows": rows, "table": manifest["table_sha256"][:16], "page_bytes": output.stat().st_size,
+                "compression": compression}
     if case == "N":
         # PHASE_5_3 stage 2 (step 3): the native grid of the stage 1 tests, on G's table and with G's slider, drawing
         # the mean as G does, with dfdraw's statistics (its exact median is computed too, as on a real page)
         from . import facet_grid_native as F
         df = grid_table(rows)
-        obj = F.from_array(df, F.native_arrays(F.GRIDS["16x5"], y_stat="mean"))
+        obj = F.from_array(df, F.native_arrays(F.GRIDS["16x5"], y_stat="mean"),
+                           array_compression=array_compression(case, compression))
         F.write_html(obj, output, title=f"interaction benchmark {case}: {CASES[case]}")
-        return {"rows": rows, "table": table_digest(df), "page_bytes": output.stat().st_size}
+        return {"rows": rows, "table": table_digest(df), "page_bytes": output.stat().st_size,
+                "compression": compression}
     if case not in ("G", "P"):
         raise ValueError(f"no page for case {case!r}")
     df = grid_table(rows)
@@ -133,14 +193,17 @@ def build_page(case: str, output: Path, rows: int) -> dict:
         histograms, params, figures, layout = grid_arrays()
     else:
         histograms, params, figures, layout = plain_arrays()
+    rules = array_compression(case, compression)
     output_file(str(output), mode="inline", title=f"interaction benchmark {case}: {CASES[case]}")
     sa.bokehDrawSA.fromArray(df, None, figures, _cut_widget(), layout=layout, widgetLayout=[[0]],
-                             histogramArray=histograms, parameterArray=params)
-    return {"rows": rows, "table": table_digest(df), "page_bytes": output.stat().st_size}
+                             histogramArray=histograms, parameterArray=params,
+                             **({"arrayCompression": rules} if rules else {}))
+    return {"rows": rows, "table": table_digest(df), "page_bytes": output.stat().st_size,
+            "compression": compression}
 
 
 def expected_profiles(case: str, df: pd.DataFrame, cut) -> dict:
-    """numpy's profile means of G, P or N (table `df` = grid_table(rows)) after the cut `cut` = (low, high) on fCutVar:
+    """numpy's profile means of G, P or N (table `df` = grid_table(rows), as sent: grid_table_as_sent) after the cut `cut` = (low, high) on fCutVar:
     {(cell, group): means by X bin} for G, {(None, None): means} for P, {("N", None): the whole mean column} for N. Mean over the selected float32 values in
     float64; NaN for an empty bin. The rule at the cut's ends is RootInteractive's range filter: low <= v <= high,
     compared in float64 as in the browser (numpy would round the bound to float32 against a float32 column)."""

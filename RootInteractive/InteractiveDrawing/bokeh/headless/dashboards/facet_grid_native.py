@@ -273,9 +273,11 @@ def add_weights(df: pd.DataFrame, grid: dict) -> pd.DataFrame:
 COMPRESSIONS = ("none", "lossless")            # the two ways of sending the data (review C-S1-08)
 
 
-def from_array(df: pd.DataFrame, arrays: dict, compression="none"):
+def from_array(df: pd.DataFrame, arrays: dict, compression="none", array_compression=None):
     """RootInteractive's own page builder, bokehDrawSA.fromArray, with these arrays (review C-V4-5: the real call).
-    compression: "none" (RootInteractive's default, as the stage 0 benchmark) or "lossless" (CDSCompress)."""
+    compression: "none" (RootInteractive's default, as the stage 0 benchmark) or "lossless" (CDSCompress).
+    array_compression: an `arrayCompression` given as is (the interaction benchmark's lossy rule, PHASE_5_3 step 3),
+    only with compression "none"."""
     import RootInteractive.InteractiveDrawing.bokeh.bokehDrawSA as sa
     from RootInteractive.InteractiveDrawing.bokeh.headless.engine.scenario import LOSSLESS
     if compression not in COMPRESSIONS:
@@ -283,6 +285,10 @@ def from_array(df: pd.DataFrame, arrays: dict, compression="none"):
     kw = {}
     if compression == "lossless":
         kw["arrayCompression"] = [(p, list(a)) for p, a in LOSSLESS]
+    if array_compression is not None:
+        if compression != "none":
+            raise ValueError(f"array_compression is given as is: compression must be 'none', not {compression!r}")
+        kw["arrayCompression"] = array_compression
     if arrays.get("aliases"):
         kw["aliasArray"] = arrays["aliases"]
     before = sa.show
