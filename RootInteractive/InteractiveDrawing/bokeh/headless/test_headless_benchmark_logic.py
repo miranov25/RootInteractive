@@ -11,11 +11,15 @@ moves, one slow move among 4 (C4), the pages of a run (C8), baselines only of th
 """
 import hashlib
 import math
+import re
 import subprocess
+from pathlib import Path
 
+import numpy as np
 import pytest
 
 from .dashboards import benchmark_interaction as bi
+from .dashboards import benchmark_pages as bp
 
 pytestmark = [pytest.mark.layer("unit"), pytest.mark.backend("python"), pytest.mark.headless_unit]
 
@@ -300,3 +304,147 @@ def test_a_complete_run_measured_every_expected_page_and_size(monkeypatch):
     assert ("chromium", "N", 100_000, "move") in want and ("node", "N", 50_000, "first") in want   # N since stage 2
     assert len(want) == 3 * 2 * 3 + 3 * 1 * 2
     assert not any(c == "G" for _, c, _, _ in bi.expected_results(["G"], [10_000_000], []))   # G skipped at 10^7
+
+
+# ------------------------------------------- PHASE_5_3 stage 2, step 3, part 12: N's numbers, the data compressed
+# The Architect's decisions of 2026-12-07: the pages may send their data compressed, as on his real pages (about one
+# byte per value): G, P and N every float column relative 8 bits; the template T its four variables A, B, C, D in
+# absolute steps of their range / 256, the products and the weights relative 8 bits. Integer columns are never
+# rounded (RootInteractive's rule since PHASE_5 Batch 2A).
+RELATIVE8 = [("relative", 8), ("code", 0), ("zip", 0), ("base64", 0)]
+LOSSLESS = [("code", 0), ("zip", 0), ("base64", 0)]
+
+
+def _first_rule(rules, column):
+    """The actions RootInteractive's compressCDSPipe gives a column: those of the first rule whose regular expression
+    matches its name (re.match); None if no rule matches (the column would not be sent)."""
+    for regex, actions in rules:
+        if re.match(regex, column):
+            return list(actions)
+    return None
+
+
+def test_the_numbers_of_every_grid_page_are_checked():
+    # part 11 measured N but compared only G's and P's numbers with numpy: the check named the two cases
+    assert bi.NUMBER_CHECKED == ("G", "P", "N")
+    src = (Path(__file__).parent / "test_headless_benchmark_interaction.py").read_text(encoding="utf-8")
+    call = src.index("bad = _check_numbers(")
+    guard = src[src.rindex("\n", 0, src.rindex("if ", 0, call)):call]
+    assert "if case in bi.NUMBER_CHECKED:" in guard, guard
+
+
+def test_the_self_checks_run_at_a_small_size_at_every_level():
+    # at the 10^7 level the self-checks loaded the template at 10^7 rows (1.47 GB, more than the browser can read)
+    assert bi.SELF_CHECK_ROWS == min(bi.LEVELS["fast"])
+    src = (Path(__file__).parent / "test_headless_benchmark_interaction.py").read_text(encoding="utf-8")
+    body = src[src.index("def test_self_checks_the_benchmark_can_fail"):]
+    assert "rows = min(min(ROWS), bi.SELF_CHECK_ROWS)" in body[:body.index("_open_shown(")]
+
+
+def test_the_compression_option(monkeypatch):
+    monkeypatch.delenv("RI_BENCHMARK_COMPRESSION", raising=False)
+    assert bi.compression() == "none" and bi.method() == bi.METHOD      # the default: as before, same baselines
+    monkeypatch.setenv("RI_BENCHMARK_COMPRESSION", "lossy8")
+    assert bi.compression() == "lossy8"
+    assert bi.method().startswith(bi.METHOD) and bi.method() != bi.METHOD and "lossy8" in bi.method()
+    monkeypatch.setenv("RI_BENCHMARK_COMPRESSION", "zip")
+    with pytest.raises(ValueError, match="RI_BENCHMARK_COMPRESSION"):
+        bi.compression()
+
+
+def test_a_compressed_run_never_uses_the_baselines_of_an_uncompressed_one(tmp_path, monkeypatch):
+    monkeypatch.setenv("RI_BENCHMARK_COMPRESSION", "lossy8")
+    f = tmp_path / "r.tsv"
+    common = {"backend": "chromium", "case": "P", "rows": 200000, "measurement": "move", "machine": "alma2",
+              "status": "VALID", "n": 4, "run_status": "COMPLETE", "baseline": "yes", "median_ms": 10.0}
+    bi.append([{**common, "date": "1", "commit": "aaa", "method": bi.METHOD},
+               {**common, "date": "2", "commit": "bbb", "method": bi.method()}], f)
+    assert bi.baselines(bi.read(f), "alma2", "chromium", "P", 200000, "move", bi.method())["first"]["commit"] == "bbb"
+    assert bi.baselines(bi.read(f), "alma2", "chromium", "P", 200000, "move")["latest"]["commit"] == "aaa"
+    src = (Path(__file__).parent / "test_headless_benchmark_interaction.py").read_text(encoding="utf-8")
+    assert "bi.METHOD" not in src            # the run writes, prints and looks up its own method
+
+
+@pytest.mark.parametrize("case", ["G", "P", "N"])
+def test_the_grid_pages_send_every_float_column_relative_8_bits(case):
+    assert bp.array_compression(case, "none") is None
+    rules = bp.array_compression(case, "lossy8")
+    for column in ["fFt0Occ", "qMaxExpR0", "fCutVar", "fHadronicRate", "aTgl", "mdEdxExp", "w_3_4", "cell"]:
+        assert _first_rule(rules, column) == RELATIVE8, column
+
+
+def test_the_template_sends_its_variables_in_absolute_steps_and_products_and_weights_relative():
+    from .dashboards import invariance_dashboards as inv
+    df = inv.weights_table(2000)
+    assert bp.array_compression("T", "none", df) is None
+    rules = bp.array_compression("T", "lossy8", df)
+    for c in "ABCD":
+        step = (float(df[c].max()) - float(df[c].min())) / 256
+        assert step > 0 and _first_rule(rules, c) == [("delta", step)] + LOSSLESS, c
+    for c in ["A*B", "B*A", "A+B", "B+A", "W", "W1", "W2", "Wsel", "A>8", "A<=8"]:
+        assert _first_rule(rules, c) == RELATIVE8, c
+    for c in ["cat", "cat.factor()", "DDC.factor()", "DDC", "AB", "Wx"]:
+        assert _first_rule(rules, c) == LOSSLESS, c
+    with pytest.raises(ValueError, match="compression"):
+        bp.array_compression("T", "lossy4", df)
+
+
+def test_the_numbers_are_checked_against_the_values_the_page_receives():
+    from RootInteractive.Tools.compressArray import roundRelativeBinary
+    df = bp.add_weights(bp.grid_table(3000))
+    assert bp.grid_table_as_sent(df, "none") is df
+    sent = bp.grid_table_as_sent(df, "lossy8")
+    assert list(sent.columns) == list(df.columns)
+    for c in df.columns:
+        a, b = df[c].to_numpy(), sent[c].to_numpy()
+        if a.dtype.kind == "f":
+            assert b.dtype == a.dtype and np.array_equal(b, roundRelativeBinary(a, 8)), c
+            assert not np.array_equal(a, b), c                    # really rounded
+        else:                                                     # codes and 0/1 weights: never rounded
+            assert np.array_equal(a, b), c
+    assert np.array_equal(df["fCutVar"].to_numpy(), bp.grid_table(3000)["fCutVar"].to_numpy())   # input untouched
+
+
+def _sent_columns(page):
+    """{column: actionArray} of every compressed column of the page's document (Bokeh's JSON in the page)."""
+    import html as html_
+    import json
+    text = page.read_text(encoding="utf-8")
+    m = re.search(r'<script type="application/json" id="[^"]*">\s*(.*?)\s*</script>', text, re.S)
+    found = {}
+
+    def walk(o):
+        if isinstance(o, dict):
+            if o.get("name") == "CDSCompress" and "attributes" in o:
+                data = o["attributes"].get("inputData")
+                entries = data.get("entries") if isinstance(data, dict) and "entries" in data else (data or {}).items()
+                for k, v in entries:
+                    acts = v["entries"] if isinstance(v, dict) and "entries" in v else v.items()
+                    acts = dict(acts)["actionArray"]
+                    found[k] = [tuple(a) if isinstance(a, list) else a for a in acts]
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+    walk(json.loads(html_.unescape(m.group(1))))
+    return found
+
+
+@pytest.mark.parametrize("case", ["G", "N", "T"])
+def test_a_compressed_page_sends_each_column_as_decided(case, tmp_path):
+    info = bp.build_page(case, tmp_path / f"{case}.html", 3000, compression="lossy8")
+    assert info["compression"] == "lossy8"
+    sent = _sent_columns(tmp_path / f"{case}.html")
+    assert sent, "no compressed column on the page"
+    from .dashboards import invariance_dashboards as inv
+    rules = bp.array_compression(case, "lossy8", inv.weights_table(3000) if case == "T" else None)
+    for column, actions in sent.items():
+        want = [tuple(a) for a in _first_rule(rules, column)]
+        if column in ("cat", "cat.factor()", "DDC.factor()") or column.startswith("w_"):
+            want = [a for a in want if a[0] != "relative"]        # integers: never rounded (Batch 2A, B7)
+        assert actions == want, (column, actions)
+    if case == "T":
+        assert {"A", "B", "C", "D", "A*B", "W", "Wsel"} <= set(sent)
+    else:
+        assert {"fFt0Occ", "qMaxExpR0", "fCutVar"} <= set(sent)
