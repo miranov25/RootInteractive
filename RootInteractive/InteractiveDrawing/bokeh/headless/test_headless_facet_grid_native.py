@@ -579,9 +579,11 @@ def _by_cell_group(ref, grid):
 def test_n6_old_way_against_new_way(node_session, tmp_path):
     """N6 (C-V4-8): the same rows built both ways, with the same given ranges. First today's way against the group 7
     oracle (entries, mean, std with n; the median is reported, see below); then the new way against dfdraw's
-    statistics (std with n - 1); then, as a strict extra check, entries and mean of the two ways equal to the last
-    bit: the rows of a bin are visited in the same order and today's 0-weights add exactly zero (HistoNdProfile.ts,
-    the running mean). std is not compared between the ways: today's uses n, the grid's n - 1 (decision A1)."""
+    statistics (std with n - 1); then, as an extra check, the entries of the two ways exactly equal and their means
+    equal within the scientific tolerance (assert_close). Until the review of step 2 the means were compared to the
+    last bit; the grid's mean is now sum v / n, as dfdraw and numpy (finding C1), and today's grid keeps its running
+    mean, so the last bits may differ (the Architect's decision of 2026-12-07). std is not compared between the
+    ways: today's uses n, the grid's n - 1 (decision A1)."""
     df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
     old_df = F.add_weights(df, g)
     F.node_open(node_session, F.write_json(F.from_array(old_df, F.old_arrays(g)), tmp_path / "old.json"))
@@ -596,10 +598,9 @@ def test_n6_old_way_against_new_way(node_session, tmp_path):
     _assert_projection(new, F.dfdraw_profile(df, g), "new way")
     new_by = _by_cell_group(new, g)
     for key in old:
-        for stat in ("entries", "mean"):
-            a, b = old[key][stat], new_by[key][stat]
-            same = np.array_equal(a.view(np.int64), b.view(np.int64)) or np.array_equal(a, b, equal_nan=True)
-            assert same, f"old and new way differ in the last bit: {key} {stat}: {a - b}"
+        a, b = old[key]["entries"], new_by[key]["entries"]
+        assert np.array_equal(a, b, equal_nan=True), f"old and new way differ in the entries: {key}: {a - b}"
+        F.assert_close(new_by[key]["mean"], old[key]["mean"], f"old and new way, the mean of {key}")
 
 
 @_node()
@@ -1588,8 +1589,9 @@ def test_b9_the_same_lines_as_today(headless_session, tmp_path, stat):
     """B9 (stage 0 re-review C7; C-V4-4, C-S1-05): today's grid G and the native grid N on the same rows and ranges,
     both drawing `stat` as lines. Today's 80 lines are read first and equal the oracle (this part runs today). Then
     N must have exactly the 80 named lines E[r,c]:k, no more and no fewer, before any is compared: the means equal
-    G's drawn values to the last bit, the medians equal dfdraw's ("linear"; today's grid draws another median, see
-    N6); same colours per group. Compared on the drawn arrays, not on pixels (stage 0: pixels differ between
+    G's drawn values within the scientific tolerance (the last bit until the review of step 2: finding C1 and the
+    Architect's decision of 2026-12-07, see N6), the medians equal dfdraw's ("linear"; today's grid draws another
+    median, see N6); same colours per group. Compared on the drawn arrays, not on pixels (stage 0: pixels differ between
     paints)."""
     df, g = _table(ROWS_SMALL), F.GRIDS["16x5"]
     ref = F.oracle(df, g)
@@ -1623,7 +1625,7 @@ def test_b9_the_same_lines_as_today(headless_session, tmp_path, stat):
                                           err_msg=f"X of {(r, c, k)} (review F8)")
             assert v["color"] == F.CATEGORY10[k], (r, c, k, v["color"])
             if stat == "mean":
-                assert np.array_equal(v["y"], o, equal_nan=True), (r, c, k)
+                F.assert_close(v["y"], o, f"mean {(r, c, k)} against today's grid")
             else:
                 F.assert_close(v["y"], medians[(r * 4 + c, k)]["quantile_0"], f"median {(r, c, k)}")
         assert not errors, errors
