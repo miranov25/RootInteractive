@@ -37,7 +37,7 @@ CASES = {"G": "today's grid, 16 cells x 5 groups, one histogram per cell",
          "T": "the template with weights (Group 7 dashboard D2)",
          "TXY": "the template with weights, its 2-D histogram tab histoXY",
          "TXYZ": "the template with weights, its 3-D histogram tab histoXYZ",
-         "N": "the new way, one 4-dimension histogram (stage 2)"}
+         "N": "the new way: one histogram for the whole grid (Y, X, two facet axes, one group axis), stage 2"}
 
 
 def grid_table(rows: int, seed: int = SEED) -> pd.DataFrame:
@@ -117,8 +117,16 @@ def build_page(case: str, output: Path, rows: int) -> dict:
         from .invariance_dashboards import build_template_page
         manifest = build_template_page(output, rows=rows, weights=True)
         return {"rows": rows, "table": manifest["table_sha256"][:16], "page_bytes": output.stat().st_size}
+    if case == "N":
+        # PHASE_5_3 stage 2 (step 3): the native grid of the stage 1 tests, on G's table and with G's slider, drawing
+        # the mean as G does, with dfdraw's statistics (its exact median is computed too, as on a real page)
+        from . import facet_grid_native as F
+        df = grid_table(rows)
+        obj = F.from_array(df, F.native_arrays(F.GRIDS["16x5"], y_stat="mean"))
+        F.write_html(obj, output, title=f"interaction benchmark {case}: {CASES[case]}")
+        return {"rows": rows, "table": table_digest(df), "page_bytes": output.stat().st_size}
     if case not in ("G", "P"):
-        raise ValueError(f"no page for case {case!r} before PHASE_5_3 stage 2")
+        raise ValueError(f"no page for case {case!r}")
     df = grid_table(rows)
     if case == "G":
         add_weights(df)
@@ -132,12 +140,17 @@ def build_page(case: str, output: Path, rows: int) -> dict:
 
 
 def expected_profiles(case: str, df: pd.DataFrame, cut) -> dict:
-    """numpy's profile means of G or P (table `df` = grid_table(rows)) after the cut `cut` = (low, high) on fCutVar:
-    {(cell, group): means by X bin} for G, {(None, None): means} for P. Mean over the selected float32 values in
+    """numpy's profile means of G, P or N (table `df` = grid_table(rows)) after the cut `cut` = (low, high) on fCutVar:
+    {(cell, group): means by X bin} for G, {(None, None): means} for P, {("N", None): the whole mean column} for N. Mean over the selected float32 values in
     float64; NaN for an empty bin. The rule at the cut's ends is RootInteractive's range filter: low <= v <= high,
     compared in float64 as in the browser (numpy would round the bound to float32 against a float32 column)."""
     v = df[CUT].to_numpy().astype(np.float64)
     sel = (v >= cut[0]) & (v <= cut[1])
+    if case == "N":
+        # N: the one profile's mean column (X fastest, then the two facet axes, then the group axis), from the group 7
+        # oracle on the selected rows; rows outside N's Y range [0.5, 1.5] are in no bin, as on the page
+        from . import facet_grid_native as F
+        return {("N", None): np.asarray(F.oracle(df, F.GRIDS["16x5"], mask=sel)["mean"], float)}
     x = df["fFt0Occ"].to_numpy()[sel].astype(np.float64)
     y = df["qMaxExpR0"].to_numpy()[sel].astype(np.float64)
     xb = np.clip(np.floor((x - X_RANGE[0]) / (X_RANGE[1] - X_RANGE[0]) * NBINS_X).astype(np.int64), 0, NBINS_X - 1)

@@ -127,11 +127,18 @@ def _same(a, b) -> bool:
 
 
 def _check_numbers(case, rows, page, cut):
-    """Review condition C5: after a move, every profile of G or P equals numpy on the selected rows."""
+    """Review condition C5: after a move, every profile of G, P or N equals numpy on the selected rows."""
     got = page.evaluate(bi.PROFILE_MEANS_JS)
     want = bp.expected_profiles(case, _table(rows), cut)
     bad = []
     for (c, g), means in want.items():
+        if c == "N":                    # N: the one profile hGrid_0, its whole mean column
+            name = "hGrid_0"
+            drawn = np.asarray(got[name], float)
+            ok = np.isclose(drawn, means, rtol=1e-9, atol=1e-12) | (np.isnan(drawn) & np.isnan(means))
+            if not ok.all():
+                bad.append((name, None, np.flatnonzero(~ok)[:3].tolist()))
+            continue
         name = "h_1" if c is None else f"h{c}_1"
         arr = np.asarray(got[name], float)
         drawn = arr if c is None else arr[g * bp.NBINS_X:(g + 1) * bp.NBINS_X]

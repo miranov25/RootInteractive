@@ -178,10 +178,11 @@ def test_a_results_file_of_the_first_runs_is_rewritten_with_the_new_columns(tmp_
 
 
 def test_the_pages_of_a_run(monkeypatch):
-    # review C8: at 10^7 rows today's grid only when named; N only from stage 2
+    # review C8: at 10^7 rows today's grid only when named; N at every size since PHASE_5_3 stage 2 (step 3)
     monkeypatch.delenv("RI_BENCHMARK_CASES", raising=False)
     assert bi.case_skip("G", 1_000_000) is None and bi.case_skip("TXYZ", 10_000_000) is None
-    assert "RI_BENCHMARK_CASES" in bi.case_skip("G", 10_000_000) and "stage 2" in bi.case_skip("N", 50_000)
+    assert "RI_BENCHMARK_CASES" in bi.case_skip("G", 10_000_000)
+    assert bi.case_skip("N", 50_000) is None and bi.case_skip("N", 10_000_000) is None
     monkeypatch.setenv("RI_BENCHMARK_CASES", "G,TXY")
     assert bi.case_skip("G", 10_000_000) is None and bi.case_skip("P", 50_000).startswith("not among")
 
@@ -296,6 +297,6 @@ def test_a_complete_run_measured_every_expected_page_and_size(monkeypatch):
     want = bi.expected_results(["G", "P", "N"], [50_000, 100_000], [50_000])
     assert ("chromium", "G", 100_000, "move") in want and ("node", "P", 50_000, "first") in want
     assert ("node", "G", 100_000, "move") not in want                         # Node only at its sizes
-    assert not any(c == "N" for _, c, _, _ in want)                           # N is skipped before stage 2
-    assert len(want) == 2 * 2 * 3 + 2 * 1 * 2
+    assert ("chromium", "N", 100_000, "move") in want and ("node", "N", 50_000, "first") in want   # N since stage 2
+    assert len(want) == 3 * 2 * 3 + 3 * 1 * 2
     assert not any(c == "G" for _, c, _, _ in bi.expected_results(["G"], [10_000_000], []))   # G skipped at 10^7

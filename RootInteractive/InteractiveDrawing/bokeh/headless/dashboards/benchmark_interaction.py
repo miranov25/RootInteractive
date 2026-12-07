@@ -322,10 +322,9 @@ def node_sizes() -> list:
 
 def case_skip(case: str, rows: int):
     """The reason a page is not measured at this size, or None. RI_BENCHMARK_CASES (comma separated) names the pages
-    of a run; without it, today's grid is left out at 10^7 rows (review C8: about 450 bytes per row in histograms)."""
+    of a run; without it, today's grid is left out at 10^7 rows (review C8: about 450 bytes per row in histograms).
+    The new way N is measured since PHASE_5_3 stage 2 (step 3)."""
     given = os.environ.get("RI_BENCHMARK_CASES")
-    if case == "N":
-        return "the new way (one 4-dimension histogram) exists only from PHASE_5_3 stage 2"
     if given and case not in [c.strip() for c in given.split(",")]:
         return f"not among RI_BENCHMARK_CASES={given}"
     if not given and case == "G" and rows >= TARGET_ROWS:
