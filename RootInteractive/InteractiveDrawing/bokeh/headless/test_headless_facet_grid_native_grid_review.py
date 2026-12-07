@@ -32,7 +32,7 @@ import pandas as pd
 import pytest
 
 from .dashboards import facet_grid_native as F
-from .test_headless_facet_grid_native import (CURVE_SET_JS, GROUP_SET_JS, ROWS, ROWS_SMALL, STRICT, UNIT, _check_visibility,
+from .test_headless_facet_grid_native import (CURVE_SET_JS, GROUP_SET_JS, ROWS, ROWS_SMALL, UNIT, _check_visibility,
                                               _lines, _native, _node, _probes, _read_projection, _set_range, _table,
                                               known_defect)
 from .test_headless_facet_grid_native_profile_review import TINY, _profile, _tiny_arrays
@@ -60,7 +60,7 @@ def _exact_mean(y, w):
 
 
 @_node()
-@pytest.mark.parametrize("case", [pytest.param("large values that cancel", marks=pytest.mark.xfail(**STRICT)),
+@pytest.mark.parametrize("case", ["large values that cancel",
                                   "ordinary", "a 0/1 selection"])
 def test_c1_the_unweighted_mean_is_the_sum_over_n(node_session, tmp_path, case):
     """C1: one cell (Y in one bin of the given range, X in one bin); the mean of the series against the exact mean
@@ -111,7 +111,6 @@ C2_CASES = {
 
 
 @UNIT
-@pytest.mark.xfail(**STRICT)
 @pytest.mark.parametrize("case", list(C2_CASES))
 def test_c2_the_headings_and_the_legend_name_the_bins_the_browser_uses(case):
     """C2: the column headings (the facet variable) and the legend (the groups) of a grid whose ranges the browser
@@ -145,7 +144,6 @@ def test_c2_the_rows_of_a_widened_range_are_in_the_bins_the_labels_name(node_ses
 
 
 @UNIT
-@pytest.mark.xfail(**STRICT)
 def test_c2_a_reversed_range_is_refused_by_name():
     """C2: a facet range whose ends are reversed is refused by name (the browser refuses it too, when drawing)."""
     err = F.build_error(_table(2000), F.native_arrays(_c2_grid([10, 5], [40, 100])))
@@ -187,7 +185,6 @@ C3_BUILDS = {
 
 
 @UNIT
-@pytest.mark.xfail(**STRICT)
 @pytest.mark.parametrize("case", list(C3_REFUSED))
 def test_c3_a_wrong_number_of_bins_is_refused_by_name(case):
     """C3: 0, 2.5 and -3 bins on a facet axis; a slider of X bins whose range reaches 2000 (6400 dense bins at its
@@ -206,7 +203,6 @@ def test_c3_positive_controls_build(case):
 
 # ============================================================================== C4: one parameter, two roles
 @UNIT
-@pytest.mark.xfail(**STRICT)
 def test_c4_the_curves_parameter_cannot_be_their_show_control():
     """C4: curve_shown names "curves", the profile's own list of curves (its weights): hiding a curve would remove it
     from the computation. Refused by name. (The pages with separate parameters build: W7, N12.)"""
@@ -249,7 +245,6 @@ C5_REFUSED = {
 
 
 @UNIT
-@pytest.mark.xfail(**STRICT)
 @pytest.mark.parametrize("case", list(C5_REFUSED))
 def test_c5_what_the_grid_does_not_draw_is_refused_by_name(case):
     """C5: a grid needs facet_by and group_by (a group-only entry failed with an IndexError; a facet-only one drew
@@ -275,7 +270,6 @@ MARKERS_JS = r"""([name]) => {
 
 
 @_node()
-@pytest.mark.xfail(**STRICT)
 def test_c5_a_scatter_grid_draws_one_marker_shape_per_curve(node_session, tmp_path):
     """C5 (proposal section 4.4): the scatter grid with two curves has the 160 named renderers, each a Scatter glyph
     of its group's colour and its curve's marker (circle, square), drawing the same points as the line grid."""
@@ -310,7 +304,6 @@ EVENTS_READ_JS = r"""() => { const v = Object.values(window.__events);
 
 
 @_node()
-@pytest.mark.xfail(**STRICT)
 @pytest.mark.parametrize("curves,n", [(None, 80), (CURVES, 160)], ids=["no curves", "two curves"])
 def test_g1_one_selection_change_reaches_each_line_once(node_session, tmp_path, curves, n):
     """G1: after the page is drawn, one change of the selection (fCutVar 0.2 to 0.7) reaches the table of each of the

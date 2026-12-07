@@ -45,6 +45,7 @@ from RootInteractive.InteractiveDrawing.bokeh.OrtFunction import OrtFunction
 import numpy as np
 import pandas as pd
 import re
+import math
 import ast
 from RootInteractive.InteractiveDrawing.bokeh.compileVarName import ColumnEvaluator
 from bokeh.palettes import all_palettes
@@ -685,8 +686,15 @@ def buildFacetGrid(description, widgetArray, widgetDict):
 
 # PHASE_5_3 stage 2: the facet grid drawn from one histogram (proposal v0.9, section 4)
 FACET_ENTRY_KEYS = ("facet_by", "group_by", "group_labels", "group_colors", "group_shown", "curve_shown")
+# the other options a grid entry may give, each used by the grid (review of step 2, finding C5: any other option of
+# the entry is refused by name instead of being ignored)
+GRID_ENTRY_KEYS = FACET_ENTRY_KEYS + ("source", "name", "filter", "facetGrid", "visualization_type", "size",
+                                      "plot_width", "tools", "x_axis_type", "y_axis_type")
+GRID_TYPES = ("line", "scatter")
 # one dash per curve (section 4.4: two curves never share one); Bokeh's named dashes, then dash patterns
 CURVE_DASHES = ["solid", "dashed", "dotted", "dotdash", "dashdot", [10, 3], [2, 6], [12, 4, 2, 4, 2, 4]]
+# a scatter grid (section 4.4, finding C5): one marker per curve, as many as dashes
+CURVE_MARKERS = ["circle", "square", "triangle", "diamond", "inverted_triangle", "star", "hex", "plus"]
 MAX_DENSE_BINS = 10 ** 6
 
 
@@ -703,14 +711,63 @@ def _facetNames(entry, key):
     return names
 
 
-def _binEdges(lo, hi, n):
-    return np.linspace(float(lo), float(hi), int(n) + 1)
+def _edgesIncrease(lo, hi, n):
+    """HistogramBinEdges.ts edgesIncrease: whether lo + i * (hi - lo) / n, i = 1 ... n - 1, and hi increase strictly."""
+    step = (hi - lo) / n
+    if not step > 0:
+        return False
+    previous = lo
+    for i in range(1, n + 1):
+        edge = hi if i == n else lo + i * step
+        if not edge > previous:
+            return False
+        previous = edge
+    return True
 
 
-def _intervalLabel(edges, b):
-    """The bin interval [low, high), the last one closed [low, high]."""
-    close = "]" if b == len(edges) - 2 else ")"
-    return f"[{edges[b]:g}, {edges[b + 1]:g}{close}"
+def _binEdges(lo, hi, n, what):
+    """The edges the histogram uses in the browser (review of step 2, finding C2), so that a heading or a legend
+    label names the rows of its bin: HistogramBinEdges.ts numpyRange (two equal ends: [v - 0.5, v + 0.5]; a range
+    too narrow for strictly increasing edges: its middle +- 0.5), then uniformBinEdges (lo + i * step, the ends
+    pinned). A range that is not finite, not ordered or of infinite width is refused by name."""
+    lo, hi = float(lo), float(hi)
+    if not (math.isfinite(lo) and math.isfinite(hi) and lo <= hi and math.isfinite(hi - lo)):
+        raise ValueError(f"{what}: the range [{lo}, {hi}] must be finite and ordered, with a finite width")
+    if lo == hi:
+        lo, hi = lo - 0.5, hi + 0.5
+    elif not _edgesIncrease(lo, hi, n):
+        middle = lo + (hi - lo) / 2
+        lo, hi = middle - 0.5, middle + 0.5
+    step = (hi - lo) / n
+    edges = [lo + i * step for i in range(n + 1)]
+    edges[0], edges[n] = lo, hi
+    return edges
+
+
+def _edgeTexts(edges):
+    """The edges as texts with the fewest significant digits (at least 6) such that each text, read as a number, is
+    within a thousandth of a bin width of its edge (finding C2: with 6 digits the edges of [1000000, 1000001] all read
+    1e+06; 1000000.25 must not read 1000000.2). Ordinary edges keep their short form (52, 1.7)."""
+    width = min(b - a for a, b in zip(edges[:-1], edges[1:]))
+    for digits in range(6, 18):
+        texts = [f"{e:.{digits}g}" for e in edges]
+        if all(abs(float(t) - e) <= 1e-3 * width for t, e in zip(texts, edges)) and len(set(texts)) == len(texts):
+            return texts
+    return [repr(float(e)) for e in edges]
+
+
+def _intervalLabel(texts, b):
+    """The bin interval [low, high), the last one closed [low, high]; `texts` are the edges as _edgeTexts gives them."""
+    close = "]" if b == len(texts) - 2 else ")"
+    return f"[{texts[b]}, {texts[b + 1]}{close}"
+
+
+def _binCount(value, what):
+    """A number of bins: a positive whole number (finding C3: 0, -3 and 2.5 were accepted or failed without a name)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating)) or \
+            not math.isfinite(float(value)) or not float(value).is_integer() or value < 1:
+        raise ValueError(f"{what}: the number of bins must be a positive whole number; got {value!r}")
+    return int(value)
 
 
 def _shownValues(paramDict, key, name, allowed, what):
@@ -735,6 +792,17 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict):
     before the page is written; each wrong description is refused with a ValueError that names the wrong key,
     variable or value. Returns the grid's description: the projection, its histogram, X, the facet and group axes
     (histogram axis numbers) with their numbers of bins and edges, and the weight series (curves)."""
+    # finding C5: an option of the entry's own description that the grid does not use is refused by name; the
+    # options of a group of figures (a dict alone in the figure array) are not checked, they serve other figures too
+    own = variables[-1] if isinstance(variables[-1], dict) else {}
+    unused = [k for k in own if k not in GRID_ENTRY_KEYS]
+    if unused:
+        raise ValueError(f"facet_by / group_by: the grid does not use the option(s) {unused}; a grid entry accepts "
+                         f"{list(GRID_ENTRY_KEYS)}")
+    vtype = entry.get("visualization_type")
+    if vtype is not None and vtype not in GRID_TYPES:
+        raise ValueError(f"facet_by / group_by: visualization_type {vtype!r}; a grid draws {list(GRID_TYPES)} (lines "
+                         f"when not given)")
     for key in entry:
         if key in ("group_labels", "group_colors") and entry[key] is not None and not isinstance(entry[key], list):
             raise ValueError(f"{key} must be a list, one per group; got {entry[key]!r}")
@@ -757,8 +825,14 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict):
         raise ValueError(f"facet_by / group_by: X must be bin_center_j of an axis of {hist_name!r} other than the "
                          f"profile's axis {y_axis}; got {x_names[0]!r}")
     x_axis = int(m.group(1))
-    facets = _facetNames(entry, "facet_by") if entry.get("facet_by") is not None else []
-    groups = _facetNames(entry, "group_by") if entry.get("group_by") is not None else []
+    # finding C5: both are required (proposal section 4.9: one or two variables each); a group-only entry failed
+    # with an IndexError
+    for key in ("facet_by", "group_by"):
+        if entry.get(key) is None:
+            raise ValueError(f"facet_by / group_by: {key} is missing; a grid names one or two facet variables "
+                             f"(facet_by) and one or two group variables (group_by)")
+    facets = _facetNames(entry, "facet_by")
+    groups = _facetNames(entry, "group_by")
     for key, names in (("facet_by", facets), ("group_by", groups)):
         for v in names:
             if v not in hvars:
@@ -790,12 +864,23 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict):
             raise ValueError(f"facet_by / group_by: the axis {v!r} of {hist_name!r} has no given range ({r!r}); every "
                              f"axis of a grid's histogram needs one")
         n = nbins[j] if isinstance(nbins, list) else nbins
+        what = f"facet_by / group_by: the axis {v!r} of {hist_name!r}"
         if isinstance(n, str):
             if j not in (x_axis, y_axis):
                 raise ValueError(f"facet_by / group_by: nbins of the axis {v!r} is the parameter {n!r}; a facet or "
                                  f"group axis has a fixed number of bins (a live number is accepted for X and Y)")
-            n = max([paramDict[n]["value"]] + list(paramDict[n].get("options") or []))
-        dense *= int(n)
+            # finding C3: every number the control can reach, its range's ends included, counts for the limit
+            param = paramDict[n]
+            reach = [param["value"]] + list(param.get("options") or [])
+            if param.get("range") is not None:
+                reach += list(param["range"])
+            elif not param.get("options"):
+                raise ValueError(f"{what}: nbins is the parameter {n!r}, which has neither options nor a range; the grid "
+                                 f"needs to know the largest number of bins it can reach")
+            n = max(_binCount(x, f"{what} (parameter {n!r})") for x in reach)
+        else:
+            n = _binCount(n, what)
+        dense *= n
     if dense > MAX_DENSE_BINS:
         raise ValueError(f"facet_by / group_by: the histogram {hist_name!r} has {dense} dense bins (the product of its "
                          f"numbers of bins); at most {MAX_DENSE_BINS} bins are accepted")
@@ -819,7 +904,8 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict):
         for v in names:
             j = hvars.index(v)
             n = int(nbins[j] if isinstance(nbins, list) else nbins)
-            out.append({"name": v, "axis": j, "nbins": n, "edges": _binEdges(ranges[j][0], ranges[j][1], n)})
+            edges = _binEdges(ranges[j][0], ranges[j][1], n, f"facet_by / group_by: the axis {v!r} of {hist_name!r}")
+            out.append({"name": v, "axis": j, "nbins": n, "edges": edges, "texts": _edgeTexts(edges)})
         return out
 
     facet_axes, group_axes = axes_of(facets), axes_of(groups)
@@ -832,6 +918,13 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict):
         series = [str(w) for w in paramDict[weights]["value"]]
     else:
         series = [str(weights)]
+    # finding C4: the list of curves is what the profile computes; a show/hide control on the same parameter would
+    # remove a hidden curve from the computation
+    for key in ("group_shown", "curve_shown"):
+        if isinstance(weights, str) and entry.get(key) == weights:
+            raise ValueError(f"{key}: the parameter {weights!r} is also the profile's list of curves (weights); the "
+                             f"show/hide control needs a parameter of its own, so that hiding a curve does not remove "
+                             f"it from the computation")
     shown_groups = set(str(k) for k in range(n_groups))
     if entry.get("group_shown") is not None:
         shown_groups = _shownValues(paramDict, "group_shown", entry["group_shown"], range(n_groups), "groups")
@@ -862,6 +955,8 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
     - Group k has Category10 colour k (group_colors overrides), curve v its own dash; one legend for the grid: the
       group labels (group_labels, by default the bin interval) then the curve labels.
     - group_shown and curve_shown name list parameters; they change only the lines' visibility.
+    - visualization_type "scatter" (review of step 2, finding C5): markers instead of lines, the group's colour and one
+      marker shape per curve (CURVE_MARKERS); the legend shows the curves by their marker.
     Returns the grid (GridBox) and the memoized columns."""
     from bokeh.models import LegendItem
     desc = checkFacetGridEntry(variables, entry, cdsDict, paramDict)
@@ -904,7 +999,12 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
         if group_axes else [()]
     palette = entry.get("group_colors") or list(all_palettes["Category10"][10])
     group_labels = entry.get("group_labels") or [
-        ", ".join(_intervalLabel(a["edges"], b) for a, b in zip(group_axes, gb)) or y_name for gb in group_bins]
+        ", ".join(_intervalLabel(a["texts"], b) for a, b in zip(group_axes, gb)) or y_name for gb in group_bins]
+    # finding C5: a scatter grid draws markers, the marker telling the curves apart (section 4.4); else lines
+    scatter = entry.get("visualization_type") == "scatter"
+    size = entry.get("size", 2)
+    if isinstance(size, str) and size in paramDict:
+        size = paramDict[size]["value"]
     width, height = options.get("plot_width", 600), (entry.get("facetGrid") or {}).get("plot_height") or 200
     figures, renderers = {}, []
     for (r, c) in cells:
@@ -923,9 +1023,14 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
             for v, w in enumerate(series):
                 line_name = f"{name}[{r},{c}]:{k}" + (f":{v}" if with_curves else "")
                 line_rows = narrow(group_rows, "weights", w, f"{line_name} rows") if with_curves else group_rows
-                renderer = fig.line(x=x_name, y=y_name, source=line_rows, line_color=palette[k % len(palette)],
-                                    line_dash=CURVE_DASHES[v], line_width=2, name=line_name,
-                                    visible=str(k) in desc["shown_groups"] and w in desc["shown_curves"])
+                shown = str(k) in desc["shown_groups"] and w in desc["shown_curves"]
+                if scatter:
+                    renderer = fig.scatter(x=x_name, y=y_name, source=line_rows, marker=CURVE_MARKERS[v], size=size,
+                                           fill_color=palette[k % len(palette)], line_color=palette[k % len(palette)],
+                                           name=line_name, visible=shown)
+                else:
+                    renderer = fig.line(x=x_name, y=y_name, source=line_rows, line_color=palette[k % len(palette)],
+                                        line_dash=CURVE_DASHES[v], line_width=2, name=line_name, visible=shown)
                 renderer.tags = [{"group": str(k), "curve": w}]
                 renderers.append(renderer)
         figures[(r, c)] = fig
@@ -939,8 +1044,12 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
         items.append(LegendItem(label=str(label), renderers=[r]))
     if with_curves:
         for v, w in enumerate(series):
-            r = first.line(x=x_name, y=y_name, source=empty, line_color="gray", line_dash=CURVE_DASHES[v],
-                           line_width=2)
+            if scatter:
+                r = first.scatter(x=x_name, y=y_name, source=empty, marker=CURVE_MARKERS[v], size=max(size, 6),
+                                  fill_color="gray", line_color="gray")
+            else:
+                r = first.line(x=x_name, y=y_name, source=empty, line_color="gray", line_dash=CURVE_DASHES[v],
+                               line_width=2)
             items.append(LegendItem(label=str(labels.get(w, w)), renderers=[r]))
     first.add_layout(Legend(items=items))
     # the controls: only the lines' visibility changes (section 4.5); a multi-select gives texts
@@ -968,10 +1077,10 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
     grid_desc["cells"] = [[f"{name}[{r},{c}]" for c in range(ncols)] for r in range(nrows)]
     if not any(k in grid_desc for k in ("columnHeadings", "rowHeadings", "cellTitles")) and facet_axes:
         col_axis = facet_axes[-1]
-        grid_desc["columnHeadings"] = [f"{col_axis['name']} {_intervalLabel(col_axis['edges'], b)}"
+        grid_desc["columnHeadings"] = [f"{col_axis['name']} {_intervalLabel(col_axis['texts'], b)}"
                                        for b in range(ncols)]
         if len(facet_axes) == 2:
-            grid_desc["rowHeadings"] = [f"{facet_axes[0]['name']} {_intervalLabel(facet_axes[0]['edges'], b)}"
+            grid_desc["rowHeadings"] = [f"{facet_axes[0]['name']} {_intervalLabel(facet_axes[0]['texts'], b)}"
                                         for b in range(nrows)]
     grid, _ = buildFacetGrid({"facetGrid": grid_desc}, [], {f"{name}[{r},{c}]": f for (r, c), f in figures.items()})
     grid.name = name
