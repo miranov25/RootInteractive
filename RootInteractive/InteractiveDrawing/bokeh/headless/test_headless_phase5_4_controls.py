@@ -18,7 +18,9 @@ the page's own models) and compare the rows each filter keeps with numpy (oracle
 limits come from numpy and SciPy (oracles/slider_limits.py).
 
 THE POPUP CONTRACT these tests fix for stage 1b (proposal 6.1, 6.2; for the review of stage 1a):
-- each control on a column has one Bokeh `Dropdown`, the popup button; a page with one control has one `Dropdown`;
+- each control on a column has one Bokeh `Dropdown` (or a subclass of it, such as a Dropdown made usable by
+  keyboard), the popup button; a page with one control has one; its `name` is "popup:" and the control's name
+  (the option `name`, else the column);
 - its `menu` is a list of (text, value) pairs, the value being the state's short label:
     a column that can have a missing value:  off  +∅  −∅  ¬+∅  ¬−∅  ∅      (six items, texts of 6.1)
     a column Python proves has none:         off  on  ¬                    (three items)
@@ -57,9 +59,9 @@ not computed in the browser.
 
 Today (before stage 1b) most of these fail, each with a message saying what is missing. The ones that pass today
 guard what must not change: the limits of ordinary columns, a column of known limits next to an alias, explicit
-limits, a page-wide value on a page without controls, named layouts. One finding of this part: today the spinner pair
-ignores explicit limits (['spinnerRange', ['b', 0.2, 0.6, 0.01]] starts at the column's own minimum and maximum);
-the tests expect them to be used, as the sliders use them.
+limits, a page-wide value on a page without controls, named layouts, and the spinner pair taking the column's own
+limits even when limits are written (['spinnerRange', ['b', 0.2, 0.6, 0.01]] starts at b's minimum and maximum: the
+Architect uses the spinner pair this way and keeps it, decision of 2026-12-13).
 """
 from __future__ import annotations
 
@@ -401,13 +403,27 @@ def test_t8_invalid_settings_are_refused_by_name(name, options, word, kind):
 
 @UNIT
 @pytest.mark.feature("FILTER.range")
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind", ["range", "slider"])
 @pytest.mark.parametrize("name,limits", BAD_EXPLICIT, ids=[s[0] for s in BAD_EXPLICIT])
 def test_t8_invalid_explicit_limits_are_refused_by_name(name, limits, kind):
     """T8, 6.7: explicit limits or a step that are not finite, not positive or reversed are refused at page build,
     naming the control. (The step given as the fourth number is not used today: the step is the span divided by the
-    bins. Only its validity is tested here.)"""
+    bins. Only its validity is tested here.) The spinner pair is not tested here: it does not use written limits
+    (the next test)."""
     _refused(lambda: _raw_build(_table(), [[kind, ["b", *limits]]]), [_named("b")], f"{kind} on b with explicit {limits}")
+
+
+@UNIT
+@pytest.mark.feature("FILTER.range")
+def test_t8_the_spinner_pair_takes_the_columns_limits_even_when_limits_are_written():
+    """T8 (the Architect's decision of 2026-12-13, kept as today): the spinner pair starts at the column's own finite
+    minimum and maximum, whatever limits are written after the column name; its filter cuts there (holds today)."""
+    df = _table()
+    page = _build(df, [["spinnerRange", ["b", 0.2, 0.6, 0.01]]])
+    got = _shown(page, "b", "spinnerRange")
+    fin = L.finite(df["b"])
+    assert (got["start"], got["end"]) == (float(fin.min()), float(fin.max())), (got["start"], got["end"])
+    assert list(got["filter"]["range"]) == [float(fin.min()), float(fin.max())], got["filter"]["range"]
 
 
 # ------------------------------------------------------------------ sigmaTM against SciPy
@@ -705,11 +721,11 @@ def test_t12_sigma_types_on_an_alias_are_refused_at_page_build(type_, kind):
 
 @UNIT
 @pytest.mark.feature("FILTER.range")
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind", ["range", "slider"])
 def test_t12_explicit_limits_on_an_alias_build(kind):
     """T12, 6.7: with explicit limits a control on an alias builds (also with a sigma type named), and its cut is
-    the given one. This holds today for the range slider and the single slider; the spinner pair ignores explicit
-    limits today (it always takes the column's own limits, and fails on an alias with a sigma type)."""
+    the given one (holds today). The spinner pair does not use written limits (the Architect's decision of
+    2026-12-13)."""
     page = _build(_alias_table(), [[kind, ["al", 12.0, 18.0, 1.0], {"type": "sigma"}]], aliases=[ALIAS])
     lo, hi = _filter(page, "al").range
     if kind == "slider":
@@ -789,7 +805,8 @@ HELPERS = r"""
                        outside: 'outside' in f.properties ? f.outside : null});
   const column = f => Array.from(f.source.get_column(f.field)).map(str);
   const popup = () => {
-    const ds = models.filter(m => m.type === 'Dropdown');
+    // a Bokeh Dropdown or a subclass of it: the models that have both properties of a Dropdown
+    const ds = models.filter(m => m.properties && 'menu' in m.properties && 'split' in m.properties);
     if (ds.length !== 1) throw Error('NO_POPUP ' + ds.length + ' popup buttons');
     return ds[0];
   };
