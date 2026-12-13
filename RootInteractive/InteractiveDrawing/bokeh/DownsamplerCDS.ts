@@ -156,7 +156,17 @@ export class DownsamplerCDS extends ColumnDataSource {
     super.connect_signals()
 
     this.connect(this.selected.change, () => this.update_selection())
-    this.connect(this.source.change, () => {this.invalidate()})
+    // PHASE_5_3 stage 2 (review G1): an active ColumnFilter on this view's own table already passes each change of
+    // the table on (ColumnFilter.mark_dirty_source); hearing the table too would invalidate this view twice per
+    // change, and a chain of such views (the facet grid's lines) twice per level: 2^depth events per line
+    this.connect(this.source.change, () => {
+      // compared by the model's type name: in the page's bundle `instanceof` of the imported class is false for the
+      // registered model (seen in the Node harness)
+      const f = this.filter
+      if(!(f != null && f.type === "ColumnFilter" && f.source === this.source && f.active)){
+        this.invalidate()
+      }
+    })
     if(this.filter != null){
       this.connect(this.filter.change, () => {this.invalidate()})
     }

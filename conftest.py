@@ -230,3 +230,7 @@ def pytest_configure(config):
         "markers",
         "browser_harness: target: the browser engine's harness and fault controls"
     )
+    config.addinivalue_line(
+        "markers",
+        "benchmark_interaction: target: the interaction benchmark - how fast a page answers a slider move (load, first computation, move until drawn again) in Chromium and Node, today's grid, a plain profile and the template with weights, results in test_logs/benchmark_interaction.tsv; runs only as its own target (PHASE_5_3 stage 0)"
+    )

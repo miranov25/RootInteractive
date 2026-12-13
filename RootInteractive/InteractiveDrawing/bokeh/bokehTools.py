@@ -45,6 +45,7 @@ from RootInteractive.InteractiveDrawing.bokeh.OrtFunction import OrtFunction
 import numpy as np
 import pandas as pd
 import re
+import math
 import ast
 from RootInteractive.InteractiveDrawing.bokeh.compileVarName import ColumnEvaluator
 from bokeh.palettes import all_palettes
@@ -269,6 +270,10 @@ def processBokehLayoutArrayRenderers(widgetLayoutDesc, widgetArray: list, widget
             figure.height = optionLocal["plot_height"]
         if isinstance(figure, Plot):
             renderers += [i.data_source for i in figure.renderers if isinstance(i.data_source, DownsamplerCDS)]
+        elif isinstance(figure, GridBox):
+            # PHASE_5_3 stage 2: a facet grid drawn from one histogram takes the place of its figure entry
+            renderers += [i.data_source for c in figure.children if isinstance(c[0], Plot) for i in c[0].renderers
+                          if isinstance(i.data_source, DownsamplerCDS)]
 
     if isHorizontal:
         return row(widgetRows, sizing_mode=options['sizing_mode']), renderers
@@ -677,6 +682,409 @@ def buildFacetGrid(description, widgetArray, widgetDict):
         children.append((_facetText(d["footer"], size="8pt", align="left"), last, 0, 1, ncols + 2))
     cols = ["30px" if d.get("yTitle") else "0px", "30px" if d.get("rowHeadings") is not None else "0px"] + ["1fr"] * ncols
     return GridBox(children=children, cols=cols, sizing_mode=sizing_mode, name="facet_grid"), flat
+
+
+# PHASE_5_3 stage 2: the facet grid drawn from one histogram (proposal v0.9, section 4)
+FACET_ENTRY_KEYS = ("facet_by", "group_by", "group_labels", "group_colors", "group_shown", "curve_shown")
+# the other options a grid entry may give, each used by the grid (review of step 2, finding C5: any other option of
+# the entry is refused by name instead of being ignored)
+GRID_ENTRY_KEYS = FACET_ENTRY_KEYS + ("source", "name", "filter", "facetGrid", "visualization_type", "size",
+                                      "plot_width", "tools", "x_axis_type", "y_axis_type")
+GRID_TYPES = ("line", "scatter")
+# one dash per curve (section 4.4: two curves never share one); Bokeh's named dashes, then dash patterns
+CURVE_DASHES = ["solid", "dashed", "dotted", "dotdash", "dashdot", [10, 3], [2, 6], [12, 4, 2, 4, 2, 4]]
+# a scatter grid (section 4.4, finding C5): one marker per curve, as many as dashes
+CURVE_MARKERS = ["circle", "square", "triangle", "diamond", "inverted_triangle", "star", "hex", "plus"]
+MAX_DENSE_BINS = 10 ** 6
+
+
+def _facetNames(entry, key):
+    """The variables of facet_by or group_by as a list of one or two names; refused by name otherwise."""
+    value = entry.get(key)
+    names = [value] if isinstance(value, str) else value
+    if not isinstance(names, list) or not names or not all(isinstance(v, str) for v in names):
+        raise ValueError(f"{key} must name one or two variables of the histogram; got {value!r}")
+    if len(names) > 2:
+        raise ValueError(f"{key} names {len(names)} variables {names}; one or two are accepted")
+    if len(set(names)) != len(names):
+        raise ValueError(f"{key} names a variable twice: {names}")
+    return names
+
+
+def _edgesIncrease(lo, hi, n):
+    """HistogramBinEdges.ts edgesIncrease: whether lo + i * (hi - lo) / n, i = 1 ... n - 1, and hi increase strictly."""
+    step = (hi - lo) / n
+    if not step > 0:
+        return False
+    previous = lo
+    for i in range(1, n + 1):
+        edge = hi if i == n else lo + i * step
+        if not edge > previous:
+            return False
+        previous = edge
+    return True
+
+
+def _binEdges(lo, hi, n, what):
+    """The edges the histogram uses in the browser (review of step 2, finding C2), so that a heading or a legend
+    label names the rows of its bin: HistogramBinEdges.ts numpyRange (two equal ends: [v - 0.5, v + 0.5]; a range
+    too narrow for strictly increasing edges: its middle +- 0.5), then uniformBinEdges (lo + i * step, the ends
+    pinned). A range that is not finite, not ordered or of infinite width is refused by name."""
+    lo, hi = float(lo), float(hi)
+    if not (math.isfinite(lo) and math.isfinite(hi) and lo <= hi and math.isfinite(hi - lo)):
+        raise ValueError(f"{what}: the range [{lo}, {hi}] must be finite and ordered, with a finite width")
+    if lo == hi:
+        lo, hi = lo - 0.5, hi + 0.5
+    elif not _edgesIncrease(lo, hi, n):
+        middle = lo + (hi - lo) / 2
+        lo, hi = middle - 0.5, middle + 0.5
+    step = (hi - lo) / n
+    edges = [lo + i * step for i in range(n + 1)]
+    edges[0], edges[n] = lo, hi
+    return edges
+
+
+def _edgeTexts(edges):
+    """The edges as texts with the fewest significant digits (at least 6) such that each text, read as a number, is
+    within a thousandth of a bin width of its edge (finding C2: with 6 digits the edges of [1000000, 1000001] all read
+    1e+06; 1000000.25 must not read 1000000.2). Ordinary edges keep their short form (52, 1.7)."""
+    width = min(b - a for a, b in zip(edges[:-1], edges[1:]))
+    for digits in range(6, 18):
+        texts = [f"{e:.{digits}g}" for e in edges]
+        if all(abs(float(t) - e) <= 1e-3 * width for t, e in zip(texts, edges)) and len(set(texts)) == len(texts):
+            return texts
+    return [repr(float(e)) for e in edges]
+
+
+def _intervalLabel(texts, b):
+    """The bin interval [low, high), the last one closed [low, high]; `texts` are the edges as _edgeTexts gives them."""
+    close = "]" if b == len(texts) - 2 else ")"
+    return f"[{texts[b]}, {texts[b + 1]}{close}"
+
+
+def _binCount(value, what):
+    """A number of bins: a positive whole number (finding C3: 0, -3 and 2.5 were accepted or failed without a name)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating)) or \
+            not math.isfinite(float(value)) or not float(value).is_integer() or value < 1:
+        raise ValueError(f"{what}: the number of bins must be a positive whole number; got {value!r}")
+    return int(value)
+
+
+def _shownValues(paramDict, key, name, allowed, what):
+    """The parameter `name` of a show/hide control (group_shown, curve_shown): it must exist and hold a list whose
+    values (and options) are among `allowed` (texts compared, as a multi-select gives them). Returns the shown set."""
+    if not isinstance(name, str) or name not in paramDict:
+        raise ValueError(f"{key} must name a parameter with a list of {what}; got {name!r}")
+    param = paramDict[name]
+    if not isinstance(param.get("value"), list):
+        raise ValueError(f"{key}: the parameter {name!r} holds {param.get('value')!r}, not a list of {what}")
+    allowed = [str(a) for a in allowed]
+    for listed in (param["value"], param.get("options") or []):
+        wrong = [v for v in listed if str(v) not in allowed]
+        if wrong:
+            raise ValueError(f"{key}: the parameter {name!r} holds {wrong}, which are not {what} of the grid; the "
+                             f"{what} are {allowed}")
+    return {str(v) for v in param["value"]}
+
+
+def checkFacetGridEntry(variables, entry, cdsDict, paramDict):
+    """PHASE_5_3 stage 2 (proposal v0.9, section 4.9): a figure entry with facet_by / group_by, checked in Python
+    before the page is written; each wrong description is refused with a ValueError that names the wrong key,
+    variable or value. Returns the grid's description: the projection, its histogram, X, the facet and group axes
+    (histogram axis numbers) with their numbers of bins and edges, and the weight series (curves)."""
+    # finding C5: an option of the entry's own description that the grid does not use is refused by name; the
+    # options of a group of figures (a dict alone in the figure array) are not checked, they serve other figures too
+    own = variables[-1] if isinstance(variables[-1], dict) else {}
+    unused = [k for k in own if k not in GRID_ENTRY_KEYS]
+    if unused:
+        raise ValueError(f"facet_by / group_by: the grid does not use the option(s) {unused}; a grid entry accepts "
+                         f"{list(GRID_ENTRY_KEYS)}")
+    vtype = entry.get("visualization_type")
+    if vtype is not None and vtype not in GRID_TYPES:
+        raise ValueError(f"facet_by / group_by: visualization_type {vtype!r}; a grid draws {list(GRID_TYPES)} (lines "
+                         f"when not given)")
+    for key in entry:
+        if key in ("group_labels", "group_colors") and entry[key] is not None and not isinstance(entry[key], list):
+            raise ValueError(f"{key} must be a list, one per group; got {entry[key]!r}")
+    source = entry.get("source")
+    if not isinstance(source, str) or (cdsDict.get(source) or {}).get("type") != "projection":
+        raise ValueError(f"facet_by / group_by: the source {source!r} is not a histogram projection (a profile); the "
+                         f"grid draws the rows of one histogram's profile")
+    projection = cdsDict[source]
+    hist_name = projection["source"]
+    hist = cdsDict[hist_name]
+    hvars = list(hist.get("variables") or [])
+    y_axis = projection["axis"]
+    x_names = variables[0] if isinstance(variables[0], list) else [variables[0]]
+    y_names = variables[1] if isinstance(variables[1], list) else [variables[1]]
+    if len(x_names) != 1 or len(y_names) != 1 or not isinstance(x_names[0], str) or not isinstance(y_names[0], str):
+        raise ValueError(f"facet_by / group_by: the grid draws one X and one Y column of the profile; got X {x_names!r}, "
+                         f"Y {y_names!r}")
+    m = re.fullmatch(r"bin_center_(\d+)", x_names[0])
+    if m is None or int(m.group(1)) == y_axis or int(m.group(1)) >= len(hvars):
+        raise ValueError(f"facet_by / group_by: X must be bin_center_j of an axis of {hist_name!r} other than the "
+                         f"profile's axis {y_axis}; got {x_names[0]!r}")
+    x_axis = int(m.group(1))
+    # finding C5: both are required (proposal section 4.9: one or two variables each); a group-only entry failed
+    # with an IndexError
+    for key in ("facet_by", "group_by"):
+        if entry.get(key) is None:
+            raise ValueError(f"facet_by / group_by: {key} is missing; a grid names one or two facet variables "
+                             f"(facet_by) and one or two group variables (group_by)")
+    facets = _facetNames(entry, "facet_by")
+    groups = _facetNames(entry, "group_by")
+    for key, names in (("facet_by", facets), ("group_by", groups)):
+        for v in names:
+            if v not in hvars:
+                raise ValueError(f"{key}: {v!r} is not a variable of the histogram {hist_name!r}; its variables are "
+                                 f"{hvars}")
+            j = hvars.index(v)
+            if j == y_axis:
+                raise ValueError(f"{key}: {v!r} is the profile's own axis (Y); a cell or group is a bin of another axis")
+            if j == x_axis:
+                raise ValueError(f"{key}: {v!r} is the figure's X axis; a cell or group is a bin of another axis")
+    both = [v for v in groups if v in facets]
+    if both:
+        raise ValueError(f"group_by: {both} also in facet_by; a variable is a facet or a group, not both")
+    used = {y_axis, x_axis} | {hvars.index(v) for v in facets + groups}
+    left = [hvars[j] for j in range(len(hvars)) if j not in used]
+    if left:
+        raise ValueError(f"facet_by / group_by: the histogram's axis {left} is neither X nor a facet nor a group; its "
+                         f"bins would be drawn on one line. Give it to facet_by or group_by, or leave it out of the "
+                         f"histogram")
+    ranges = hist.get("range")
+    nbins = hist.get("nbins")
+    if not isinstance(ranges, list) or len(ranges) != len(hvars):
+        raise ValueError(f"facet_by / group_by: every axis of the histogram {hist_name!r} needs a given range; got "
+                         f"range {ranges!r}")
+    dense = 1
+    for j, v in enumerate(hvars):
+        r = ranges[j]
+        if not (isinstance(r, (list, tuple)) and len(r) == 2 and all(isinstance(x, (int, float, np.number)) for x in r)):
+            raise ValueError(f"facet_by / group_by: the axis {v!r} of {hist_name!r} has no given range ({r!r}); every "
+                             f"axis of a grid's histogram needs one")
+        n = nbins[j] if isinstance(nbins, list) else nbins
+        what = f"facet_by / group_by: the axis {v!r} of {hist_name!r}"
+        if isinstance(n, str):
+            if j not in (x_axis, y_axis):
+                raise ValueError(f"facet_by / group_by: nbins of the axis {v!r} is the parameter {n!r}; a facet or "
+                                 f"group axis has a fixed number of bins (a live number is accepted for X and Y)")
+            # finding C3: every number the control can reach, its range's ends included, counts for the limit
+            param = paramDict[n]
+            reach = [param["value"]] + list(param.get("options") or [])
+            if param.get("range") is not None:
+                reach += list(param["range"])
+            elif not param.get("options"):
+                raise ValueError(f"{what}: nbins is the parameter {n!r}, which has neither options nor a range; the grid "
+                                 f"needs to know the largest number of bins it can reach")
+            n = max(_binCount(x, f"{what} (parameter {n!r})") for x in reach)
+        else:
+            n = _binCount(n, what)
+        dense *= n
+    if dense > MAX_DENSE_BINS:
+        raise ValueError(f"facet_by / group_by: the histogram {hist_name!r} has {dense} dense bins (the product of its "
+                         f"numbers of bins); at most {MAX_DENSE_BINS} bins are accepted")
+    # codes (section 4.7): an integer column whose type cannot hold its axis's range (unsigned: its largest value is
+    # the missing sentinel)
+    hsource = (cdsDict.get(hist.get("source")) or {}).get("data")
+    for v in facets + groups:
+        j = hvars.index(v)
+        column = hsource[v] if hsource is not None and v in getattr(hsource, "columns", ()) else None
+        if column is not None and np.asarray(column).dtype.kind in "iu":
+            info = np.iinfo(np.asarray(column).dtype)
+            # the axis of codes 0 ... K-1 is [-0.5, K-0.5]
+            top = info.max - 0.5 if info.kind == "u" else info.max + 0.5
+            if ranges[j][0] < info.min - 0.5 or ranges[j][1] > top:
+                raise ValueError(f"facet_by / group_by: the column {v!r} is of type {np.asarray(column).dtype} and "
+                                 f"cannot hold its axis's range {ranges[j]} (codes up to {top:g}; the largest unsigned "
+                                 f"value is the missing sentinel)")
+
+    def axes_of(names):
+        out = []
+        for v in names:
+            j = hvars.index(v)
+            n = int(nbins[j] if isinstance(nbins, list) else nbins)
+            edges = _binEdges(ranges[j][0], ranges[j][1], n, f"facet_by / group_by: the axis {v!r} of {hist_name!r}")
+            out.append({"name": v, "axis": j, "nbins": n, "edges": edges, "texts": _edgeTexts(edges)})
+        return out
+
+    facet_axes, group_axes = axes_of(facets), axes_of(groups)
+    n_groups = int(np.prod([a["nbins"] for a in group_axes])) if group_axes else 1
+    for key in ("group_labels", "group_colors"):
+        if entry.get(key) is not None and len(entry[key]) != n_groups:
+            raise ValueError(f"{key} has {len(entry[key])} entries; the grid has {n_groups} groups")
+    weights = projection.get("weights")
+    if isinstance(weights, str) and weights in paramDict and isinstance(paramDict[weights]["value"], list):
+        series = [str(w) for w in paramDict[weights]["value"]]
+    else:
+        series = [str(weights)]
+    # finding C4: the list of curves is what the profile computes; a show/hide control on the same parameter would
+    # remove a hidden curve from the computation
+    for key in ("group_shown", "curve_shown"):
+        if isinstance(weights, str) and entry.get(key) == weights:
+            raise ValueError(f"{key}: the parameter {weights!r} is also the profile's list of curves (weights); the "
+                             f"show/hide control needs a parameter of its own, so that hiding a curve does not remove "
+                             f"it from the computation")
+    shown_groups = set(str(k) for k in range(n_groups))
+    if entry.get("group_shown") is not None:
+        shown_groups = _shownValues(paramDict, "group_shown", entry["group_shown"], range(n_groups), "groups")
+    shown_curves = set(series)
+    if entry.get("curve_shown") is not None:
+        shown_curves = _shownValues(paramDict, "curve_shown", entry["curve_shown"], series, "curves")
+    if len(series) > len(CURVE_DASHES):
+        raise ValueError(f"facet_by / group_by: {len(series)} curves; at most {len(CURVE_DASHES)} have dashes that "
+                         f"differ")
+    return {"source": source, "hist": hist_name, "x": x_names[0], "y": y_names[0], "x_axis": x_axis,
+            "facets": facet_axes, "groups": group_axes, "n_groups": n_groups, "series": series,
+            "shown_groups": shown_groups, "shown_curves": shown_curves}
+
+
+def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunctionDict, memoized_columns, aliasDict,
+                       sources, colorAll):
+    """PHASE_5_3 stage 2 (proposal v0.9, sections 4.3-4.6): the figure entry with facet_by / group_by, drawn as a grid
+    of cells from ONE histogram's profile, through the existing facet grid (buildFacetGrid).
+    - The cell in row r, column c (the bin numbers of the first and second facet variable; one facet variable: r = 0)
+      is the figure "E[r,c]"; it draws the profile rows with those bin numbers (bin_index_j), never chosen by the
+      float centre, AND-ed with the entry's filter (e.g. "count >= minEntries").
+    - In each cell, one line per group k (k = k1 * n2 + k2) and per curve v (a weight series of the profile):
+      "E[r,c]:k", or "E[r,c]:k:v" with two or more curves. Bokeh refuses a filtered view on a line, so each line reads
+      its own small source of the profile's rows, as today's lines of weight series do: the rows are narrowed one bin
+      number at a time (a DownsamplerCDS with a ColumnFilter on bin_index_j, then on "weights"), each step shared by
+      the lines below it. Not an intersection filter: it counts incrementally over rows of a fixed number, and the
+      profile's number of rows changes with a live number of X bins (test B8).
+    - Group k has Category10 colour k (group_colors overrides), curve v its own dash; one legend for the grid: the
+      group labels (group_labels, by default the bin interval) then the curve labels.
+    - group_shown and curve_shown name list parameters; they change only the lines' visibility.
+    - visualization_type "scatter" (review of step 2, finding C5): markers instead of lines, the group's colour and one
+      marker shape per curve (CURVE_MARKERS); the legend shows the curves by their marker.
+    Returns the grid (GridBox) and the memoized columns."""
+    from bokeh.models import LegendItem
+    desc = checkFacetGridEntry(variables, entry, cdsDict, paramDict)
+    source, x_name, y_name = desc["source"], desc["x"], desc["y"]
+    facet_axes, group_axes, series = desc["facets"], desc["groups"], desc["series"]
+    with_curves = len(series) > 1
+    name = entry.get("name", f"grid_{source}")
+    columns = [x_name, y_name] + [f"bin_index_{a['axis']}" for a in facet_axes + group_axes]
+    if with_curves:
+        columns.append("weights")
+    _, _, memoized_columns, used = getOrMakeColumns(columns, [source] * len(columns), cdsDict, paramDict,
+                                                    jsFunctionDict, memoized_columns, aliasDict,
+                                                    cdsFullGetter=getOrMakeCdsFull)
+    sources.update(used)
+    filter_name = None
+    if entry.get("filter") is not None:
+        filter_columns, _, memoized_columns, used = getOrMakeColumns([entry["filter"]], [source], cdsDict, paramDict,
+                                                                     jsFunctionDict, memoized_columns, aliasDict,
+                                                                     cdsFullGetter=getOrMakeCdsFull)
+        sources.update(used)
+        filter_name = filter_columns[0]["name"]
+    rows = makeCdsSel(cdsDict, paramDict, source, filter_name)       # the profile's rows that pass the entry's filter
+    profile = getOrMakeCdsOrig(cdsDict, paramDict, source)
+    labels = getattr(profile, "weights_labels", None) or {}
+    # the rows narrowed one bin number (or curve) at a time; each step is shared by the lines below it
+    narrowed = {}
+
+    def narrow(src, field, value, label):
+        key = (id(src), field, value)
+        if key not in narrowed:
+            narrowed[key] = DownsamplerCDS(source=src, nPoints=-1, name=label,
+                                           filter=ColumnFilter(source=src, field=field, value=str(value)))
+        return narrowed[key]
+
+    nb = [a["nbins"] for a in facet_axes]
+    cells = [(0, c) for c in range(nb[0])] if len(nb) == 1 else [(r, c) for r in range(nb[0]) for c in range(nb[1])]
+    if not facet_axes:
+        cells = [(0, 0)]
+    group_bins = [tuple(int(x) for x in idx) for idx in np.ndindex(*[a["nbins"] for a in group_axes])] \
+        if group_axes else [()]
+    palette = entry.get("group_colors") or list(all_palettes["Category10"][10])
+    group_labels = entry.get("group_labels") or [
+        ", ".join(_intervalLabel(a["texts"], b) for a, b in zip(group_axes, gb)) or y_name for gb in group_bins]
+    # finding C5: a scatter grid draws markers, the marker telling the curves apart (section 4.4); else lines
+    scatter = entry.get("visualization_type") == "scatter"
+    size = entry.get("size", 2)
+    if isinstance(size, str) and size in paramDict:
+        size = paramDict[size]["value"]
+    width, height = options.get("plot_width", 600), (entry.get("facetGrid") or {}).get("plot_height") or 200
+    figures, renderers = {}, []
+    for (r, c) in cells:
+        fig = figure(width=width, height=height, tools=options["tools"], x_axis_type=options["x_axis_type"],
+                     y_axis_type=options["y_axis_type"], sizing_mode="stretch_width", name=f"{name}[{r},{c}]")
+        cell_bins = [(facet_axes[0]["axis"], c)] if len(facet_axes) == 1 else \
+            [(facet_axes[0]["axis"], r), (facet_axes[1]["axis"], c)] if facet_axes else []
+        cell_rows = rows
+        for a, b in cell_bins:
+            cell_rows = narrow(cell_rows, f"bin_index_{a}", b, f"{name}[{r},{c}] rows" if (a, b) == cell_bins[-1]
+                               else f"{name}[{r},*] rows")
+        for k, gb in enumerate(group_bins):
+            group_rows = cell_rows
+            for a, b in zip(group_axes, gb):
+                group_rows = narrow(group_rows, f"bin_index_{a['axis']}", b, f"{name}[{r},{c}]:{k} rows")
+            for v, w in enumerate(series):
+                line_name = f"{name}[{r},{c}]:{k}" + (f":{v}" if with_curves else "")
+                line_rows = narrow(group_rows, "weights", w, f"{line_name} rows") if with_curves else group_rows
+                shown = str(k) in desc["shown_groups"] and w in desc["shown_curves"]
+                if scatter:
+                    renderer = fig.scatter(x=x_name, y=y_name, source=line_rows, marker=CURVE_MARKERS[v], size=size,
+                                           fill_color=palette[k % len(palette)], line_color=palette[k % len(palette)],
+                                           name=line_name, visible=shown)
+                else:
+                    renderer = fig.line(x=x_name, y=y_name, source=line_rows, line_color=palette[k % len(palette)],
+                                        line_dash=CURVE_DASHES[v], line_width=2, name=line_name, visible=shown)
+                renderer.tags = [{"group": str(k), "curve": w}]
+                renderers.append(renderer)
+        figures[(r, c)] = fig
+    # the grid's legend: group k by a stand-in line of its colour, then curve v by one of its dash (section 4.4);
+    # drawn by renderers without rows, so that it stays the same whatever is shown or selected
+    first = figures[cells[0]]
+    empty = ColumnDataSource(data={x_name: [], y_name: []})
+    items = []
+    for k, label in enumerate(group_labels):
+        r = first.line(x=x_name, y=y_name, source=empty, line_color=palette[k % len(palette)], line_width=2)
+        items.append(LegendItem(label=str(label), renderers=[r]))
+    if with_curves:
+        for v, w in enumerate(series):
+            if scatter:
+                r = first.scatter(x=x_name, y=y_name, source=empty, marker=CURVE_MARKERS[v], size=max(size, 6),
+                                  fill_color="gray", line_color="gray")
+            else:
+                r = first.line(x=x_name, y=y_name, source=empty, line_color="gray", line_dash=CURVE_DASHES[v],
+                               line_width=2)
+            items.append(LegendItem(label=str(labels.get(w, w)), renderers=[r]))
+    first.add_layout(Legend(items=items))
+    # the controls: only the lines' visibility changes (section 4.5); a multi-select gives texts
+    for key, part in (("group_shown", "group"), ("curve_shown", "curve")):
+        if entry.get(key) is not None:
+            paramDict[entry[key]]["subscribed_events"].append(["value", CustomJS(
+                args={"renderers": renderers, "part": part}, code="""
+        // PHASE_5_3 stage 2: show the lines of the shown groups and curves; nothing else changes
+        const shown = new Set(this.value.map(String))
+        for (const r of renderers) {
+            const t = Object.assign({}, r.tags[0])
+            t[part + "_on"] = shown.has(t[part])
+            const on = (t.group_on ?? true) && (t.curve_on ?? true)
+            r.tags = [t]
+            if (r.visible !== on) r.visible = on
+        }
+    """)])
+    for r in renderers:
+        r.tags = [dict(r.tags[0], group_on=r.tags[0]["group"] in desc["shown_groups"],
+                       curve_on=r.tags[0]["curve"] in desc["shown_curves"])]
+    # the cells in the existing facet grid, with headings from the facet bins unless given
+    grid_desc = dict(entry.get("facetGrid") or {})
+    nrows = (nb[0] if len(nb) == 2 else 1) if facet_axes else 1
+    ncols = (nb[1] if len(nb) == 2 else nb[0]) if facet_axes else 1
+    grid_desc["cells"] = [[f"{name}[{r},{c}]" for c in range(ncols)] for r in range(nrows)]
+    if not any(k in grid_desc for k in ("columnHeadings", "rowHeadings", "cellTitles")) and facet_axes:
+        col_axis = facet_axes[-1]
+        grid_desc["columnHeadings"] = [f"{col_axis['name']} {_intervalLabel(col_axis['texts'], b)}"
+                                       for b in range(ncols)]
+        if len(facet_axes) == 2:
+            grid_desc["rowHeadings"] = [f"{facet_axes[0]['name']} {_intervalLabel(facet_axes[0]['texts'], b)}"
+                                        for b in range(nrows)]
+    grid, _ = buildFacetGrid({"facetGrid": grid_desc}, [], {f"{name}[{r},{c}]": f for (r, c), f in figures.items()})
+    grid.name = name
+    return grid, memoized_columns
 
 
 def gridplotRow(figList0, **options):
@@ -1393,6 +1801,16 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
             continue
         elif isinstance(variables[0], str):
             raise NotImplementedError(f"Widget not supported: {variables[0]}")
+
+        if "facet_by" in optionLocal or "group_by" in optionLocal:
+            # PHASE_5_3 stage 2 (proposal v0.9, section 4): a facet grid drawn from one histogram's profile
+            grid, memoized_columns = drawFacetGridEntry(variables, optionLocal, options, cdsDict, paramDict, jsFunctionDict,
+                                                        memoized_columns, aliasDict, sources, colorAll)
+            plotArray.append(grid)
+            if "name" in optionLocal:
+                plotDict[optionLocal["name"]] = grid
+            cds_name = optionLocal["source"]        # the last figure's table, as for any other entry
+            continue
 
         x_transform = optionLocal.get("x_transform", None)
         x_transform_parsed, x_transform_customjs = make_transform(x_transform, paramDict, aliasDict, cdsDict, jsFunctionDict)
@@ -2635,12 +3053,20 @@ def makeCDSDict(sourceArray, paramDict, options={}):
                 iSource["sources_all"] = sources
         if cdsType in ["histo2d", "histoNd"]:
             sample_variables = iSource["variables"]
+            # PHASE_5_3 stage 2: the statistics of the profiles, and the kind of each weight series; checked once per
+            # histogram, not once per projection (review R6)
+            profile_options = None
             for j in range(len(sample_variables)):
                 if f"{cds_name}_{str(j)}" not in cdsDict:
                     cdsDict[f"{cds_name}_{str(j)}"] = {"type": "projection", "name": f"{cds_name}_{str(j)}", "source":cds_name, "weights":iSource.get("weights", None), 
                             "quantiles": iSource.get("quantiles", []), "sum_range": iSource.get("sum_range", []), "axis":j,
                             "sources":iSource.get("sources", None), "unbinned":iSource.get("unbinned_projections", False),
                             "quantile_method": checkQuantileMethod(iSource)}
+                    if profile_options is None:
+                        profile_options = checkProfileStatistics(iSource, paramDict, cdsDict)
+                    statistics, series_kind, method = profile_options
+                    cdsDict[f"{cds_name}_{str(j)}"].update({"statistics": statistics, "series_kind": series_kind,
+                                                            "quantile_method": method})
 
     for cds_name, iSource in cdsDict.items():
         if iSource["type"] == "source":
@@ -2686,6 +3112,8 @@ def getOrMakeCdsOrig(cdsDict: dict, paramDict: dict, key: str):
             weightsNew = iCds.get("weights", None)
             unbinned = iCds.get("unbinned", False)
             quantile_method = iCds.get("quantile_method", "subbin")
+            # PHASE_5_3 stage 2: the statistics of the profile and the kind of each weight series
+            profile_statistics = {"statistics": iCds.get("statistics", "classic"), "series_kind": iCds.get("series_kind", None)}
             quantiles = iCds.get("quantiles", [])
             sum_range = iCds.get("sum_range", [])
             axis_idx = iCds.get("axis", iCds.get("axis_idx", 0))
@@ -2701,7 +3129,7 @@ def getOrMakeCdsOrig(cdsDict: dict, paramDict: dict, key: str):
                                                      paramDict[weightsOrig].get("options", weightsValue))
                     cdsProfile = HistoNdProfile(source=cdsOrig.sources[0], axis_idx=axis_idx, quantiles=quantiles, weights=weightsValue,
                             sum_range=sum_range, name=cdsName, unbinned=unbinned, weights_labels=weightsLabels,
-                            quantile_method=quantile_method)
+                            quantile_method=quantile_method, **profile_statistics)
                     paramDict[weightsOrig]["subscribed_events"].append(["value", CustomJS(args={"cds":cdsProfile}, code="""
                         cds.weights=this.value.map(x => x === "None" ? null : x)
                                                                                           """)])
@@ -2714,7 +3142,7 @@ def getOrMakeCdsOrig(cdsDict: dict, paramDict: dict, key: str):
                         weights = i.weights if weightsOrig == weightsNew else weightsNew
                         cdsProfile = HistoNdProfile(source=i, axis_idx=axis_idx, quantiles=quantiles, weights=weights,
                                                     sum_range=sum_range, name=f"{cdsName}_{i.name}", unbinned=unbinned,
-                                                    quantile_method=quantile_method)
+                                                    quantile_method=quantile_method, **profile_statistics)
                         if weightsOrig == weightsNew:
                             i.js_link("weights", cdsProfile, "weights")
                         projections.append(cdsProfile)
@@ -2729,7 +3157,7 @@ def getOrMakeCdsOrig(cdsDict: dict, paramDict: dict, key: str):
                 weightsValue = weightsNew if weightsNew not in paramDict else paramDict[weightsNew]["value"]
                 cdsProfile = HistoNdProfile(source=cdsOrig, axis_idx=axis_idx, quantiles=quantiles, weights=weightsValue,
                                             sum_range=sum_range, name=cdsName, unbinned=unbinned,
-                                            quantile_method=quantile_method)
+                                            quantile_method=quantile_method, **profile_statistics)
                 if weightsNew in paramDict:
                     paramDict[weightsNew]["subscribed_events"].append(("value", cdsProfile, "weights"))
                 iCds["cdsOrig"] = cdsProfile
@@ -3127,15 +3555,139 @@ def checkQuantileMethod(histogram):
     """PHASE_5_2 stage 3: the option quantile_method of a histogram, for the quantiles of its projections (profiles).
     "subbin" (the default) is RootInteractive's present method (DEC-10); "linear" and "inverted_cdf" are dfdraw's
     estimators over all the rows of a cell (NumPy's linear without weights; with weights the weighted linear and the
-    weighted inverted_cdf), and need unbinned_projections, because they read the rows."""
+    weighted inverted_cdf), and need unbinned_projections, because they read the rows.
+    PHASE_5_3 stage 2: also one method per weight series, {series: method} (proposal v0.9, section 4.1)."""
+    name = histogram.get('name', '?')
     method = histogram.get("quantile_method", "subbin")
-    if method not in QUANTILE_METHODS:
-        raise ValueError(f"histogram {histogram.get('name', '?')!r}: unknown quantile_method {method!r}; the accepted "
-                         f"methods are " + ", ".join(repr(m) for m in QUANTILE_METHODS))
-    if method != "subbin" and not histogram.get("unbinned_projections", False):
-        raise ValueError(f"histogram {histogram.get('name', '?')!r}: quantile_method {method!r} reads the rows of a "
-                         f"cell, so it needs \"unbinned_projections\": True")
-    return method
+    accepted = ", ".join(repr(m) for m in QUANTILE_METHODS)
+    methods = method.items() if isinstance(method, dict) else [(None, method)]
+    for series, m in methods:
+        if m not in QUANTILE_METHODS:
+            where = "" if series is None else f" for the series {series!r}"
+            raise ValueError(f"histogram {name!r}: unknown quantile_method {m!r}{where}; the accepted methods are "
+                             f"{accepted}")
+        if m != "subbin" and not histogram.get("unbinned_projections", False):
+            raise ValueError(f"histogram {name!r}: quantile_method {m!r} reads the rows of a cell, so it needs "
+                             f"\"unbinned_projections\": True")
+    return dict(method) if isinstance(method, dict) else method
+
+
+PROFILE_STATISTICS = ("classic", "dfdraw")
+SERIES_KINDS = ("unweighted", "weighted")
+
+
+def checkProfileStatistics(histogram, paramDict, cdsDict):
+    """PHASE_5_3 stage 2 (proposal v0.9, sections 2, 3.3, 4.1, 4.9): the statistics of a histogram's profiles.
+    - "statistics": "classic" (the default: RootInteractive's numbers, existing pages unchanged) or "dfdraw"
+      (dfdraw's statistics; unbinned projections only, as they read the rows);
+    - the weight series of the histogram: its "weights" (one column, an alias, or None), or every option of the
+      parameter it names (all the series the page can show, not only the ones selected at load; review R5), and the
+      value it starts with when that value is not among the options (focused review C1); a list of weights is refused
+      by name (a name belongs there), and so is an empty list of series;
+    - "series_kind": {series: "unweighted" | "weighted"}: every series listed, no other series, known kinds;
+    - "quantile_method": one rule, or one per series of the histogram; with dfdraw's statistics: no "subbin" (the
+      Architect's decision of 2026-12-06 on review R3: dfdraw means exact statistics), and no weighted "inverted_cdf"
+      for an unweighted series however given (review R5); with the classic statistics, as before, only an explicit
+      unweighted kind refuses "inverted_cdf" in a rule per series;
+    - a weight column of the table (not an alias, which only the browser computes) given as "unweighted" holds only
+      0 and 1; with dfdraw's statistics and a median asked for (quantiles given), a weighted column must have no
+      negative value (dfdraw's weighted quantile needs weights >= 0; decision F5 a). The columns are read only for
+      these two checks (review R6).
+    Each wrong option is refused by name. Returns (statistics, series_kind or None, quantile_method): with dfdraw's
+    statistics, the median rule of every series ({series: rule}): the one given, else its kind's (dfdraw's numpy
+    "linear" for an unweighted series, "inverted_cdf" for a weighted one)."""
+    name = histogram.get("name", "?")
+    statistics = histogram.get("statistics", "classic")
+    if statistics not in PROFILE_STATISTICS:
+        raise ValueError(f"histogram {name!r}: unknown statistics {statistics!r}; the accepted values are "
+                         + ", ".join(repr(x) for x in PROFILE_STATISTICS))
+    if statistics == "dfdraw" and not histogram.get("unbinned_projections", False):
+        raise ValueError(f"histogram {name!r}: statistics 'dfdraw' reads the rows of a cell, so it needs "
+                         f"\"unbinned_projections\": True")
+    weights = histogram.get("weights", None)
+    if isinstance(weights, (list, tuple)):
+        raise ValueError(f"histogram {name!r}: weights {weights!r} is a list; give one weight column, an alias or a "
+                         f"parameter name (a parameter whose value is a list gives several weight series, the curves)")
+    if isinstance(weights, str) and weights in paramDict:
+        value = paramDict[weights]["value"]
+        selected = list(value) if isinstance(value, list) else [value]
+        if not selected:
+            raise ValueError(f"histogram {name!r}: the list of weight series (curves) in the parameter {weights!r} is "
+                             f"empty; give at least one series")
+        options = list(paramDict[weights].get("options", None) or [])
+        # focused review C1: the starting value too, when the options do not list it
+        series = options + [s for s in selected if s not in options]
+    else:
+        series = [weights]
+    keys = list(dict.fromkeys("None" if s is None or s == "None" else s for s in series))
+    series_kind = histogram.get("series_kind", None)
+    if series_kind is not None:
+        if not isinstance(series_kind, dict):
+            raise ValueError(f"histogram {name!r}: series_kind must be a dict {{series: kind}}, not {series_kind!r}")
+        missing = [k for k in keys if k not in series_kind]
+        if missing:
+            raise ValueError(f"histogram {name!r}: series_kind has no kind for the weight series {missing}; each "
+                             f"series is " + " or ".join(repr(x) for x in SERIES_KINDS))
+        extra = [k for k in series_kind if k not in keys]
+        if extra:
+            raise ValueError(f"histogram {name!r}: series_kind names {extra}, which are not weight series of this "
+                             f"histogram; its series are {keys}")
+        for k, kind in series_kind.items():
+            if kind not in SERIES_KINDS:
+                raise ValueError(f"histogram {name!r}: series_kind {kind!r} of the series {k!r} is unknown; the "
+                                 f"accepted kinds are " + ", ".join(repr(x) for x in SERIES_KINDS))
+    kinds = {k: (series_kind or {}).get(k, "unweighted" if k == "None" else "weighted") for k in keys}
+    given = histogram.get("quantile_method", None)
+    if isinstance(given, dict):
+        extra = [k for k in given if k not in keys]
+        if extra:
+            raise ValueError(f"histogram {name!r}: quantile_method names {extra}, which are not weight series of this "
+                             f"histogram; its series are {keys}")
+        for k, m in given.items():
+            if m == "inverted_cdf" and series_kind is not None and series_kind.get(k) == "unweighted":
+                raise ValueError(f"histogram {name!r}: quantile_method 'inverted_cdf' for the series {k!r}, which is "
+                                 f"unweighted (series_kind): an unweighted series takes 'linear' (numpy's median) or "
+                                 f"'subbin'")
+    method = given if given is not None else "subbin"
+    if statistics == "dfdraw":
+        def rule(k):
+            if isinstance(given, dict) and k in given:
+                return given[k]
+            if isinstance(given, str):
+                return given
+            return "linear" if kinds[k] == "unweighted" else "inverted_cdf"
+        method = {k: rule(k) for k in keys}
+        for k, m in method.items():
+            if m == "subbin":
+                raise ValueError(f"histogram {name!r}: quantile_method 'subbin' (the median from the sub-bins) for the "
+                                 f"series {k!r} with statistics 'dfdraw', which are exact; give 'linear' or "
+                                 f"'inverted_cdf', or the classic statistics")
+            if m == "inverted_cdf" and kinds[k] == "unweighted":
+                raise ValueError(f"histogram {name!r}: quantile_method 'inverted_cdf' for the series {k!r}, which is "
+                                 f"unweighted: with statistics 'dfdraw' an unweighted series takes 'linear' (numpy's "
+                                 f"median)")
+    source = cdsDict.get(histogram.get("source", None), {})
+    df = source.get("data", None) if isinstance(source, dict) else None
+    columns = getattr(df, "columns", ())
+    median = statistics == "dfdraw" and bool(histogram.get("quantiles", []))
+    for k in keys:
+        if k == "None" or k not in columns:
+            continue
+        check_binary = series_kind is not None and series_kind.get(k) == "unweighted"
+        check_negative = median and kinds[k] == "weighted"
+        if not (check_binary or check_negative):
+            continue
+        values = np.asarray(df[k])
+        if values.dtype.kind not in "biuf":
+            values = values.astype(np.float64)
+        if check_binary and (np.isfinite(values) & (values != 0) & (values != 1)).any():
+            raise ValueError(f"histogram {name!r}: the weight column {k!r} is given as unweighted (series_kind), but "
+                             f"holds values other than 0 and 1; give it as \"weighted\"")
+        if check_negative and (np.isfinite(values) & (values < 0)).any():
+            raise ValueError(f"histogram {name!r}: the weight column {k!r} has negative values; a weighted median "
+                             f"(quantiles {histogram.get('quantiles')}) needs weights >= 0 (dfdraw); without quantiles, "
+                             f"mean, std and sem accept signed weights")
+    return statistics, series_kind, method
 
 
 def checkHistogramType(visualization_type, accepted, dimension, histoHandle):

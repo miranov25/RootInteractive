@@ -282,9 +282,11 @@ def weights_arrays():
             "histogramArray": histograms, "layout": layout}, widgets, figures
 
 
-def build_template_page(output: Path, rows: int = TEMPLATE_ROWS, weights: bool = False) -> dict:
+def build_template_page(output: Path, rows: int = TEMPLATE_ROWS, weights: bool = False,
+                        array_compression=None) -> dict:
     """Build D1 (or D2 with `weights`) into `output` (Bokeh inline resources) and write <output>.manifest.json.
-    Returns the manifest."""
+    Returns the manifest. array_compression: None (uncompressed, as before), or a function of the table giving the
+    page builder's `arrayCompression` (the interaction benchmark's compressed pages, PHASE_5_3 step 3)."""
     import bokeh
     from bokeh.plotting import output_file
     import RootInteractive.InteractiveDrawing.bokeh.bokehDrawSA as sa
@@ -307,6 +309,9 @@ def build_template_page(output: Path, rows: int = TEMPLATE_ROWS, weights: bool =
         title, what = "RootInteractive invariance dashboard D1: the template", "D1 template (getDefaultVarsNormAll)"
         about = {"variables": TEMPLATE_VARIABLES, "defaults": TEMPLATE_DEFAULTS,
                  "invariances": [[n, e, v] for n, e, v, _ in INVARIANCES]}
+    if array_compression is not None:
+        kwargs = {**kwargs, "arrayCompression": array_compression(df)}
+        about["arrayCompression"] = [[r, [list(a) for a in acts]] for r, acts in kwargs["arrayCompression"]]
     output_file(str(output), mode="inline", title=title)
     sa.bokehDrawSA.fromArray(df, None, figures, widgets, **kwargs)
     manifest = {

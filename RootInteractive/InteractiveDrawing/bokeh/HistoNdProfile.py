@@ -34,4 +34,15 @@ class HistoNdProfile(ColumnarDataSource):
         weights_labels = Dict(String, String)
     # PHASE_5_2 stage 3: the quantile of a cell. "subbin" is RootInteractive's present method (DEC-10); "linear" and
     # "inverted_cdf" are dfdraw's estimators over all the cell's rows (unbinned projections only)
-    quantile_method = Enum("subbin", "linear", "inverted_cdf", default="subbin")
+    # PHASE_5_3 stage 2: one method, or one per weight series {series: method} (the series "None" for no weight)
+    quantile_method = Either(Enum("subbin", "linear", "inverted_cdf"),
+                             Dict(String, Enum("subbin", "linear", "inverted_cdf")), default="subbin")
+    # PHASE_5_3 stage 2 (proposal v0.9, section 3.3): "classic" keeps RootInteractive's numbers; "dfdraw" gives
+    # dfdraw's statistics (std with n - 1, the weighted formulas, signed weights; unbinned projections only)
+    statistics = Enum("classic", "dfdraw", default="classic")
+    # the kind of each weight series, {series: "unweighted" | "weighted"}; a series not listed: "unweighted" without a
+    # weight, "weighted" with one
+    if nullable_available:
+        series_kind = Nullable(Dict(String, Enum("unweighted", "weighted")), default=None)
+    else:
+        series_kind = Dict(String, Enum("unweighted", "weighted"))

@@ -184,6 +184,7 @@ export class HistoNdCDS extends ColumnarDataSource {
         let bin_bottom = []
         let bin_center = []
         let bin_top = []
+        let bin_index = []
         // PHASE_5 group 6 (L-46): the centre of a bin is the middle of its edges
         const centres = binCentres(this._bin_edges[i])
         for (let index = 0; index < length; index++) {
@@ -191,18 +192,112 @@ export class HistoNdCDS extends ColumnarDataSource {
           bin_bottom.push(this._bin_edges[i][true_index])
           bin_center.push(centres[true_index])
           bin_top.push(this._bin_edges[i][true_index+1])
+          bin_index.push(true_index)
         }
         this.data["bin_bottom_"+i] = bin_bottom
         this.data["bin_center_"+i]  = bin_center
         this.data["bin_top_"+i]  = bin_top
+        // PHASE_5_3 stage 2 (proposal v0.9, section 4.2; test N15): each dense bin's ordinal number on axis i
+        this.data["bin_index_"+i] = bin_index
         this.cached_columns.add("bin_bottom_"+i)
         this.cached_columns.add("bin_center_"+i)
         this.cached_columns.add("bin_top_"+i)
+        this.cached_columns.add("bin_index_"+i)
       }
 
       this.dim = dim
       this._stale_range = false
-      this._bin_indices_dirty = true
+      // PHASE_5_3 stage 2 (the Architect's decision, test N13): the rows' bins depend only on the variables, the
+      // numbers of bins and the ranges; a selection change that keeps them keeps the bins of every row. They are
+      // compared with an own copy taken when the bins were computed (review R4: JavaScript may change nbins or
+      // sample_variables in place, then call change_selection())
+      if(!this.same_binning()){
+        this._bin_indices_dirty = true
+      }
+  }
+
+  // the variables, numbers of bins and ranges with which the rows' bins were computed (own copies)
+  private _binning: {variables: string[], nbins: number[], range_min: number[], range_max: number[]} | null = null
+
+  private same_binning(): boolean {
+    const b = this._binning
+    if(b == null) return false
+    const same = (a: ArrayLike<any>, c: ArrayLike<any>) => {
+      if(a.length !== c.length) return false
+      for(let i = 0; i < a.length; i++) if(a[i] !== c[i]) return false
+      return true
+    }
+    return same(b.variables, this.sample_variables) && same(b.nbins, this._nbins) && same(b.range_min, this._range_min)
+           && same(b.range_max, this._range_max)
+  }
+
+  private ensure_bins(sample_array: ArrayLike<number>[]): void {
+    if(this._bin_indices_dirty){
+      this._bin_indices = this.compute_bins(sample_array)
+      this._bin_indices_dirty = false
+      this._binning = {variables: this.sample_variables.slice(), nbins: this._nbins.slice(),
+                       range_min: this._range_min.slice(), range_max: this._range_max.slice()}
+    }
+  }
+
+  // PHASE_5_3 stage 2 (proposal v0.9, section 4.2; review R1): in one pass over the selected rows, for every bin, the
+  // rows whose weight is finite and not 0 (decision F2 a) and the sum of their squared weights; without a weight, the
+  // rows twice. Used only when a page reads the profile's count or sum_w2 (decision of 2026-12-06). One loop per case,
+  // as in histogram(); "w - w === 0" is isFinite(w) (false for NaN and +-Infinity), written so because isFinite is
+  // about 15 times slower in the Node test harness (not in Chromium), which would distort its timings (review R6).
+  histogram_count_w2(weights: string | null): [Float64Array, Float64Array] {
+    const length = this._strides[this._strides.length-1]
+    const sample_array: ArrayLike<number>[] = []
+    for (const column_name of this.sample_variables) {
+      sample_array.push(this.source.get_column(column_name)!)
+    }
+    this.ensure_bins(sample_array)
+    const bins = this._bin_indices!
+    const count = new Float64Array(length)
+    const w2 = new Float64Array(length)
+    const view = this.view
+    const n = this.source.length
+    if(weights == null){
+      if(view === null){
+        for(let i=0; i<n; i++){
+          const bin = bins[i]
+          if(bin >= 0 && bin < length) count[bin] += 1
+        }
+      } else {
+        for(let i=0; i<n; i++){
+          if(!view[i]) continue
+          const bin = bins[i]
+          if(bin >= 0 && bin < length) count[bin] += 1
+        }
+      }
+      w2.set(count)
+      return [count, w2]
+    }
+    const weights_array = this.source.get_column(weights)
+    if (weights_array == null){
+      throw ReferenceError("Column "+ weights + " not found in " + this.source.name)
+    }
+    if(view === null){
+      for(let i=0; i<n; i++){
+        const bin = bins[i]
+        const w = weights_array[i]
+        if(bin >= 0 && bin < length && w !== 0 && w - w === 0){
+          count[bin] += 1
+          w2[bin] += w * w
+        }
+      }
+    } else {
+      for(let i=0; i<n; i++){
+        if(!view[i]) continue
+        const bin = bins[i]
+        const w = weights_array[i]
+        if(bin >= 0 && bin < length && w !== 0 && w - w === 0){
+          count[bin] += 1
+          w2[bin] += w * w
+        }
+      }
+    }
+    return [count, w2]
   }
 
   histogram(weights: string | null, weights_transform: ((x:number) => number) | null=null): number[]{
@@ -238,10 +333,7 @@ export class HistoNdCDS extends ColumnarDataSource {
     let bincount: number[] = Array(length)
     bincount.fill(0)
     const view_indices = this.view
-    if(this._bin_indices_dirty){
-      this._bin_indices = this.compute_bins(sample_array)
-      this._bin_indices_dirty = false
-    }
+    this.ensure_bins(sample_array)
     if(view_indices === null){
       const n_indices = this.source.length
       if(weights != null){
@@ -279,12 +371,13 @@ export class HistoNdCDS extends ColumnarDataSource {
         if (weights_array == null){
           throw ReferenceError("Column "+ weights + " not found in " + this.source.name)
         }
+        // PHASE_5_3 stage 2 (review R1): the selected rows' weights are transformed too, as without a selection
         for(let i=0; i<n_indices; i++){
           if (!view_indices[i])
             continue
           const bin = this.getbin(i, sample_array)
           if(bin >= 0 && bin < length){
-            bincount[bin] += weights_array[i]
+            bincount[bin] += weights_transform != null ? weights_transform(weights_array[i]) : weights_array[i]
           }
         }
       } else {
