@@ -51,10 +51,11 @@ NO_PROPERTY = ("RangeFilter has no property 'missing' or 'outside' yet (stage 1b
                "the filter said: ")
 
 
-def _node(feature: str = "FILTER.range"):
+def _node():
+    """The target, backend and layer marks of a Node test. The feature mark is written out on each test, because
+    scripts/generate_capability_matrix.py reads only the literal form @pytest.mark.feature("ID")."""
     def mark(test):
-        return pytest.mark.node_widgets(pytest.mark.backend("node")(pytest.mark.layer("integration")(
-            pytest.mark.feature(feature)(test))))
+        return pytest.mark.node_widgets(pytest.mark.backend("node")(pytest.mark.layer("integration")(test)))
     return mark
 
 
@@ -171,6 +172,7 @@ def _compare(got: dict, want: dict, what: str) -> None:
     assert not bad, f"{what}: " + "; ".join(bad)
 
 
+@pytest.mark.feature("FILTER.range")
 @_node()
 @pytest.mark.parametrize("column", ["x", "b", "c", "d", "m"],
                          ids=["x_no_missing", "b_10pc_nan", "c_5pc_plus_inf", "d_minus_inf_and_nan", "m_only_missing"])
@@ -196,6 +198,7 @@ INVARIANCE_JS = "async (arg) => {" + HELPERS + r"""
   return out }"""
 
 
+@pytest.mark.feature("FILTER.range")
 @_node()
 def test_t6_invariance_a_column_without_missing_values_selects_todays_rows(node_session, tmp_path):
     """T6: the control on x (no missing value), in its default state and inside the range, selects exactly the rows
@@ -218,6 +221,7 @@ DEFAULT_JS = "async (arg) => {" + HELPERS + r"""
   return out }"""
 
 
+@pytest.mark.feature("FILTER.range")
 @_node()
 @pytest.mark.parametrize("column", ["b", "c", "d"], ids=["b_10pc_nan", "c_5pc_plus_inf", "d_minus_inf_and_nan"])
 @pytest.mark.parametrize("where", ["cut", "open"], ids=["cut_0.2_0.6", "open_range"])
@@ -246,6 +250,7 @@ OFF_JS = "async (arg) => {" + HELPERS + r"""
   return out }"""
 
 
+@pytest.mark.feature("FILTER.range")
 @_node()
 def test_t9_off_keeps_the_saved_range_and_switching_on_gives_it_back(node_session, tmp_path):
     """T9 and 6.1: 'inside, remove missing' on b with the cut; then off: every row, and the range kept; then on
@@ -272,6 +277,7 @@ ENDS_JS = "async (arg) => {" + HELPERS + r"""
   return out }"""
 
 
+@pytest.mark.feature("FILTER.range")
 @_node()
 @pytest.mark.parametrize("column", ["e", "b"], ids=["e_four_values", "b_10pc_nan"])
 def test_t10_equal_and_crossed_ends_in_every_state_and_back(node_session, tmp_path, column):
@@ -341,6 +347,7 @@ def _cache_steps(n: int) -> tuple:
     return data, steps, want
 
 
+@pytest.mark.feature("FILTER.range")
 @_node()
 @pytest.mark.parametrize("n", [0, 31, 32, 33, 63, 64, 65])
 def test_t16_the_two_caches_agree_after_every_change(node_session, tmp_path, n):
@@ -395,6 +402,7 @@ WARN_JS = "async (arg) => {" + HELPERS + r"""
   return out }"""
 
 
+@pytest.mark.feature("FILTER.range")
 @_node()
 def test_t17_one_change_signal_per_direct_property_change_with_the_final_rows(node_session, tmp_path):
     """T17 and 6.6: a direct change of `missing`, of `outside`, of both at once, or of the range, from code, gives
@@ -417,6 +425,7 @@ def test_t17_one_change_signal_per_direct_property_change_with_the_final_rows(no
         assert g["after"] == want, f"{c['name']}: {len(g['after'] or [])} rows after the change, numpy {len(want)}"
 
 
+@pytest.mark.feature("FILTER.range")
 @_node()
 @pytest.mark.parametrize("column", ["b", "x"], ids=["b_10pc_nan", "x_no_missing"])
 def test_t17_the_warning_range_empty_follows_the_rows_kept(node_session, tmp_path, column):
