@@ -177,6 +177,13 @@ def _check_load(got, selected, what) -> list:
                        + (f" (per bin: page {g[:4]}..., numpy {w[:4]}...)" if isinstance(g, list) else ""))
     prof = _numpy_profile(v, selected)
     pe, pm = _num(got["profile"]["entries"]), _num(got["profile"]["mean"])
+    pc = _num(got["profile"]["bin_center_0"])
+    _, centres = _bins(np.zeros(1), 10)
+    if pe.shape != (10,) or pm.shape != (10,) or pc.shape != (10,):        # review C11: no broadcasting of one value
+        return [f"{what}: the profile has {pe.shape[0]} entries, {pm.shape[0]} means and {pc.shape[0]} centres, "
+                f"10 bins of x expected"]
+    if not np.allclose(pc, centres, rtol=1e-12, atol=0):
+        bad.append(f"profile centres: page {np.round(pc, 4).tolist()}, expected {np.round(centres, 4).tolist()}")
     if not np.allclose(pe, prof["entries"], rtol=1e-12, atol=0):
         bad.append(f"profile entries: page {np.round(pe, 2).tolist()}, numpy {np.round(prof['entries'], 2).tolist()}")
     if not np.allclose(pm, prof["mean"], rtol=1e-12, atol=1e-15, equal_nan=True):
@@ -184,12 +191,42 @@ def _check_load(got, selected, what) -> list:
     return [f"{what}: {b}" for b in bad]
 
 
+def _d_limits(rows=ROWS) -> tuple:
+    """d's finite minimum and maximum in the original table: where the spinner pair on d starts (6.7, the Architect's
+    decision 1 of 2026-12-13), computed here, not read back from the page (review C06)."""
+    d = K.table(rows)["d"].to_numpy()
+    d = d[np.isfinite(d)]
+    return float(d.min()), float(d.max())
+
+
+@UNIT
+@pytest.mark.feature("FILTER.range")
+def test_t1_the_load_check_refuses_a_profile_of_one_value():
+    """Review C11, negative control: a profile column of one value must not pass as ten equal bins (no broadcasting).
+    Passes today (it checks the check)."""
+    n = 20
+    v = {"x": [(i + 0.5) / n for i in range(n)], "b": [0.5] * n, "d": [0.5] * n, "w": [1.0] * n, "al": [10.0] * n,
+         "d_range": [0.5, 0.5]}
+    sel = np.ones(n, bool)
+    prof = _numpy_profile({k: np.asarray(x, float) for k, x in v.items()}, sel)
+    got = {"decoded": v, "selected": n, "hx": np.histogram(v["x"], bins=20, range=(0, 1))[0].tolist(),
+           "hb": np.histogram(v["b"], bins=20, range=(0, 1))[0].tolist(),
+           "hal": np.histogram(v["al"], bins=2, range=(5, 25))[0].tolist(),
+           "profile": {"entries": [2.0], "mean": [0.55], "bin_center_0": [0.05]}}
+    assert prof["entries"].tolist() == [2.0] * 10
+    assert _check_load(got, sel, "one value"), "a profile of one value passed as ten bins"
+
+
 def _spinner_d_keeps(got) -> np.ndarray:
-    """The rows the spinner pair on d keeps with +∅: the decoded d inside the spinners' range, or missing. The pair
-    starts at d's finite limits from Python (6.7), so on a plain or lossless page it keeps every row; on the lossy
-    page a decoded value can lie just outside those limits."""
+    """The rows the spinner pair on d keeps with +∅: the decoded d inside d's original finite limits, or missing. On a
+    plain or lossless page that is every row; on the lossy page a decoded value can lie just outside those limits
+    (decision 2 of 2026-12-13: accepted, a known limit of lossy pages). The spinners' range on the page must be those
+    limits (checked here); the decoded values are checked against the original ones in T11."""
     v = _decoded(got)
-    lo, hi = v["d_range"]
+    lo, hi = _d_limits()
+    if tuple(v["d_range"]) != (lo, hi):
+        raise AssertionError(f"the spinner pair on d cuts [{v['d_range'][0]!r}, {v['d_range'][1]!r}], d's original "
+                             f"finite limits are [{lo!r}, {hi!r}] (6.7, decision 1)")
     d = v["d"]
     return ~np.isfinite(d) | ((d >= lo) & (d <= hi))
 
@@ -213,6 +250,13 @@ def test_ka_the_known_answers_are_those_of_the_table(rows):
     assert a["today"]["at_load"]["selected"] == int(today.sum())
     if rows == K.ROWS:
         assert a["today"]["at_load"]["selected"] == 5866, a["today"]["at_load"]
+    # review C11: the profile of b places the rows with a finite b (9 of 10) and its entries are the sum of their
+    # weights w = 1 + (i % 4) / 4, computed here from i alone: 1.225 per placed row on average
+    i = np.arange(rows)
+    placed = i % 10 != 3
+    assert a["stage_1b"]["at_load"]["profile_rows"] == int(placed.sum()) == rows - rows // 10
+    assert a["stage_1b"]["at_load"]["profile_entries"] == float(np.sum(1 + (i[placed] % 4) / 4))
+    assert {ROWS: 2450.0, K.ROWS: 12250.0}[rows] == a["stage_1b"]["at_load"]["profile_entries"]
 
 
 @UNIT
@@ -234,6 +278,9 @@ def test_ka_the_page_builds_with_its_controls_figures_and_explanation():
     text = page.plotDict["explanation"].text
     for rule in ("stage_1b", "today"):
         assert f"<td>{answers[rule]['at_load']['selected']}</td>" in text, f"the Explanation lacks the numbers of {rule}"
+    load = answers["stage_1b"]["at_load"]
+    assert f"<td>{load['profile_rows']}</td><td>{load['profile_entries']:g}</td>" in text, \
+        "the Explanation does not show the profile's rows and its weighted entries apart (review C11)"
 
 
 # ================================================================== T1: at load
@@ -251,8 +298,17 @@ def test_t1_at_load_every_row_is_selected_and_each_figure_counts_its_eligible_ro
     p, report, df, answers = _ka_page(node_session, tmp_path, f"t1_{compression}", COMPRESSIONS[compression])
     got = _eval(p, report, LOAD_JS)
     bad = _check_load(got, _spinner_d_keeps(got), f"{compression}, at load")
-    if compression != "lossy_b_c_d" and not _spinner_d_keeps(got).all():
+    keeps = _spinner_d_keeps(got)
+    if compression != "lossy_b_c_d" and not keeps.all():
         bad.append(f"{compression}: the spinner pair on d at its automatic limits does not keep every row")
+    if compression == "lossy_b_c_d":
+        d0, d1 = df["d"].to_numpy(), _decoded(got)["d"]
+        fin = np.isfinite(d0)
+        err = np.abs(d1[fin] - d0[fin]) / np.abs(d0[fin])
+        if not np.all(err <= 2.0 ** -8):
+            bad.append(f"lossy: a decoded d differs from the original by more than 2^-8 relative ({err.max():.3g})")
+        if keeps.all():
+            bad.append("lossy: no decoded d outside d's original limits; the fixture no longer shows decision 2")
     assert not bad, "; ".join(bad)
 
 
@@ -345,8 +401,10 @@ def test_t14_the_scatter_samples_the_rows_with_a_missing_b_and_draws_no_point_th
     got = _eval(p, report, STATES_JS, {"steps": [{"name": "remove missing", "field": "b", "missing": "reject",
                                                     "outside": False}]})
     g = got["remove missing"]
-    if g["sampled_b_missing"] != 0:
-        bad.append(f"with −∅ on b: {g['sampled_b_missing']} sampled rows still have NaN in b")
+    want = int(np.sum(np.isfinite(_decoded(load)["b"]) & keep))
+    if (g["sampled"], g["sampled_b_missing"]) != (want, 0):
+        bad.append(f"with −∅ on b: {g['sampled']} rows sampled, {g['sampled_b_missing']} with NaN in b; expected "
+                   f"{want} and 0 (review C14: an empty sample must not pass)")
     assert not bad, "; ".join(bad)
 
 
@@ -415,3 +473,53 @@ def test_t14_the_facet_grid_profile_of_the_controls_own_column_follows_dfdraw(no
                 diff = np.flatnonzero(~np.isclose(a, r, rtol=1e-9, atol=1e-12, equal_nan=True)) if a.shape == r.shape else []
                 bad.append(f"{state}: {k} differs from dfdraw's oracle in {len(diff)} bins")
     assert not bad, f"facet grid {GRID}, {'weighted' if weighted else 'unweighted'}: " + "; ".join(bad)
+
+
+SET_STATE_JS = r"""([field, missing]) => {
+  const fs = window.__riH.models().filter(m => m.type === 'RangeFilter' && m.field === field && m.active);
+  if (fs.length !== 1) throw Error(fs.length + ' active range filters on ' + field);
+  if (!('missing' in fs[0].properties)) return 'no property missing in RangeFilter';
+  fs[0].setv({missing}); return 'ok' }"""
+
+
+@pytest.mark.node_widgets
+@pytest.mark.backend("node")
+@pytest.mark.layer("integration")
+@pytest.mark.feature("FILTER.range")
+def test_t14_signed_and_not_finite_weights_with_a_minimum_of_rows_draw_dfdraws_lines(node_session, tmp_path):
+    """T14, 6.8 (review C14): the facet grid with two curves whose weights are computed in the browser - cWNegSome
+    (negative in about 1 % of the rows) and cWNotFinite (NaN, +inf, -inf weights) - a minimum of 60 rows per point,
+    and a range control on its Y column qMaxExpR0 (10 % missing). The visible lines equal dfdraw's oracle (rows of
+    non-finite y or weight dropped, signed weights by dfdraw's formulas) with the control in +∅ at load and in −∅:
+    the rows with a missing y stay selected in +∅ but are no curve's rows."""
+    g = F.GRIDS[GRID]
+    df = _grid_table()
+    curves = ["cWNegSome", "cWNotFinite"]
+    obj = F.from_array(df, F.native_arrays(g, widgets=("qMaxExpR0",), curves=curves, min_entries=60))
+    path = F.write_json(obj, tmp_path / "t14_grid_signed.json")
+    F.node_open(node_session, path)
+    refs = {c: F.dfdraw_profile(df, g, weights=F.curve_weights(df, c), kind=F.CURVES[c]["kind"]) for c in curves}
+    want = F.curve_lines(refs, g, min_entries=60)
+    bad = []
+    for state in ("include", "reject"):
+        if state == "reject":
+            r = F.node_eval(node_session, SET_STATE_JS, ["qMaxExpR0", "reject"])
+            if r != "ok":
+                raise AssertionError(NO_PROPERTY + ": " + str(r))
+        raw = F.node_eval(node_session, F.LINES_JS, [F.ENTRY])
+        lines = {}
+        for key, v in raw["lines"].items():
+            parts = key.split(":")
+            r_, c_ = (int(x) for x in parts[0].split(","))
+            lines[(r_, c_) + tuple(int(x) for x in parts[1:])] = (F.decode_numbers(v["x"]), F.decode_numbers(v["y"]))
+        if sorted(lines) != sorted(want):
+            bad.append(f"{state}: {len(set(lines) ^ set(want))} lines differ from the expected set")
+            continue
+        for key, (x, y) in want.items():
+            gx, gy = lines[key]
+            if gx.shape != np.shape(x) or not np.allclose(gx, x, rtol=1e-12, atol=0) \
+                    or not np.allclose(gy, y, rtol=1e-9, atol=1e-12, equal_nan=True):
+                bad.append(f"{state}: line {key} differs from dfdraw's oracle")
+                break
+    assert not bad, "; ".join(bad)
+

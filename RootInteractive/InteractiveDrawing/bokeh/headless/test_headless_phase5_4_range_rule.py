@@ -85,9 +85,9 @@ def _small(n: int) -> dict:
     return {"v": v, "w": w}
 
 
-def _document(tmp_path: Path, tag: str, data: dict, filters: list) -> Path:
+def _document(tmp_path: Path, tag: str, data: dict, filters: list, second: dict | None = None) -> Path:
     """One table and the given range filters, each a root of its own (name, field, range), and an intersection over
-    the filters whose name starts with 'inter'."""
+    the filters whose name starts with 'inter'. `second`: a second table (name 'p54_table2'), for a change of source."""
     from bokeh.document import Document
     from bokeh.models import ColumnDataSource
     from RootInteractive.InteractiveDrawing.bokeh.LazyIntersectionFilter import LazyIntersectionFilter
@@ -101,15 +101,18 @@ def _document(tmp_path: Path, tag: str, data: dict, filters: list) -> Path:
         doc.add_root(f)
     if inter:
         doc.add_root(LazyIntersectionFilter(filters=inter, name="p54_intersection"))
+    if second is not None:
+        doc.add_root(ColumnDataSource(data={k: np.asarray(v, dtype=np.float64) for k, v in second.items()},
+                                      name="p54_table2"))
     out = tmp_path / f"p54_range_rule_{tag}.json"
     out.write_text(json.dumps(doc.to_json(deferred=False)), encoding="utf-8")
     return out
 
 
-def _run(node_session, tmp_path, tag, data, filters, js, arg=None):
+def _run(node_session, tmp_path, tag, data, filters, js, arg=None, second=None):
     report = ScenarioResult(id=f"phase5_4/range_rule/{tag} [node]", outdir=str(tmp_path))
     page = node_session.new_page(report)
-    page.goto(_document(tmp_path, tag, data, filters))
+    page.goto(_document(tmp_path, tag, data, filters, second))
     page.wait_for_function(page.load_condition)
     got = page.evaluate(js, arg)
     assert not report.page_errors, report.page_errors
@@ -125,24 +128,37 @@ def _values(v) -> list:
     return [_num(t) for t in np.asarray(v, dtype=np.float64)]
 
 
-# The JavaScript helpers every test uses: the rows a filter keeps, read through one accessor.
+# The JavaScript helpers every test uses: the rows a filter keeps, read through one accessor. The shape is checked
+# first (review C07): the vector has exactly one true/false per row, the bits exactly ceil(n/32) words with the unused
+# bits of the last word 0; anything else is reported as a wrong shape, never read as rows.
+SHAPE = r"""
+  const shapeOf = (f, acc, out) => {
+    const n = f.source.get_length();
+    if (out == null) return 'null';
+    if (acc === 'vector') {
+      if (out.length !== n) return 'vector of length ' + out.length + ' for ' + n + ' rows';
+      for (let i = 0; i < n; i++) if (out[i] !== true && out[i] !== false) return 'vector entry ' + i + ' is ' + String(out[i]);
+      return '';
+    }
+    if (out.length !== Math.ceil(n / 32)) return out.length + ' words of bits for ' + n + ' rows (' + Math.ceil(n / 32) + ' expected)';
+    let pad = 0; for (let i = n; i < 32 * out.length; i++) if ((out[i >> 5] >>> (i & 31)) & 1) pad++;
+    return pad ? pad + ' unused bits of the last word set' : '';
+  };
+  const rowsFrom = (f, acc, out) => {
+    const bad = shapeOf(f, acc, out);
+    if (bad) return {wrong_shape: bad};
+    const n = f.source.get_length(), rows = [];
+    if (acc === 'vector') { for (let i = 0; i < n; i++) if (out[i]) rows.push(i); return rows }
+    for (let i = 0; i < n; i++) if ((out[i >> 5] >>> (i & 31)) & 1) rows.push(i);
+    return rows;
+  };
+"""
 HELPERS = r"""
   const models = window.__riH.models();
   const byName = n => models.filter(m => m.name === n)[0];
   const num = x => x === 'inf' ? Infinity : x === '-inf' ? -Infinity : x === 'nan' ? NaN : x;
-  const rowsOf = (f, acc) => {
-    if (acc === 'vector') {
-      const v = f.v_compute();
-      if (v == null) return null;
-      const out = []; for (let i = 0; i < v.length; i++) if (v[i]) out.push(i); return out;
-    }
-    const b = f.as_bits(null);
-    if (b == null) return null;
-    const n = f.source.get_length(), out = [];
-    for (let i = 0; i < n; i++) if ((b[i >> 5] >>> (i & 31)) & 1) out.push(i);
-    let pad = 0; for (let i = n; i < 32 * b.length; i++) if ((b[i >> 5] >>> (i & 31)) & 1) pad++;
-    return pad ? {rows: out, padding_bits_set: pad} : out;
-  };
+""" + SHAPE + r"""
+  const rowsOf = (f, acc) => rowsFrom(f, acc, acc === 'vector' ? f.v_compute() : f.as_bits(null));
   const state = (f, s) => {
     const lacking = ['missing', 'outside'].filter(k => !(k in f.properties));
     if (lacking.length) throw new Error('no property ' + lacking.join(', ') + ' in RangeFilter');
@@ -296,80 +312,150 @@ def test_t10_equal_and_crossed_ends_in_every_state_and_back(node_session, tmp_pa
 
 
 CACHE_JS = "async (arg) => {" + HELPERS + r"""
-  const f = byName('cache'), log = [];
-  let handed = null, handedCopy = null;
+  const f = byName('inter_cache'), inter = byName('p54_intersection'), log = [];
+  const snaps = [];                       // every buffer of bits handed out, with a copy taken when it was handed
+  const keep = b => { if (b != null && !snaps.some(s => s.buf === b)) snaps.push({buf: b, copy: Array.from(b), step: cur}) };
+  let cur = '';
   for (const s of arg.steps) {
+    cur = s.name;
     try {
       if (s.op === 'state') state(f, s);
       if (s.op === 'range') f.range = s.range.map(num);
       if (s.op === 'field') f.field = s.field;
       if (s.op === 'active') f.active = s.active;
       if (s.op === 'data') { const d = Object.assign({}, f.source.data); d[s.column] = new Float64Array(s.values.map(num)); f.source.data = d }
+      if (s.op === 'resize') { const d = {}; for (const k in s.columns) d[k] = new Float64Array(s.columns[k].map(num)); f.source.data = d }
+      if (s.op === 'source') f.source = byName(s.source);
     } catch (e) { log.push({step: s.name, error: String(e && e.message || e)}); continue }
     for (const acc of s.reads) {
-      const r = rowsOf(f, acc);
-      log.push({step: s.name, acc, rows: r});
-      if (acc === 'bits' && handed === null) { handed = f.as_bits(null); handedCopy = handed ? Array.from(handed) : null }
+      if (acc === 'intersection') { log.push({step: s.name, acc, rows: Array.from(inter.get_indices())}); continue }
+      const out = acc === 'vector' ? f.v_compute() : f.as_bits(null);
+      if (acc === 'bits') keep(out);
+      log.push({step: s.name, acc, rows: rowsFrom(f, acc, out)});
     }
   }
-  const kept = handed === null || handedCopy === null || Array.from(handed).every((v, i) => v === handedCopy[i]);
-  return {log, handed_bits_kept: kept} }"""
+  const changed = snaps.filter(s => s.buf.length !== s.copy.length || Array.from(s.buf).some((v, i) => v !== s.copy[i]))
+                       .map(s => s.step);
+  return {log, snapshots: snaps.length, changed_snapshots: changed} }"""
 
 
 def _cache_steps(n: int) -> tuple:
-    """The steps of T16 and numpy's rows after each: (steps for JS, expected rows per step)."""
+    """The steps of T16 and numpy's rows after each: (steps for JS, expected rows per step, second table). Each read
+    is checked: the filter's rows through both accessors in both orders, and the table's intersection (all rows while
+    the filter is off). The intersection is not read after a change of the data or the source: refreshing the
+    intersection's own cache then is stage 2 (proposal 7.4); today it keeps stale rows there. The steps: load, a range move, each state, off and on, a change of field, a same-length
+    replacement of the data, a replacement with two rows more and back (n+2, then n), and a change of the source to
+    a second table of n+1 rows (review C07)."""
     data = _small(n)
-    cur = {"field": "v", "range": CUT, "state": "+0", "values": dict(data)}
+    cur = {"field": "v", "range": CUT, "state": "+0", "values": dict(data), "active": True}
     steps, want = [], []
 
     def add(name, op, reads, **kw):
         steps.append(dict(name=name, op=op, reads=reads, **kw))
-        want.append(O.rows(cur["values"][cur["field"]], *cur["range"], cur["state"]))
+        rule = O.rows(cur["values"][cur["field"]], *cur["range"], cur["state"])
+        length = len(cur["values"][cur["field"]])
+        want.append({"rule": rule, "intersection": rule if cur["active"] else list(range(length))})
 
-    add("load: bits, then vector", "none", ["bits", "vector"])
-    cur["range"] = (0.1, 0.5); add("range moved: vector, then bits", "range", ["vector", "bits"],
+    add("load: bits, then vector", "none", ["bits", "vector", "intersection"])
+    cur["range"] = (0.1, 0.5); add("range moved: vector, then bits", "range", ["vector", "bits", "intersection"],
                                    range=[0.1, 0.5])
-    cur["state"] = "-0"; add("remove missing: bits, then vector", "state", ["bits", "vector", "bits"],
+    cur["state"] = "-0"; add("remove missing: bits, then vector", "state", ["bits", "vector", "bits", "intersection"],
                              missing="reject", outside=False)
     cur["state"] = "~+0"; add("outside, keep missing: vector, then bits", "state", ["vector", "bits", "vector"],
                               missing="include", outside=True)
-    cur["state"] = "0"; add("only missing: bits, then vector", "state", ["bits", "vector"], missing="only",
-                            outside=False)
-    add("off, then on: vector, then bits", "active", ["vector"], active=False)
-    add("on again: bits, then vector", "active", ["bits", "vector"], active=True)
+    cur["state"] = "0"; add("only missing: bits, then vector", "state", ["intersection", "bits", "vector"],
+                            missing="only", outside=False)
+    cur["active"] = False; add("off: vector, then the intersection", "active", ["vector", "intersection"], active=False)
+    cur["active"] = True; add("on again: bits, then vector", "active", ["bits", "intersection", "vector"], active=True)
     cur["state"] = "~-0"; add("outside, remove missing: vector, then bits", "state", ["vector", "bits"],
                               missing="reject", outside=True)
-    cur["field"] = "w"; add("field changed to w: bits, then vector", "field", ["bits", "vector"], field="w")
+    cur["field"] = "w"; add("field changed to w: bits, then vector", "field", ["bits", "vector", "intersection"],
+                            field="w")
     new = (np.arange(n) * 0.13) % 1.0
     new[np.arange(n) % 3 == 1] = np.nan
     cur["values"] = dict(cur["values"], w=new)
-    add("same-length data replaced: vector, then bits", "data", ["vector", "bits"], column="w", values=_values(new))
-    return data, steps, want
+    add("same-length data replaced: vector, then bits", "data", ["vector", "bits"], column="w",
+        values=_values(new))
+    for k, length in enumerate((n + 2, n)):
+        cols = _small(length)
+        cols["w"] = (np.arange(length) * 0.29 + 0.07 * k) % 1.0
+        cols["w"][np.arange(length) % 4 == 0] = -np.inf
+        cur["values"] = cols
+        add(f"{length} rows: bits, then vector", "resize", ["bits", "vector"],
+            columns={c: _values(v) for c, v in cols.items()})
+    second = _small(n + 1)
+    second["w"] = (np.arange(n + 1) * 0.47) % 1.0
+    second["w"][np.arange(n + 1) % 6 == 5] = np.nan
+    cur["values"] = second
+    add("source changed to a table of n+1 rows: vector, then bits", "source", ["vector", "bits"],
+        source="p54_table2")
+    return data, steps, want, second
 
 
 @pytest.mark.feature("FILTER.range")
 @_node()
 @pytest.mark.parametrize("n", [0, 31, 32, 33, 63, 64, 65])
 def test_t16_the_two_caches_agree_after_every_change(node_session, tmp_path, n):
-    """T16 and 6.6: one filter, read alternately through as_bits and v_compute, after loading, a range move, each
-    state, off and on, a change of field and a same-length replacement of the data. Every read equals numpy's rows,
-    the unused bits of the last word stay 0, and the bits handed out first keep their values. Today the vector read
-    after the bits (and the bits after the vector) are stale or empty: the two-cache defect of 6.6."""
-    data, steps, want = _cache_steps(n)
-    got = _run(node_session, tmp_path, f"cache_{n}", data, [("cache", "v", CUT)], CACHE_JS, {"steps": steps})
+    """T16 and 6.6: one filter in the table's intersection, read alternately through as_bits and v_compute and
+    through the intersection, after loading, a range move, each state, off and on, a change of field, a same-length
+    replacement of the data, a change of the number of rows (n+2, then n) and a change of source. Every read has the
+    exact shape (n true/false values; ceil(n/32) words, unused bits 0) and equals numpy's rows; the intersection keeps
+    every row while the filter is off; every buffer of bits handed out keeps its values afterwards. Today the vector
+    read after the bits (and the bits after the vector) are stale or empty: the two-cache defect of 6.6."""
+    data, steps, want, second = _cache_steps(n)
+    got = _run(node_session, tmp_path, f"cache_{n}", data, [("inter_cache", "v", CUT)], CACHE_JS, {"steps": steps},
+               second=second)
     by_step = {s["name"]: w for s, w in zip(steps, want)}
     errors = [f"{e['step']}: {e['error']}" for e in got["log"] if "error" in e]
-    wrong = [f"{e['step']} [{e['acc']}]: page {e['rows'] if not isinstance(e['rows'], list) else len(e['rows'])} "
-             f"rows, numpy {len(by_step[e['step']])}"
-             for e in got["log"] if "rows" in e and e["rows"] != by_step[e["step"]]]
+
+    def show(r):
+        return r if not isinstance(r, list) else f"{len(r)} rows"
+    wrong = [f"{e['step']} [{e['acc']}]: page {show(e['rows'])}, numpy {len(by_step[e['step']][key])} rows"
+             for e in got["log"] if "rows" in e
+             for key in ["intersection" if e["acc"] == "intersection" else "rule"]
+             if e["rows"] != by_step[e["step"]][key]]
     msg = []
     if errors:
         msg.append(NO_PROPERTY + "; ".join(errors[:2]))
     if wrong:
         msg.append(f"{len(wrong)} stale or wrong reads (6.6: each cache must be valid on its own): " + "; ".join(wrong[:4]))
-    if not got["handed_bits_kept"]:
-        msg.append("bits handed out earlier changed later (6.6: new bits go into a new buffer)")
+    if got["changed_snapshots"]:
+        msg.append("bits handed out earlier changed later (6.6: new bits go into a new buffer), handed at: "
+                   + "; ".join(got["changed_snapshots"][:3]))
     assert not msg, f"{n} rows: " + " | ".join(msg)
+
+
+# Negative controls of the checks above (review C07): made-up filters that give a short vector, one word of bits too
+# few or too many, a set unused bit, or that write into bits handed out earlier. The checks must catch each one.
+MUTANTS_JS = "async (arg) => {" + SHAPE + r"""
+  const n = 65, src = {get_length: () => n};
+  const good = new Int32Array(3), out = {};
+  const mutants = {
+    short_vector: ['vector', Array(1).fill(true)],
+    vector_of_numbers: ['vector', Array(n).fill(1)],
+    bits_one_word_short: ['bits', new Int32Array(2)],
+    bits_one_word_too_many: ['bits', new Int32Array(4)],
+    unused_bit_set: ['bits', (() => { const b = new Int32Array(3); b[2] = 1 << 5; return b })()],
+    right: ['bits', good],
+  };
+  for (const k in mutants) out[k] = shapeOf({source: src}, mutants[k][0], mutants[k][1]);
+  const handed = new Int32Array(3), copy = Array.from(handed);
+  handed[0] = 7;                                            // a later computation reusing the handed buffer
+  out.reused_buffer_detected = Array.from(handed).some((v, i) => v !== copy[i]);
+  return out }"""
+
+
+@pytest.mark.feature("FILTER.range")
+@_node()
+def test_t16_the_shape_checks_catch_wrong_outputs(node_session, tmp_path):
+    """Review C07, negative controls: the shape check used by T2-T17 rejects a vector of the wrong length or of
+    numbers, bits with a word too few or too many or with an unused bit set, and the snapshot check sees a buffer
+    reused after it was handed out; it accepts the right shape. Passes today (it checks the checks)."""
+    got = _run(node_session, tmp_path, "mutants", {"v": np.zeros(3)}, [("f", "v", CUT)], MUTANTS_JS)
+    for k in ("short_vector", "vector_of_numbers", "bits_one_word_short", "bits_one_word_too_many", "unused_bit_set"):
+        assert got[k], f"the shape check accepted the mutant '{k}'"
+    assert got["right"] == "", f"the shape check refused the right shape: {got['right']}"
+    assert got["reused_buffer_detected"], "the snapshot check missed a reused buffer"
 
 
 SIGNAL_JS = "async (arg) => {" + HELPERS + r"""
@@ -381,6 +467,8 @@ SIGNAL_JS = "async (arg) => {" + HELPERS + r"""
     try {
       if (s.op === 'state') state(f, s);
       if (s.op === 'range') f.range = s.range.map(num);
+      if (s.op === 'field') f.field = s.field;
+      if (s.op === 'active') f.active = s.active;
     } catch (e) { return {error: String(e && e.message || e)} }
     out[s.name] = {emitted, seen, after: rowsOf(f, 'vector')};
   }
@@ -396,7 +484,9 @@ WARN_JS = "async (arg) => {" + HELPERS + r"""
       try { state(f, s) } catch (e) { return {error: String(e && e.message || e)} }
       const before = warns.length;
       const r = rowsOf(f, acc);
-      out[s.name + ' ' + acc] = {rows: r === null ? null : (Array.isArray(r) ? r.length : r), warned: warns.length > before};
+      const mine = warns.slice(before).filter(w => w.includes('Range empty') && w.includes(f.field));
+      out[s.name + ' ' + acc] = {rows: r === null ? null : (Array.isArray(r) ? r.length : r), warned: mine.length > 0,
+                                 other_warnings: warns.length - before - mine.length};
     }
   } finally { console.warn = old }
   return out }"""
@@ -405,21 +495,25 @@ WARN_JS = "async (arg) => {" + HELPERS + r"""
 @pytest.mark.feature("FILTER.range")
 @_node()
 def test_t17_one_change_signal_per_direct_property_change_with_the_final_rows(node_session, tmp_path):
-    """T17 and 6.6: a direct change of `missing`, of `outside`, of both at once, or of the range, from code, gives
-    exactly one native change signal, and at that signal the filter already keeps its final rows (no wrong
-    intermediate rows)."""
+    """T17 and 6.6: a direct change of `missing`, of `outside`, of both at once, of the range, of the field, or of
+    `active`, from code, gives exactly one native change signal, and at that signal the filter already keeps its final
+    rows (no wrong intermediate rows). The filter's own accessors keep its rule while it is off (the table's
+    intersection, not the filter, ignores an inactive filter)."""
     data = _columns(N)
     changes = [dict(name="remove missing", op="state", missing="reject", outside=False, want=("-0", CUT)),
                dict(name="outside", op="state", missing="reject", outside=True, want=("~-0", CUT)),
                dict(name="both at once", op="state", missing="include", outside=False, want=("+0", CUT)),
-               dict(name="range moved", op="range", range=[0.3, 0.7], want=("+0", (0.3, 0.7)))]
+               dict(name="range moved", op="range", range=[0.3, 0.7], want=("+0", (0.3, 0.7))),
+               dict(name="field changed to d", op="field", field="d", want=("+0", (0.3, 0.7), "d")),
+               dict(name="switched off", op="active", active=False, want=("+0", (0.3, 0.7), "d")),
+               dict(name="switched on", op="active", active=True, want=("+0", (0.3, 0.7), "d"))]
     arg = {"changes": [{k: v for k, v in c.items() if k != "want"} for c in changes]}
     got = _run(node_session, tmp_path, "signals_b", data, [("sig", "b", CUT)], SIGNAL_JS, arg)
     if "error" in got:
         raise AssertionError(NO_PROPERTY + got["error"])
     for c in changes:
-        st, (lo, hi) = c["want"]
-        want, g = O.rows(data["b"], lo, hi, st), got[c["name"]]
+        st, (lo, hi), col = (c["want"] + ("b",))[:3]
+        want, g = O.rows(data[col], lo, hi, st), got[c["name"]]
         assert g["emitted"] == 1, f"{c['name']}: {g['emitted']} change signals, exactly one expected"
         assert all(s == want for s in g["seen"]), f"{c['name']}: wrong rows at the change signal (an intermediate state)"
         assert g["after"] == want, f"{c['name']}: {len(g['after'] or [])} rows after the change, numpy {len(want)}"
@@ -429,8 +523,8 @@ def test_t17_one_change_signal_per_direct_property_change_with_the_final_rows(no
 @_node()
 @pytest.mark.parametrize("column", ["b", "x"], ids=["b_10pc_nan", "x_no_missing"])
 def test_t17_the_warning_range_empty_follows_the_rows_kept(node_session, tmp_path, column):
-    """T17 and 6.5: the console warning 'Range empty' is printed exactly when the filter keeps no row by its whole
-    rule. With the range [5, 6] (no value inside) on b: 'inside, remove missing' warns; 'inside, keep missing',
+    """T17 and 6.5: the console warning 'Range empty' (with the field's name; any other warning does not count) is
+    printed exactly when the filter keeps no row by its whole rule. With the range [5, 6] (no value inside) on b: 'inside, remove missing' warns; 'inside, keep missing',
     'outside' and 'only missing' keep rows and do not warn. On x (no missing value) 'only missing' keeps nothing and
     warns."""
     data = _columns(N)

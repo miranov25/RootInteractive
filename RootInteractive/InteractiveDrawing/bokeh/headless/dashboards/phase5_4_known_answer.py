@@ -104,14 +104,22 @@ def known_answers(df: pd.DataFrame) -> dict:
     fin = lambda a: a[np.isfinite(a)]
     d_lo, d_hi = float(fin(v["d"]).min()), float(fin(v["d"]).max())     # the spinner pair on d: its finite limits
 
+    w = df["w"].to_numpy()
+
     def counts(selected):
         sel = np.asarray(selected)
         hx = np.histogram(v["x"][sel], bins=20, range=(0, 1))[0]
         hb = np.histogram(v["b"][sel & np.isfinite(v["b"])], bins=20, range=(0, 1))[0]
         hal = np.histogram(v["al"][sel & np.isfinite(v["al"])], bins=2, range=(5, 25))[0]
-        prof = int(np.sum(sel & np.isfinite(v["b"])))
+        placed = sel & np.isfinite(v["b"]) & (v["b"] >= 0) & (v["b"] <= 1)
+        kx = np.clip(np.searchsorted(np.linspace(0, 1, 11), v["x"], side="right") - 1, 0, 9)
+        # the profile of b in 10 bins of x: the rows it places (a physical count) and its entries, the sum of their
+        # weights w (review C11: two different numbers, both shown)
         return {"selected": int(sel.sum()), "histogram_x": int(hx.sum()), "histogram_b": int(hb.sum()),
-                "histogram_al": [int(t) for t in hal], "profile_entries": prof}
+                "histogram_al": [int(t) for t in hal], "profile_rows": int(placed.sum()),
+                "profile_entries": float(w[placed].sum()),
+                "bins": {"histogram_x": [int(t) for t in hx], "histogram_b": [int(t) for t in hb],
+                         "profile_entries": [float(t) for t in np.bincount(kx[placed], weights=w[placed], minlength=10)]}}
 
     inside = lambda a, lo, hi: (a >= lo) & (a <= hi)
     every = np.ones(len(df), dtype=bool)
@@ -139,7 +147,8 @@ def explanation(ans: dict) -> str:
     new, old = ans["stage_1b"], ans["today"]["at_load"]
     load = new["at_load"]
     row = lambda label, c: (f"<tr><td>{label}</td><td>{c['selected']}</td><td>{c['histogram_x']}</td>"
-                            f"<td>{c['histogram_b']}</td><td>{c['histogram_al']}</td><td>{c['profile_entries']}</td></tr>")
+                            f"<td>{c['histogram_b']}</td><td>{c['histogram_al']}</td><td>{c['profile_rows']}</td>"
+                            f"<td>{c['profile_entries']:g}</td></tr>")
     return f"""
 <h3>PHASE_5_4 known-answer page: missing values in range controls</h3>
 <p>The table has {n} rows and no random numbers. A <b>missing value</b> (∅) is NaN, +inf or −inf. Missing rows:
@@ -151,11 +160,13 @@ each control has a small popup button: off; +∅ inside the range, keep missing 
 missing; ¬+∅ outside, keep missing; ¬−∅ outside, remove missing; ∅ only the missing rows. On x, which has no missing
 value, the popup has only off, on and ¬.</p>
 <p><b>What to check.</b> The histogram counts are the sums over the bins (hover a bar for one bin). A histogram counts
-only the rows whose value it can place: the histogram of b never counts its NaN rows, whatever the control does.</p>
+only the rows whose value it can place: the histogram of b never counts its NaN rows, whatever the control does. The
+profile of b is weighted by w (1, 1.25, 1.5, 1.75): its entries are the sum of the weights of the rows it places,
+not their number.</p>
 <table border="1" cellpadding="3">
 <tr><th>state</th><th>selected rows</th><th>histogram x</th><th>histogram b</th><th>histogram al (2 bins)</th>
-<th>profile b(x) entries</th></tr>
-{row("at load, after stage 1b (every control +∅)", load)}
+<th>profile b(x): rows it places</th><th>profile b(x): entries (sum of the weights w)</th></tr>
+{row("at load, after stage 1b (x on; b, c, al +∅ at open ranges; d +∅ at its finite limits; the slider on b off)", load)}
 {row("b: choose −∅", new['b_remove_missing'])}
 {row("b: choose ∅ (only missing)", new['b_only_missing'])}
 {row("c: range 0.2 to 0.6, choose ¬+∅", new['c_0.2_0.6_outside_keep_missing'])}
@@ -187,6 +198,12 @@ def page_arrays(df: pd.DataFrame):
     widget_layout = [["ctl_x", "ctl_b", "ctl_c"], ["ctl_d", "ctl_al", "ctl_b_slider"]]
     return {"aliasArray": [dict(ALIAS)], "histogramArray": [dict(h) for h in HISTOGRAMS], "layout": layout,
             "widgetLayout": widget_layout}, [list(c) for c in CONTROLS], figures, ans
+
+
+# the popup labels at load after stage 1b (6.1, 6.4): x has no missing value (three states, "on"); the single slider on
+# b is toggleable, so it starts off
+POPUP_LABELS = {"popup:ctl_x": "on", "popup:ctl_b": "+∅", "popup:ctl_c": "+∅", "popup:ctl_d": "+∅", "popup:ctl_al": "+∅",
+                "popup:ctl_b_slider": "off"}
 
 
 def _commit() -> str:
@@ -248,14 +265,27 @@ def check_page(output: Path, answers: dict) -> dict:
           const ms = [...Bokeh.documents[0]._all_models.values()];
           const col = n => { const h = ms.find(m => m.name === n); return h ? Array.from(h.get_column('bin_count')) : null };
           const hx = col('hx'), hb = col('hb');
+          const pr = ms.find(m => m.name === 'hbx_1');
           return {histogram_x: hx && hx.reduce((a, c) => a + c, 0), histogram_b: hb && hb.reduce((a, c) => a + c, 0),
-                  histogram_al: col('hal'), popups: ms.filter(m => m.type === 'Dropdown').map(d => d.label)} }""")
+                  histogram_al: col('hal'), bins: {histogram_x: hx, histogram_b: hb,
+                  profile_entries: pr ? Array.from(pr.get_column('entries')) : null},
+                  popups: Object.fromEntries(ms.filter(m => m.name && m.name.startsWith('popup:')).map(d => [d.name, d.label]))} }""")
         drawn = {"sliders": page.locator(".noUi-target").count(), "spinner_fields": page.locator("input.bk-input").count()}
         browser.close()
     want_new, want_old = answers["stage_1b"]["at_load"], answers["today"]["at_load"]
-    rule = ("stage 1b" if sums["histogram_x"] == want_new["histogram_x"] else
-            "today's" if sums["histogram_x"] == want_old["histogram_x"] else "NEITHER")
-    return {"console_errors": errors, "drawn": drawn, "sums": sums, "matches_the_rule_of": rule}
+
+    def same(want):                       # every bin of x and b, al's two bins, and the profile's entries per bin
+        b = sums["bins"]
+        return (b["histogram_x"] == want["bins"]["histogram_x"] and b["histogram_b"] == want["bins"]["histogram_b"]
+                and sums["histogram_al"] == want["histogram_al"] and b["profile_entries"] is not None
+                and np.allclose(b["profile_entries"], want["bins"]["profile_entries"], rtol=1e-12, atol=0))
+    rule = "stage 1b" if same(want_new) else "today's" if same(want_old) else "NEITHER"
+    problems = [f"popup {k}: {sums['popups'].get(k)!r}, expected {v!r}" for k, v in POPUP_LABELS.items()
+                if sums["popups"].get(k) != v]
+    # a resource the page could not fetch (a blocked network) is reported apart from the page's own errors
+    network = [e for e in errors if e.startswith("Failed to load resource")]
+    return {"console_errors": [e for e in errors if e not in network], "network_errors": network, "drawn": drawn,
+            "sums": {k: sums[k] for k in sums if k != "bins"}, "matches_the_rule_of": rule, "popup_problems": problems}
 
 
 def main(argv=None) -> int:
@@ -263,6 +293,10 @@ def main(argv=None) -> int:
     ap.add_argument("--rows", type=int, default=ROWS)
     ap.add_argument("--output", type=Path, required=True)
     ap.add_argument("--check", action="store_true", help="open the page in headless Chromium and report")
+    ap.add_argument("--expect", choices=("stage1b", "today"), default="stage1b",
+                    help="what --check accepts: the page of stage 1b (every bin, the popups, no console error), or "
+                         "today's start commit (the blank page of the +inf slider defect: a demonstration, not a pass "
+                         "of the change)")
     a = ap.parse_args(argv)
     m = build_page(a.output, a.rows)
     print("page:", json.dumps({k: m[k] for k in ("page", "page_bytes", "page_sha256", "commit", "seconds")}))
@@ -271,10 +305,21 @@ def main(argv=None) -> int:
     if a.check:
         c = check_page(a.output, m["known_answers"])
         print("check: controls drawn", json.dumps(c["drawn"]), "| sums", json.dumps(c["sums"]))
-        print("check: the page follows", c["matches_the_rule_of"], "rule | console errors:", len(c["console_errors"]))
+        print("check: the page follows", c["matches_the_rule_of"], "rule | console errors:", len(c["console_errors"]),
+              "| resources not loaded:", len(c["network_errors"]))
         for e in c["console_errors"][:5]:
             print("  console error:", e[:300])
-        return 0 if c["drawn"]["sliders"] >= 5 and c["matches_the_rule_of"] != "NEITHER" else 1
+        for e in c["popup_problems"]:
+            print("  popup:", e)
+        if a.expect == "today":
+            ok = c["drawn"]["sliders"] == 0 and any("noUiSlider" in e for e in c["console_errors"])
+            print("check: today's start commit:", "the blank page of the +inf defect, as known" if ok else
+                  "NOT the known blank page")
+            return 0 if ok else 1
+        ok = (c["drawn"]["sliders"] >= 5 and c["matches_the_rule_of"] == "stage 1b" and not c["console_errors"]
+              and not c["popup_problems"])
+        print("check: stage 1b page", "OK" if ok else "FAILED")
+        return 0 if ok else 1
     return 0
 
 

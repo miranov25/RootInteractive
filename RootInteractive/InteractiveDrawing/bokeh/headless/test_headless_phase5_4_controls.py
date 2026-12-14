@@ -185,7 +185,8 @@ def _popup(page):
 
 
 def _close(a, b) -> bool:
-    return math.isclose(float(a), float(b), rel_tol=1e-12, abs_tol=1e-300)
+    """Equal to 12 significant digits; no absolute tolerance, so 0 is not close to 5e-324 (review C10)."""
+    return math.isclose(float(a), float(b), rel_tol=1e-12, abs_tol=0.0)
 
 
 def _named(name: str) -> tuple:
@@ -298,17 +299,32 @@ def test_t8_degenerate_columns_get_valid_limits_and_stay_on(case, type_, kind):
     """T8, 6.7, degenerate cases: a column without a finite value or an empty table gets the neutral display 0 to 1;
     a constant column (or one finite value v) gets [v - 0.5, v + 0.5], or a padding of a few float spacings where
     those two numbers are equal (2^53, 1e20, 1e308), one-sided at the largest double. In every case: finite,
-    distinct start and end, a positive step, editing disabled, and the filter stays on (a zero step never switches it
-    off); the filter's cut keeps the value v."""
+    distinct start and end, a positive step (both spinners' steps for the pair), editing disabled, and the filter stays
+    on (a zero step never switches it off); the filter's cut keeps the value v. At the largest and the most negative
+    double a named refusal, or the neutral display 0 to 1 with a cut that keeps v, are accepted too (review C10)."""
     values = DEGENERATE[case]
-    page = _build(_one(values), [_widget(kind, V, type=type_)])
+    extreme = case in ("constant_largest_double", "constant_most_negative_double")
+    if extreme:
+        try:
+            page = _raw_build(_one(values), [_widget(kind, V, type=type_)])
+        except ValueError as e:
+            assert any(f in str(e) for f in _named(V)), f"{kind}, {case}: the refusal does not name {V!r}: {e}"
+            return
+    else:
+        page = _build(_one(values), [_widget(kind, V, type=type_)])
     got = _shown(page, V, kind)
     bad = L.valid(got["start"], got["end"], got["step"], spinner=kind == "spinnerRange")
+    if kind == "spinnerRange":
+        bad += [f"max spinner: {b}" for b in L.valid(got["start"], got["end"], got["step_max"], spinner=True)]
     fin = L.finite(values)
     if not bad:
-        if fin.size == 0:
+        if fin.size == 0 or (extreme and (got["start"], got["end"]) == (0, 1)):
             if (got["start"], got["end"]) != (0, 1):
                 bad.append(f"[{got['start']!r}, {got['end']!r}], expected the neutral display [0, 1]")
+            if fin.size:
+                lo, hi = got["filter"]["range"]
+                if not lo <= float(fin[0]) <= hi:
+                    bad.append(f"the neutral display cuts the value: the filter's cut [{lo!r}, {hi!r}]")
         else:
             v = float(fin[0])
             bad += L.padding_problems(v, float(got["start"]), float(got["end"]))
@@ -335,8 +351,9 @@ SPANS = {
 @pytest.mark.parametrize("kind", KINDS)
 @pytest.mark.parametrize("case", list(SPANS))
 def test_t8_extreme_spans_keep_their_true_ends(case, kind):
-    """T8, 6.7: adjacent subnormal values (a span too small to divide into 30 bins: the step is the smallest
-    positive step that keeps the span), same-sign extreme spans (the midpoint start/2 + end/2 stays finite where
+    """T8, 6.7: adjacent subnormal values (a span too small to divide into 30 bins: the true ends with the smallest
+    positive step that keeps the span, or a padding of a few float spacings - both accepted, review C10), same-sign
+    extreme spans (the midpoint start/2 + end/2 stays finite where
     (start + end)/2 overflows), and finite negative and zero ends keep their true start and end, with a valid step."""
     values, types = SPANS[case]
     bad = []
@@ -345,8 +362,13 @@ def test_t8_extreme_spans_keep_their_true_ends(case, kind):
         got = _shown(page, V, kind)
         fin = L.finite(values)
         problems = L.valid(got["start"], got["end"], got["step"], spinner=kind == "spinnerRange")
-        if not problems and (got["start"], got["end"]) != (float(fin.min()), float(fin.max())):
-            problems.append(f"[{got['start']!r}, {got['end']!r}], expected [{fin.min()!r}, {fin.max()!r}]")
+        if kind == "spinnerRange":
+            problems += [f"max spinner: {b}" for b in L.valid(got["start"], got["end"], got["step_max"], spinner=True)]
+        if not problems:
+            problems += L.span_problems(fin.min(), fin.max(), got["start"], got["end"])
+        lo, hi = got["filter"]["range"]
+        if not problems and kind != "slider" and not (lo <= fin.min() and hi >= fin.max()):
+            problems.append(f"the filter's cut [{lo!r}, {hi!r}] does not keep every finite value")
         if not problems and kind == "slider" and got["value"] != L.midpoint(got["start"], got["end"]):
             problems.append(f"value {got['value']!r}, expected the midpoint {L.midpoint(got['start'], got['end'])!r}")
         bad += [f"type {type_}: {p}" for p in problems]
@@ -372,6 +394,18 @@ def test_t8_the_display_midpoint_is_not_the_mean():
     page = _build(_one([0.0, 0.0, 9.0]), [_widget("slider", V)])
     got = _shown(page, V, "slider")
     assert got["value"] == 4.5, f"value {got['value']!r}, expected the midpoint 4.5 (the mean is 3)"
+
+
+@UNIT
+@pytest.mark.feature("FILTER.range")
+@pytest.mark.parametrize("bins", [np.int64(7), 7.0], ids=["numpy_int64", "float_7.0"])
+def test_t8_integer_like_bins_are_accepted(bins):
+    """T8, 6.7 (review C10): bins given as numpy's int64 or as an integer-valued float are a valid number of bins."""
+    df = _table()
+    page = _build(df, [_widget("range", "b", type="minmax", bins=bins)])
+    start, end, step = L.expected(df["b"], "minmax", bins=7)
+    bad = _limits_problems(_shown(page, "b", "range"), "range", start, end, step, True)
+    assert not bad, f"bins {bins!r}: " + "; ".join(bad)
 
 
 BAD_SETTINGS = [
@@ -484,6 +518,10 @@ def test_t8_sigma_tm_small_and_empty_trimmed_samples(kind):
                              f"named refusal: {e}") from None
     got = _shown(page, V, kind)
     bad = L.valid(got["start"], got["end"], got["step"], spinner=kind == "spinnerRange")
+    lo, hi = got["filter"]["range"]
+    if got["filter"]["active"] and not (lo <= 0.0 and hi >= 99.0):
+        bad.append(f"the filter cuts [{lo!r}, {hi!r}]: without a trimmed sample there is no centre, so the control "
+                   f"must not cut (review C10: a valid display alone is not enough)")
     assert not bad, f"{kind}, sigmaTM on 0..99, limits (0.5, 0.5) (empty trimmed sample): " + "; ".join(bad)
 
 
@@ -570,6 +608,40 @@ def test_t13_a_non_numeric_range_column_is_refused_by_name(kind):
 
 @UNIT
 @pytest.mark.feature("FILTER.range")
+@pytest.mark.parametrize("prop,value", [("missing", "drop"), ("missing", "yes"), ("outside", "yes")])
+def test_t13_the_filter_model_refuses_an_invalid_value(prop, value):
+    """T13, 6.4 (review C12): RangeFilter's `missing` takes "include", "reject" or "only", `outside` True or False;
+    the model itself refuses any other value (a ValueError from the property's validation)."""
+    from RootInteractive.InteractiveDrawing.bokeh.RangeFilter import RangeFilter
+    if prop not in RangeFilter.properties():
+        raise AssertionError(NO_PROPERTY)
+    with pytest.raises(ValueError):
+        RangeFilter(**{prop: value})
+
+
+@UNIT
+@pytest.mark.feature("FILTER.range")
+def test_t13_an_invalid_page_value_is_refused_on_a_page_without_controls():
+    """T13, 6.4 (review C12): an invalid page-wide value is refused also when the page has no control."""
+    _refused(lambda: _raw_build(_table(), [], missing="yes"), [_named("yes"), "include", "reject"],
+             "page-wide missing='yes' without controls")
+
+
+@UNIT
+@pytest.mark.feature("FILTER.range")
+@pytest.mark.parametrize("kind", ["range", "slider"])
+def test_t13_a_parameter_control_gets_no_popup(kind):
+    """6.2 (review C12): a control of a parameter selects no rows; it gets no popup button and no filter (holds
+    today)."""
+    parameters = [{"name": "p", "value": [0.2, 0.8] if kind == "range" else 0.5, "range": [0, 1]}]
+    page = _build(_table(), [[kind, ["p"]]], parameters=parameters)
+    names = [d.name for d in _models(page, "Dropdown")]
+    assert "popup:p" not in names, f"a popup for the parameter p: {names}"
+    assert not [f for f in _models(page, "RangeFilter") if f.field == "p"], "a range filter on the parameter p"
+
+
+@UNIT
+@pytest.mark.feature("FILTER.range")
 @pytest.mark.parametrize("value", ["include", "reject"])
 def test_t13_a_page_value_is_accepted_on_a_page_without_controls(value):
     """T13, 6.4: a valid page-wide value is accepted even on a page without controls (holds today)."""
@@ -635,6 +707,9 @@ PRECEDENCE = [
     ("toggleable_keeps_reject_outside", {"toggleable": True, "missing": "reject", "outside": True}, "off",
      ("reject", True), False),
 ]
+# the same cases with the options written in the reverse order (review C12): the order of writing never matters
+PRECEDENCE += [(name + "_reversed", dict(reversed(list(options.items()))), label, props, active)
+               for name, options, label, props, active in PRECEDENCE if len(options) > 1]
 
 
 @UNIT
@@ -728,10 +803,10 @@ def test_t12_explicit_limits_on_an_alias_build(kind):
     2026-12-13)."""
     page = _build(_alias_table(), [[kind, ["al", 12.0, 18.0, 1.0], {"type": "sigma"}]], aliases=[ALIAS])
     lo, hi = _filter(page, "al").range
-    if kind == "slider":
-        assert 12.0 <= lo <= hi <= 18.0, (lo, hi)
-    else:
-        assert (lo, hi) == (12.0, 18.0), (lo, hi)
+    # the cut, computed here (review C06): the range slider cuts [12, 18]; the single slider stands at the middle 15
+    # with the builder's step (18 - 12) / 30 and cuts half a step around it
+    want = (12.0, 18.0) if kind == "range" else (15 - 0.1, 15 + 0.1)
+    assert _close(lo, want[0]) and _close(hi, want[1]), f"{kind}: the cut [{lo}, {hi}], expected {want}"
 
 
 # ================================================================== T17: toggleable, the old button, layout names
@@ -797,17 +872,27 @@ HELPERS = r"""
   const bits = f => {
     const b = f.as_bits(null), n = f.source.get_length(), out = [];
     if (b == null) return null;
+    if (b.length !== Math.ceil(n / 32)) return {wrong_shape: b.length + ' words for ' + n + ' rows'};
     for (let i = 0; i < n; i++) if ((b[i >> 5] >>> (i & 31)) & 1) out.push(i);
     return out;
   };
+  const selected = () => {               // the rows the table's intersection keeps (what the figures receive)
+    const s = models.filter(m => m.type === 'LazyIntersectionFilter');
+    if (s.length !== 1) throw Error(s.length + ' intersections of filters');
+    return Array.from(s[0].get_indices());
+  };
+  const editors = field => models.filter(m => ((m.type === 'RangeSlider' || m.type === 'Slider') && m.name === field)
+                                            || (m.type === 'Spinner' && (m.title === 'min(' + field + ')' || m.title === 'max(' + field + ')')));
   const props = f => ({range: Array.from(f.range).map(str), active: f.active,
                        missing: 'missing' in f.properties ? f.missing : null,
                        outside: 'outside' in f.properties ? f.outside : null});
   const column = f => Array.from(f.source.get_column(f.field)).map(str);
-  const popup = () => {
-    // a Bokeh Dropdown or a subclass of it: the models that have both properties of a Dropdown
-    const ds = models.filter(m => m.properties && 'menu' in m.properties && 'split' in m.properties);
-    if (ds.length !== 1) throw Error('NO_POPUP ' + ds.length + ' popup buttons');
+  const popup = (control) => {
+    // a Bokeh Dropdown or a subclass of it: the models that have both properties of a Dropdown; with a control's
+    // name, the one named "popup:<control>"
+    const ds = models.filter(m => m.properties && 'menu' in m.properties && 'split' in m.properties
+                                  && (control === undefined || m.name === 'popup:' + control));
+    if (ds.length !== 1) throw Error('NO_POPUP ' + ds.length + ' popup buttons' + (control === undefined ? '' : ' named popup:' + control));
     return ds[0];
   };
   const spinner = title => {
@@ -892,15 +977,17 @@ def test_t4_t5_every_control_keeps_numpys_rows_on_the_page(node_session, tmp_pat
 
 
 CHOICES_JS = _wrap(r"""
-  const d = popup(), f = filterOf(arg.field), out = {menu_before: d.menu.map(m => m[1]), steps: [], column: column(f)};
-  const w = models.filter(m => (m.type === 'RangeSlider' || m.type === 'Slider') && m.name === arg.field)[0];
+  const d = popup(arg.field), f = filterOf(arg.field), ed = editors(arg.field);
+  const out = {menu_before: d.menu.map(m => m[1]), steps: [], column: column(f), other: arg.other ? column(filterOf(arg.other)) : null,
+               start: {props: props(f), selected: selected()}};
   for (const value of arg.sequence) {
     let emitted = 0, at = [];
     const slot = () => { emitted++; at.push(bits(f)) };
     f.change.connect(slot);
     await choose(d, value);
     f.change.disconnect(slot);
-    out.steps.push({value, label: d.label, props: props(f), rows: bits(f), emitted, at, disabled: w ? w.disabled : null});
+    out.steps.push({value, label: d.label, props: props(f), rows: bits(f), selected: selected(), emitted, at,
+                    disabled: ed.map(w => w.disabled)});
   }
   // the menu stays while the data changes (P-D2 a): the column's missing values replaced by finite ones
   const src = f.source, col = Array.from(src.get_column(arg.field)).map(x => (x - x) !== 0 ? 0.5 : x);
@@ -908,52 +995,178 @@ CHOICES_JS = _wrap(r"""
   out.menu_after = d.menu.map(m => m[1]);
   return out""")
 
+# The logical cut each kind of control sets at build for [b, 0.2, 0.6, 0.01], computed here, not read from the page
+# (review C05): the range slider cuts [0.2, 0.6]; the single slider stands at the middle 0.4 with the builder's step
+# (0.6 - 0.2) / 30 and cuts half a step around it; the spinner pair takes b's finite minimum and maximum (decision 1).
+def _pinned_cut(kind: str, column: str = "b") -> tuple:
+    if kind == "range":
+        return (0.2, 0.6)
+    if kind == "slider":
+        step = (0.6 - 0.2) / 30
+        return (0.4 - step / 2, 0.4 + step / 2)
+    v = _table()[column].to_numpy()
+    v = v[np.isfinite(v)]
+    return (float(v.min()), float(v.max()))
+
+
+OTHER_CUT = (0.1, 0.9)            # a second, active control on x, so "off" is checked with another filter on
+
+
+def _check_choices(got: dict, cut: tuple, kind: str) -> list:
+    """The findings of the popup-choice test, given what the page reported and the pinned cut (a function of its own,
+    so the negative controls below can feed it wrong pages)."""
+    bad = []
+    col = got["column"]
+    other = O.rows(np.asarray([_num(v) for v in got["other"]]), *OTHER_CUT, "+0") if got.get("other") else None
+    for st in got["steps"]:
+        v, pr = st["value"], st["props"]
+        if pr["missing"] is None:
+            return [NO_PROPERTY]
+        if st["label"] != v:
+            bad.append(f"{v}: the popup shows {st['label']!r}")
+        if st["emitted"] != 1:
+            bad.append(f"{v}: {st['emitted']} change signals, exactly one expected")
+        lo, hi = (_num(t) for t in pr["range"])
+        if not (_close(lo, cut[0]) and _close(hi, cut[1])):
+            bad.append(f"{v}: the cut is [{lo}, {hi}], the control was built with [{cut[0]}, {cut[1]}] (a choice "
+                       f"must keep the cut)")
+        if v == "off":
+            if pr["active"]:
+                bad.append("off: the filter is still on")
+            if not all(st["disabled"]):
+                bad.append("off: the control can still be edited")
+            want_sel = other if other is not None else list(range(len(col)))
+            if st["selected"] != want_sel:
+                bad.append(f"off: {len(st['selected'])} rows selected, expected {len(want_sel)} (the other filters only)")
+            continue
+        missing, outside = O.PROPERTIES[TO_ORACLE[v]]
+        if pr["missing"] != missing or (v != "∅" and bool(pr["outside"]) != outside):
+            bad.append(f"{v}: missing={pr['missing']!r}, outside={pr['outside']!r}; expected missing={missing!r}"
+                       + ("" if v == "∅" else f", outside={outside}"))
+        if not pr["active"]:
+            bad.append(f"{v}: the filter is off")
+        if any(st["disabled"]):
+            bad.append(f"{v}: the control cannot be edited")
+        expect = _rows(col, cut[0], cut[1], v)
+        if st["rows"] != expect:
+            bad.append(f"{v}: {len(st['rows']) if isinstance(st['rows'], list) else st['rows']} rows, numpy {len(expect)}")
+        want_sel = sorted(set(expect) & set(other)) if other is not None else expect
+        if st["selected"] != want_sel:
+            bad.append(f"{v}: {len(st['selected'])} rows selected by the table, numpy {len(want_sel)}")
+        if any(a != expect for a in st["at"]):
+            bad.append(f"{v}: other rows at the change signal (an intermediate state)")
+    if got["menu_after"] != got["menu_before"]:
+        bad.append(f"the menu changed with the data: {got['menu_before']} -> {got['menu_after']}")
+    return bad
+
+
+def _num(t):
+    return np.nan if t == "nan" else np.inf if t == "inf" else -np.inf if t == "-inf" else float(t)
+
 
 @pytest.mark.node_widgets
 @pytest.mark.backend("node")
 @pytest.mark.layer("integration")
 @pytest.mark.feature("FILTER.range")
-@pytest.mark.parametrize("kind", ["range", "slider"])
+@pytest.mark.parametrize("kind", KINDS)
 def test_t9_t17_each_popup_choice_sets_the_state_with_one_signal(node_session, tmp_path, kind):
-    """T9, T17 in Node: on a page with one control on b (10% NaN), each popup choice sets the label, the filter's
-    state and numpy's rows, with exactly one change signal of the filter, at which the rows are already the final
-    ones. "off" switches the filter off and the slider cannot be edited; switching on again keeps the range. The menu
-    does not change when the column's missing values are replaced by finite ones (P-D2 a)."""
-    page = _build(_table(), [[kind, ["b", 0.2, 0.6, 0.01]]])
+    """T9, T17 in Node: a page with a control on b (10% NaN), built with [b, 0.2, 0.6, 0.01], and a second control on
+    x cut to [0.1, 0.9]. Each choice of b's popup ("popup:b") sets the label, the filter's `missing` and `outside`,
+    and numpy's rows for the cut the control was built with (computed here, not read back: review C05), with exactly
+    one change signal, at which the rows are already the final ones. The table selects the rows of both filters.
+    "off" switches b's filter off (the table then keeps x's rows), the editors cannot be edited, and the cut is kept;
+    switching on gives it back. The menu does not change when the column's missing values are replaced by finite
+    ones (P-D2 a)."""
+    page = _build(_table(), [[kind, ["b", 0.2, 0.6, 0.01]], ["range", ["x", *OTHER_CUT, 0.01]]])
     p, report = _node_page(node_session, tmp_path, f"t9_choices_{kind}", page)
     sequence = ["−∅", "¬+∅", "off", "¬−∅", "∅", "off", "+∅"]
-    got = _eval(p, report, CHOICES_JS, {"field": "b", "sequence": sequence})
+    got = _eval(p, report, CHOICES_JS, {"field": "b", "other": "x", "sequence": sequence})
     _raise_on_error(got, f"{kind} on b")
+    bad = _check_choices(got, _pinned_cut(kind), kind)
+    assert not bad, f"{kind} on b: " + "; ".join(bad)
+
+
+@UNIT
+@pytest.mark.feature("FILTER.range")
+def test_t9_the_choice_check_catches_a_lost_cut_and_a_wrong_state():
+    """Review C05, negative controls: the check of the test above fails a page whose first choice resets the cut to
+    [0, 1] (the rows then follow the wrong cut), and a page whose filter keeps the old `missing`. Passes today."""
+    col = [0.1, 0.3, 0.5, 0.9, "nan"]
+    good = {"column": col, "menu_before": SIX, "menu_after": SIX, "other": None,
+            "steps": [{"value": "−∅", "label": "−∅", "emitted": 1, "disabled": [False],
+                       "props": {"range": [0.2, 0.6], "active": True, "missing": "reject", "outside": False},
+                       "rows": [1, 2], "selected": [1, 2], "at": [[1, 2]]}]}
+    assert _check_choices(good, (0.2, 0.6), "range") == [], _check_choices(good, (0.2, 0.6), "range")
+    lost = json.loads(json.dumps(good))
+    lost["steps"][0]["props"]["range"] = [0.0, 1.0]
+    lost["steps"][0]["rows"] = lost["steps"][0]["selected"] = [0, 1, 2, 3]
+    lost["steps"][0]["at"] = [[0, 1, 2, 3]]
+    assert _check_choices(lost, (0.2, 0.6), "range"), "a choice that reset the cut to [0, 1] passed the check"
+    stale = json.loads(json.dumps(good))
+    stale["steps"][0]["props"]["missing"] = "include"
+    assert _check_choices(stale, (0.2, 0.6), "range"), "a filter that kept the old `missing` passed the check"
+
+
+THREE_JS = CHOICES_JS
+
+
+@pytest.mark.node_widgets
+@pytest.mark.backend("node")
+@pytest.mark.layer("integration")
+@pytest.mark.feature("FILTER.range")
+@pytest.mark.parametrize("kind", KINDS)
+def test_t9_the_three_choices_on_a_column_without_missing_values(node_session, tmp_path, kind):
+    """T9, 6.1 (P-D2 a) in Node: on x (finite, three items) "¬" keeps the finite rows outside the cut, "off" every row,
+    "on" the rows inside; "on" is never "only missing" (review C12). The cut is kept."""
+    page = _build(_table(), [[kind, ["x", 0.2, 0.6, 0.01]]])
+    p, report = _node_page(node_session, tmp_path, f"t9_three_{kind}", page)
+    got = _eval(p, report, THREE_JS, {"field": "x", "sequence": ["¬", "off", "on"]})
+    _raise_on_error(got, f"{kind} on x")
+    cut = _pinned_cut(kind, "x")
     bad = []
     for st in got["steps"]:
         v, pr = st["value"], st["props"]
         if pr["missing"] is None:
-            raise AssertionError(f"{kind} on b: " + NO_PROPERTY)
+            raise AssertionError(f"{kind} on x: " + NO_PROPERTY)
         if st["label"] != v:
             bad.append(f"{v}: the popup shows {st['label']!r}")
-        if st["emitted"] != 1:
-            bad.append(f"{v}: {st['emitted']} change signals, exactly one expected")
+        lo, hi = (_num(t) for t in pr["range"])
+        if not (_close(lo, cut[0]) and _close(hi, cut[1])):
+            bad.append(f"{v}: the cut is [{lo}, {hi}], built with {cut}")
         if v == "off":
-            if pr["active"]:
-                bad.append("off: the filter is still on")
-            if st["disabled"] is False:
-                bad.append("off: the slider can still be edited")
+            if pr["active"] or st["selected"] != list(range(N)):
+                bad.append(f"off: active={pr['active']}, {len(st['selected'])} rows selected, every row expected")
             continue
-        if not pr["active"]:
-            bad.append(f"{v}: the filter is off")
-        if st["disabled"]:
-            bad.append(f"{v}: the slider cannot be edited")
-        expect = _rows(got["column"], *pr["range"], v)
-        if st["rows"] != expect:
-            bad.append(f"{v}: {len(st['rows'] or [])} rows, numpy {len(expect)}")
-        if any(a != expect for a in st["at"]):
-            bad.append(f"{v}: other rows at the change signal (an intermediate state)")
-    ranges = {tuple(st["props"]["range"]) for st in got["steps"]}
-    if len(ranges) != 1:
-        bad.append(f"the range changed across the choices (off must keep it): {sorted(ranges)}")
-    if got["menu_after"] != got["menu_before"]:
-        bad.append(f"the menu changed with the data: {got['menu_before']} -> {got['menu_after']}")
-    assert not bad, f"{kind} on b: " + "; ".join(bad)
+        if pr["missing"] == "only":
+            bad.append(f"{v}: the filter is set to 'only missing' on a column without missing values")
+        expect = _rows(got["column"], cut[0], cut[1], "¬+∅" if v == "¬" else "+∅")
+        if st["rows"] != expect or st["selected"] != expect:
+            bad.append(f"{v}: {len(st['rows'])} rows, {len(st['selected'])} selected; numpy {len(expect)}")
+    assert not bad, f"{kind} on x: " + "; ".join(bad)
+
+
+START_JS = _wrap(r"""
+  const f = filterOf('b');
+  return {props: props(f), rows: bits(f), selected: selected(), column: column(f)}""")
+
+
+@pytest.mark.node_widgets
+@pytest.mark.backend("node")
+@pytest.mark.layer("integration")
+@pytest.mark.feature("FILTER.range")
+@pytest.mark.parametrize("name,options,label,props,active", PRECEDENCE, ids=[p[0] for p in PRECEDENCE])
+def test_t9_the_start_state_keeps_numpys_rows(node_session, tmp_path, name, options, label, props, active):
+    """T9, 6.4 in Node (review C12): the range slider on b, cut [0.2, 0.6], with the options of each case: the table
+    selects numpy's rows of the start state - every row when the control starts off; only the missing rows for
+    missing="only", also together with outside=True (only wins)."""
+    page = _build(_table(), [["range", ["b", 0.2, 0.6, 0.01], options]])
+    p, report = _node_page(node_session, tmp_path, f"t9_start_{name}", page)
+    got = _eval(p, report, START_JS)
+    _raise_on_error(got, name)
+    if got["props"]["missing"] is None:
+        raise AssertionError(f"{options}: " + NO_PROPERTY)
+    want = list(range(N)) if label == "off" else _rows(got["column"], 0.2, 0.6, label)
+    assert got["selected"] == want, f"{options}: {len(got['selected'])} rows selected, numpy {len(want)} ({label})"
 
 
 # ------------------------------------------------------------------ T10: live edits of the spinner pair
@@ -971,64 +1184,84 @@ SPINNER_JS = _wrap(r"""
   return out""")
 
 SPINNER_EDITS = [
-    ("equal_ends", [{"which": "min", "value": 0.5}, {"which": "max", "value": 0.5}],
-     [("normal", 0.5, None), ("equal", 0.5, 0.5)]),
-    ("min_above_max_and_back", [{"which": "min", "value": 1.5}, {"which": "max", "value": 2.0}],
-     [("crossed", None, None), ("normal", 1.5, 2.0)]),
-    ("max_below_min_and_back", [{"which": "max", "value": 0.0}, {"which": "max", "value": 0.7}],
-     [("crossed", None, None), ("normal", None, 0.7)]),
+    ("equal_ends", [{"which": "min", "value": 0.5}, {"which": "max", "value": 0.5}]),
+    ("min_above_max_and_back", [{"which": "min", "value": 1.5}, {"which": "max", "value": 2.0}]),
+    ("max_below_min_and_back", [{"which": "max", "value": 0.0}, {"which": "max", "value": 0.7}]),
     ("non_finite_typed_values", [{"which": "min", "value": "nan"}, {"which": "max", "value": "inf"},
-                                 {"which": "min", "value": "-inf"}],
-     [("refused", None, None), ("refused", None, None), ("refused", None, None)]),
+                                 {"which": "min", "value": "-inf"}]),
 ]
+SPINNER_STATES = [("+∅", {}), ("−∅", {"missing": "reject"}), ("¬+∅", {"outside": True}),
+                  ("¬−∅", {"outside": True, "missing": "reject"}), ("∅", {"missing": "only"})]
+
+
+def _spinner_expectations(edits, start: tuple) -> list:
+    """The pair's values after each typed edit, computed here (review C13): a finite value replaces its end, a value
+    that is not a finite number is refused (both ends stay); the ends are never swapped."""
+    lo, hi = start
+    out = []
+    for e in edits:
+        v = _num(e["value"]) if isinstance(e["value"], str) else float(e["value"])
+        refused = not math.isfinite(v)
+        if not refused:
+            lo, hi = (v, hi) if e["which"] == "min" else (lo, v)
+        out.append((lo, hi, refused))
+    return out
 
 
 @pytest.mark.node_widgets
 @pytest.mark.backend("node")
 @pytest.mark.layer("integration")
 @pytest.mark.feature("FILTER.range")
-@pytest.mark.parametrize("name,edits,expect", SPINNER_EDITS, ids=[s[0] for s in SPINNER_EDITS])
-def test_t10_live_edits_of_the_spinner_pair(node_session, tmp_path, name, edits, expect):
-    """T10, 6.5, 6.7 (P-D1 a) in Node: typed edits of the spinner pair on b (10% NaN), default state +∅.
-    - equal ends (low = high): an equality cut; both spinners keep their last positive step (today it becomes 0);
-    - crossed ends, in both orientations: the ends are not swapped, inside keeps no finite row (so +∅ keeps only the
-      missing rows), the steps stay positive, both spinners show the problem colour `ri-problem`; uncrossed again,
-      the normal rule and no problem colour;
-    - a typed value that is not a finite number (NaN, +inf, -inf) is not accepted: the spinner keeps its previous
-      value and the filter its range.
-    The rows are numpy's for the filter's range after each edit."""
-    p, report = _node_page(node_session, tmp_path, f"t10_{name}", _build(_table(), [_widget("spinnerRange", "b")]))
+@pytest.mark.parametrize("label,options", SPINNER_STATES, ids=["keep", "remove", "outside_keep", "outside_remove",
+                                                               "only"])
+@pytest.mark.parametrize("name,edits", SPINNER_EDITS, ids=[s[0] for s in SPINNER_EDITS])
+def test_t10_live_edits_of_the_spinner_pair(node_session, tmp_path, name, edits, label, options):
+    """T10, 6.5, 6.7 (P-D1 a) in Node: typed edits of the spinner pair on b (10% NaN), in each 'on' state of the
+    popup (review C13). After each edit, both spinners show exactly the values computed here and the filter's range
+    is the same; the state (`missing`, `outside`) is unchanged; the rows are numpy's for that range and state.
+    - equal ends (low = high): an equality cut; each spinner keeps its last positive step (today it becomes 0);
+    - crossed ends, in both orientations: the ends are not swapped, inside keeps no finite row, the steps stay those
+      before the edit, both spinners show the problem colour `ri-problem`; uncrossed again, no problem colour;
+    - a typed value that is not a finite number (NaN, +inf, -inf) is refused: both spinners and the range keep their
+      previous values."""
+    p, report = _node_page(node_session, tmp_path, f"t10_{name}_{options}",
+                           _build(_table(), [_widget("spinnerRange", "b", **options)]))
     got = _eval(p, report, SPINNER_JS, {"field": "b", "edits": edits})
     _raise_on_error(got, name)
     if got["start"]["props"]["missing"] is None:
         raise AssertionError(f"{name}: " + NO_PROPERTY)
+    start = _pinned_cut("spinnerRange")
     bad, before = [], got["start"]
+    if not (_close(_num(before["lo"]), start[0]) and _close(_num(before["hi"]), start[1])):
+        bad.append(f"the pair starts at ({before['lo']}, {before['hi']}), b's finite limits are {start}")
     col = got["column"]
-    for st, (what, lo_want, hi_want) in zip(got["steps"], expect):
+    for st, (lo_w, hi_w, refused) in zip(got["steps"], _spinner_expectations(edits, start)):
         e = f"{st['edit']['which']} := {st['edit']['value']}"
-        lo, hi = st["props"]["range"]
-        steps = (float(st["step_lo"]), float(st["step_hi"]))
-        if not all(s > 0 for s in steps):
-            bad.append(f"{e}: steps {steps}, positive expected (the last positive step is kept)")
-        if what == "refused":
-            if (st["lo"], st["hi"]) != (before["lo"], before["hi"]) or st["props"]["range"] != before["props"]["range"]:
-                bad.append(f"{e}: accepted ({st['lo']}, {st['hi']}), filter [{lo}, {hi}]; the previous value "
-                           f"({before['lo']}, {before['hi']}) expected")
-        elif what == "crossed":
-            if not float(lo) > float(hi):
-                bad.append(f"{e}: the filter range [{lo}, {hi}] is not crossed (the ends must not be swapped)")
-            if not all(st["problem"]):
-                bad.append(f"{e}: no problem colour ri-problem on the spinners")
-        else:
-            if lo_want is not None and float(lo) != lo_want or hi_want is not None and float(hi) != hi_want:
-                bad.append(f"{e}: the filter range [{lo}, {hi}], expected [{lo_want}, {hi_want}]")
-            if any(st["problem"]):
-                bad.append(f"{e}: the problem colour stays on normal ends")
-        expect_rows = _rows(col, lo, hi, "+∅")
+        shown = (_num(st["lo"]), _num(st["hi"]))
+        lo, hi = (_num(t) for t in st["props"]["range"])
+        if not (_close(shown[0], lo_w) and _close(shown[1], hi_w)):
+            bad.append(f"{e}: the spinners show {shown}, expected ({lo_w}, {hi_w})" + (" (refused)" if refused else ""))
+        if not (_close(lo, lo_w) and _close(hi, hi_w)):
+            bad.append(f"{e}: the filter range [{lo}, {hi}], expected [{lo_w}, {hi_w}]")
+        if (st["props"]["missing"], st["props"]["outside"]) != (before["props"]["missing"], before["props"]["outside"]) \
+                or not st["props"]["active"]:
+            bad.append(f"{e}: the state changed to {st['props']}")
+        steps = (_num(st["step_lo"]), _num(st["step_hi"]))
+        crossed_or_equal = lo_w >= hi_w
+        if crossed_or_equal and steps != (_num(before["step_lo"]), _num(before["step_hi"])):
+            bad.append(f"{e}: steps {steps}, the last positive steps ({before['step_lo']}, {before['step_hi']}) expected")
+        if not all(x > 0 for x in steps):
+            bad.append(f"{e}: steps {steps}, positive expected")
+        if lo_w > hi_w and not all(st["problem"]):
+            bad.append(f"{e}: crossed ends without the problem colour ri-problem on both spinners")
+        if lo_w <= hi_w and any(st["problem"]):
+            bad.append(f"{e}: the problem colour stays on ends that are not crossed")
+        expect_rows = _rows(col, lo_w, hi_w, label)
         if st["rows"] != expect_rows:
-            bad.append(f"{e}: {len(st['rows'] or [])} rows, numpy {len(expect_rows)}")
+            bad.append(f"{e}: {len(st['rows']) if isinstance(st['rows'], list) else st['rows']} rows, numpy "
+                       f"{len(expect_rows)}")
         before = st
-    assert not bad, f"{name}: " + "; ".join(bad)
+    assert not bad, f"{name}, {label}: " + "; ".join(bad)
 
 
 @pytest.mark.node_widgets
@@ -1052,6 +1285,47 @@ def test_t10_a_zero_step_never_switches_the_filter_or_remove_missing_off(node_se
     assert st["rows"] == expect, f"{len(st['rows'] or [])} rows, numpy {len(expect)} (the finite rows)"
 
 
+# ------------------------------------------------------------------ T8 in Node: extreme limits survive serialisation
+EXTREME_JS = _wrap(r"""
+  const ws = models.filter(m => ['RangeSlider', 'Slider', 'Spinner'].includes(m.type));
+  return ws.map(w => ({type: w.type, start: str(w.start === undefined ? w.low : w.start), end: str(w.end === undefined ? w.high : w.end),
+                       step: str(w.step), value: Array.isArray(w.value) ? Array.from(w.value).map(str) : str(w.value)}))""")
+EXTREME_PAGES = {"constant_largest_double": np.full(20, np.finfo(np.float64).max),
+                 "constant_1e308": np.full(20, 1e308),
+                 "adjacent_subnormals": np.array([5e-324, 1e-323] * 10),
+                 "same_sign_extreme_positive": np.linspace(1e308, 1.7e308, 20),
+                 "no_finite_value": np.array([np.nan, np.inf, -np.inf, np.nan])}
+
+
+@pytest.mark.node_widgets
+@pytest.mark.backend("node")
+@pytest.mark.layer("integration")
+@pytest.mark.feature("FILTER.range")
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("case", list(EXTREME_PAGES))
+def test_t8_extreme_limits_reach_the_page_as_finite_numbers(node_session, tmp_path, case, kind):
+    """T8, 6.7 in Node (review C10): the limits of extreme columns reach the page's widgets as finite numbers with a
+    positive step, with no page error (no NaN step, no blank page). A spinner's `low` and `high` may also be empty
+    (no bound). A page refused by name at build passes."""
+    try:
+        page = _raw_build(_one(EXTREME_PAGES[case]), [_widget(kind, V)])
+    except ValueError as e:
+        assert any(f in str(e) for f in _named(V)), f"{kind}, {case}: the refusal does not name {V!r}: {e}"
+        return
+    p, report = _node_page(node_session, tmp_path, f"t8_extreme_{case}_{kind}", page)
+    got = _eval(p, report, EXTREME_JS)
+    _raise_on_error(got, case)
+    bad = []
+    for w in got:
+        bounds = [w["start"], w["end"]] if w["type"] != "Spinner" else [b for b in (w["start"], w["end"]) if b is not None]
+        nums = bounds + [w["step"]] + (w["value"] if isinstance(w["value"], list) else [w["value"]])
+        if any(x is None or isinstance(x, str) for x in nums):
+            bad.append(f"{w['type']}: a number that is not finite in the page: {w}")
+        elif not w["step"] > 0:
+            bad.append(f"{w['type']}: step {w['step']} is not positive")
+    assert got and not bad, f"{kind}, {case}: " + ("; ".join(bad) or "no widget on the page")
+
+
 # ------------------------------------------------------------------ T12: the alias [10, 20, NaN] in Node
 ALIAS_JS = _wrap(r"""
   const f = filterOf(arg.field);
@@ -1072,13 +1346,23 @@ ALIAS_JS = _wrap(r"""
   }
   return out""")
 
+STEP_AL = 10 / 30
+# (name, widget, revise, the logical cut pinned here, the state): the cut is computed from the alias's true values
+# [10, 20, NaN], never read back from the page (review C06)
 ALIAS_PAGES = [
-    ("range_auto", ["range", ["al"]], True),
-    ("slider_auto", ["slider", ["al"]], True),
-    ("spinner_pair_auto", ["spinnerRange", ["al"]], False),
-    ("explicit_cut_12_18", ["range", ["al", 12.0, 18.0, 1.0]], True),
-    ("known_column_x", ["range", ["x"]], False),
+    ("range_auto", ["range", ["al"]], True, (-np.inf, np.inf), "+∅"),
+    ("slider_auto", ["slider", ["al"]], True, (15 - STEP_AL / 2, 15 + STEP_AL / 2), "+∅"),
+    ("spinner_pair_auto", ["spinnerRange", ["al"]], True, (10.0, 20.0), "+∅"),
+    ("explicit_cut_12_18", ["range", ["al", 12.0, 18.0, 1.0]], True, (12.0, 18.0), "+∅"),
+    pytest.param("explicit_cut_5_15_remove_missing", ["range", ["al", 5.0, 15.0, 1.0], {"missing": "reject"}], True,
+                 (5.0, 15.0), "−∅", id="explicit_cut_5_15_remove_missing",
+                 marks=pytest.mark.xfail(strict=True, reason=(
+                     "stage 2 (proposal 7.4): after a change of the data, the table's intersection of filters keeps "
+                     "its old rows; here row 0 leaves the cut with the revision but the histogram still counts it"))),
+    ("range_auto_only_missing", ["range", ["al"], {"missing": "only"}], True, (-np.inf, np.inf), "∅"),
+    ("known_column_x", ["range", ["x"]], False, (-np.inf, np.inf), "+∅"),
 ]
+ALIAS_PAGES = [pytest.param(*a, id=a[0]) if type(a) is tuple else a for a in ALIAS_PAGES]
 ALIAS_HIST = [{"name": "hx", "variables": ["x"], "nbins": 3, "range": [0.5, 3.5]}]
 ALIAS_FIGURE = [[["bin_center"], ["bin_count"], {"source": "hx"}]]
 
@@ -1087,54 +1371,50 @@ ALIAS_FIGURE = [[["bin_center"], ["bin_count"], {"source": "hx"}]]
 @pytest.mark.backend("node")
 @pytest.mark.layer("integration")
 @pytest.mark.feature("FILTER.range")
-@pytest.mark.parametrize("name,widget,revise", ALIAS_PAGES, ids=[a[0] for a in ALIAS_PAGES])
-def test_t12_a_control_on_an_alias_never_cuts_by_a_neutral_interval(node_session, tmp_path, name, widget, revise):
+@pytest.mark.parametrize("name,widget,revise,cut,label", ALIAS_PAGES)
+def test_t12_a_control_on_an_alias_never_cuts_by_a_neutral_interval(node_session, tmp_path, name, widget, revise,
+                                                                     cut, label):
     """T12, 6.7 (C31, N42) in Node: x = [1, 2, 3] and the alias al = [10, 20, NaN], computed in the browser; one
-    control per page and an unrelated histogram of x (3 bins on [0.5, 3.5]).
-    - the range slider at its automatic limits keeps all three rows (open range, +∅);
-    - the single slider starts at the true limits 10 to 20 (value 15, step 10/30), the spinner pair at 10 and 20
-      (all three rows kept);
-    - an explicit cut [12, 18] stays as given (+∅ keeps the NaN row only);
-    - the histogram of x counts exactly the rows of the expected selection;
-    - after a revision (x := [2, 4, 3], so al = [20, 40, NaN]) the single slider's display follows (20 to 40) and
-      no cut moves;
+    control per page and an unrelated histogram of x (3 bins on [0.5, 3.5]). The expected cut of each control is
+    computed here from the alias's true values (review C06), and the rows and the histogram from that cut:
+    - the range slider at its automatic limits: the open range, all three rows (+∅), only the NaN row (∅);
+    - the single slider starts at the true limits 10 to 20 (value 15, step 10/30) and cuts half a step around 15;
+    - the spinner pair shows 10 and 20 and cuts [10, 20] (all three rows kept);
+    - explicit cuts stay as given ([12, 18] with +∅ keeps the NaN row; [5, 15] with −∅ keeps row 0);
+    - after a revision (x := [2, 4, 3], so al = [20, 40, NaN]) the alias's values follow, no cut moves, the rows and
+      the histogram follow the new values, and the single slider's display follows (20 to 40);
     - the range on x, whose limits Python knows, behaves as today (positive control)."""
     field = widget[1][0]
     page = _build(_alias_table(), [widget], figures=ALIAS_FIGURE, histograms=ALIAS_HIST, aliases=[ALIAS])
     p, report = _node_page(node_session, tmp_path, f"t12_{name}", page)
     got = _eval(p, report, ALIAS_JS, {"field": field, "revise": revise})
     _raise_on_error(got, name)
-    ld = got["load"]
+    if got["load"]["props"]["missing"] is None and label != "+∅":
+        raise AssertionError(f"{name}: " + NO_PROPERTY)
     bad = []
-    lo, hi = ld["props"]["range"]
-    if name == "slider_auto":
-        w = ld["widget"]
-        if (w["start"], w["end"]) != (10, 20):
-            bad.append(f"the slider starts at [{w['start']}, {w['end']}], expected the true limits [10, 20]")
-        step = 10 / 30
-        if not (_close(float(lo), 15 - step / 2) and _close(float(hi), 15 + step / 2)):
-            bad.append(f"the slider's cut [{lo}, {hi}], expected 15 +- half a step {step}")
-    if name == "spinner_pair_auto" and ld["spinners"] != [10, 20]:
-        bad.append(f"the spinners start at {ld['spinners']}, expected the true limits [10, 20]")
-    if name == "explicit_cut_12_18" and (lo, hi) != (12, 18):
-        bad.append(f"the explicit cut became [{lo}, {hi}]")
-    if name in ("range_auto", "known_column_x") and (lo, hi) != ("-inf", "inf"):
-        bad.append(f"the automatic range is [{lo}, {hi}], not open")
-    if field == "al" and ld["column"] != [10, 20, "nan"]:
-        bad.append(f"non-vacuity: the alias is {ld['column']}")
-    expect = _rows(ld["column"], lo, hi, "+∅")
-    if ld["rows"] != expect:
-        bad.append(f"{len(ld['rows'] or [])} rows kept {ld['rows']}, expected {expect}")
-    counts = np.histogram(np.array([1.0, 2.0, 3.0])[expect], bins=3, range=(0.5, 3.5))[0].tolist()
-    if ld["hist"] != counts:
-        bad.append(f"the histogram of x counts {ld['hist']}, the expected selection gives {counts}")
+
+    def check(state, x, values, when):
+        lo, hi = (_num(t) for t in state["props"]["range"])
+        if not (_close(lo, cut[0]) and _close(hi, cut[1])):
+            bad.append(f"{when}: the cut is [{lo}, {hi}], expected [{cut[0]}, {cut[1]}]")
+        if field == "al" and state["column"] != values:
+            bad.append(f"{when}: the alias is {state['column']}, expected {values}")
+        expect = O.rows(np.asarray([_num(v) for v in values]), cut[0], cut[1], TO_ORACLE[label])
+        if state["rows"] != expect:
+            bad.append(f"{when}: rows kept {state['rows']}, expected {expect}")
+        counts = np.histogram(np.asarray(x)[expect], bins=3, range=(0.5, 3.5))[0].tolist()
+        if state["hist"] != counts:
+            bad.append(f"{when}: the histogram of x counts {state['hist']}, the expected selection gives {counts}")
+
+    check(got["load"], [1.0, 2.0, 3.0], [10, 20, "nan"] if field == "al" else [1, 2, 3], "at load")
+    if name == "slider_auto" and (got["load"]["widget"]["start"], got["load"]["widget"]["end"]) != (10, 20):
+        bad.append(f"the slider starts at [{got['load']['widget']['start']}, {got['load']['widget']['end']}], "
+                   f"expected the true limits [10, 20]")
+    if name == "spinner_pair_auto" and got["load"]["spinners"] != [10, 20]:
+        bad.append(f"the spinners start at {got['load']['spinners']}, expected the true limits [10, 20]")
     if revise:
-        rv = got["revised"]
-        if rv["props"]["range"] != ld["props"]["range"]:
-            bad.append(f"after the revision the cut moved: {ld['props']['range']} -> {rv['props']['range']}")
-        if name == "slider_auto" and (rv["widget"]["start"], rv["widget"]["end"]) != (20, 40):
-            bad.append(f"after the revision the slider shows [{rv['widget']['start']}, {rv['widget']['end']}], "
-                       f"expected [20, 40]")
-        if name == "range_auto" and rv["rows"] != [0, 1, 2]:
-            bad.append(f"after the revision the open range keeps {rv['rows']}, expected all three rows")
+        check(got["revised"], [2.0, 4.0, 3.0], [20, 40, "nan"], "after the revision")
+        if name == "slider_auto" and (got["revised"]["widget"]["start"], got["revised"]["widget"]["end"]) != (20, 40):
+            bad.append(f"after the revision the slider shows [{got['revised']['widget']['start']}, "
+                       f"{got['revised']['widget']['end']}], expected [20, 40]")
     assert not bad, f"{name}: " + "; ".join(bad)

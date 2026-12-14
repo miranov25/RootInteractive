@@ -5,24 +5,32 @@ button with the states off; inside or outside the range; the rows with a missing
 removed or alone (proposal v0.4, 6.1, 6.2). Parts 1 to 3 tested what the states do, in Python and in Node. This part
 opens the pages in Chromium and uses them as a person does: real mouse clicks and real key presses.
 
-What is tested (proposal 14, T15):
-- the popup opens by a click and by the keyboard, and closes on a choice, on Escape and on a click outside;
-- each item sets the button's label, the filter's state, the rows and the figures (numpy's numbers);
-- the button sits on the control's title row, about 40 x 16 px with a 10 px font, and its label is not clipped;
-- no control is taller than at the start commit;
+What is tested (proposal 14, T15; version 2 after the review of stage 1a, C08, C09, C13, C14):
+- the popup opens by a click and by the keyboard (a real Tab from the top of the page reaches it), and closes on a
+  choice, on Escape (the focus back on the button) and on a click outside;
+- each item, on a range slider (six items), on a column without missing values (three items) and on a spinner pair
+  (after a low end typed by the keyboard), with a real cut: the label, the filter's state, the selected rows (their
+  identities) and every bin of the histogram of x are numpy's;
+- the button sits on the control's title row, about 40 x 16 px with a 10 px font, its label - also the longest - not
+  clipped;
+- in every tab of controls exactly that tab's controls are visible, each with its own visible button; no control is
+  taller than at the start commit; no two controls overlap; the page does not overflow sideways;
 - the open menu lies over the page: it adds no row and moves no control; its texts are not wrapped;
-- the legend line of 6.3 is in every tab of controls;
-- all of this with 5, 15 and 30 controls, at 1200 and 400 px, with long column names.
+- the legend line of 6.3 is shown once in every tab of controls;
+- all of this with 5, 15 and 30 controls, three in a row at 1200 px and one in a row at 400 px, with long names;
+- the scatter of b draws no point for a row with a missing b (its screen position is not a number).
 
-"At the start commit", measured in the same browser and run: the same controls built as the start commit builds them
-(SOURCE: bokehTools.py at the start commit, makeBokehSliderWidget and the spinner pair: a RangeSlider or Slider with
-the column as title, stretched to the width; two Spinners titled min(...) and max(...) in a row). The heights of
-the start commit come from that page, so a different Chromium or font changes both sides alike.
+"At the start commit", measured in the same browser and run: the same layout page built by the start commit's code
+(the start tree of RI_PHASE5_4_START_TREE, or this code while it has no popup); without either, a reconstruction of
+the start commit's controls (SOURCE: bokehTools.py at the start commit, makeBokehSliderWidget and the spinner pair),
+whose heights equal the builder's (the test of the reconstruction, MEASURED on today's code).
 
 THE POPUP CONTRACT, added here to that of part 2 (for the review of stage 1a):
 - the popup's `name` is "popup:" and the control's name (the option `name`, else the column);
-- keyboard: the button takes the focus by Tab; Enter or Space opens and closes the menu; ArrowDown and ArrowUp move
-  through the items (ArrowDown also opens a closed menu); Enter chooses the item; Escape closes without a choice;
+- keyboard: the button is in the Tab order; Enter or Space opens and closes the menu; ArrowDown and ArrowUp move the
+  highlight one item per press (the highlighted item has aria-selected="true" or the class bk-active; which item is
+  highlighted when the menu opens is free); Enter chooses the item; Escape closes without a choice; after a choice
+  and after Escape the focus is on the button;
 - a click outside the button and its menu closes the menu without a choice.
 
 Today (before stage 1b) there is no popup: the tests that need it fail with "no popup button"; the heights of today's
@@ -34,15 +42,19 @@ import numpy as np
 import pytest
 
 from RootInteractive.InteractiveDrawing.bokeh.headless.oracles import range_states as O
+from pathlib import Path
+
 from .dashboards import phase5_4_known_answer as K
+from .dashboards import phase5_4_layout as L5
+from .dashboards import phase5_4_start_tree as ST
 
 ROWS = 2000
 SIX = ["off", "+∅", "−∅", "¬+∅", "¬−∅", "∅"]
 TO_ORACLE = {"+∅": "+0", "−∅": "-0", "¬+∅": "~+0", "¬−∅": "~-0", "∅": "0"}
 LEGEND = "∅ = missing (NaN, ±inf; no value in text) · +∅ kept · −∅ removed · ∅ only · ¬ outside / all except"
 NO_POPUP = "no popup button for the control (a Bokeh Dropdown named 'popup:<control>'); stage 1b adds it (6.2)"
-LONG = "dEdxTot_over_dEdxMax_ratio_corrected_for_the_gain_map"
-KINDS = ("range", "slider", "spinnerRange")
+LONG = L5.LONG
+KINDS = L5.KINDS
 TOLERANCE_PX = 0.5
 
 
@@ -62,6 +74,11 @@ def _from_array(df, figures, widgets, **kwargs):
         return sa.bokehDrawSA.fromArray(df, None, figures, widgets, **kwargs)
     finally:
         sa.show = show
+
+
+def _popups_named(page, control: str) -> int:
+    from bokeh.models import Dropdown
+    return sum(d.name == f"popup:{control}" for d in page.pAll.select({"type": Dropdown}))
 
 
 def _popup_of(page, control: str):
@@ -84,43 +101,59 @@ def _ka_page(tmp_path):
     return path, page, df
 
 
-def _layout_table(rows=500):
-    df = K.table(rows)
-    df[LONG] = df["b"]
-    return df
+def _per_row(width: int) -> int:
+    return 3 if width >= 1000 else 1
 
 
-def _layout_controls(n: int):
-    """n controls in turn of the three kinds, on x (no missing value), b (NaN), the alias al and a long column name."""
-    columns = ["x", "b", "al", LONG]
-    return [[KINDS[i % 3], [columns[i % 4]], {"name": f"ctl_{i}"}] for i in range(n)]
+def _layout_rows(n: int, per_row: int = 3):
+    return L5.rows(n, per_row)
 
 
-def _layout_rows(n: int):
-    names = [f"ctl_{i}" for i in range(n)]
-    rows = [names[k:k + 3] for k in range(0, n, 3)]
-    if n <= 5:
-        return rows
-    half = (len(rows) + 1) // 2
-    return {"Controls 1": rows[:half], "Controls 2": rows[half:]}
+def _layout_page(tmp_path, n: int, per_row: int = 3):
+    """The page of the layout checks (dashboards/phase5_4_layout.py), built by the code under test."""
+    path = tmp_path / f"p54_t15_layout_{n}_{per_row}.html"
+    return path, L5.build(str(path), n, per_row)
 
 
-def _layout_page(tmp_path, n: int):
-    """The page of the layout checks, built by the public builder, with n controls; more than 5 in two tabs."""
-    df = _layout_table()
-    hist = [{"name": "hx", "variables": ["x"], "nbins": 10, "range": [0, 1]}]
-    figures = [[["bin_center"], ["bin_count"], {"source": "hx", "name": "fig_hx"}]]
-    page = _from_array(df, figures, _layout_controls(n), histogramArray=hist, aliasArray=[dict(K.ALIAS)],
-                       layout=[["fig_hx"]], widgetLayout=_layout_rows(n))
-    path = _save(page.pAll, tmp_path / f"p54_t15_layout_{n}.html", f"PHASE_5_4 T15 layout {n}")
-    ids = {}
-    for i, (kind, cols, _) in enumerate(_layout_controls(n)):
-        name = f"ctl_{i}"
-        ctl = page.plotDict[name]
-        popup = _popup_of(page, name)
-        ids[name] = {"kind": kind, "control": ctl.id, "popup": popup.id if popup else None,
-                     "inputs": [w.id for w in _inputs(ctl, kind)]}
-    return path, ids
+_POPUPS = {}
+
+
+def _code_has_popups() -> bool:
+    """Whether the code under test gives a range control a popup (stage 1b) or not (the start commit's behaviour)."""
+    if "v" not in _POPUPS:
+        from bokeh.models import Dropdown
+        df = K.table(50)
+        page = _from_array(df, [[["x"], ["x"]]], [["range", ["x"], {"name": "probe"}]], layout=[[0]],
+                           widgetLayout=[["probe"]])
+        _POPUPS["v"] = any(d.name == "popup:probe" for d in page.pAll.select({"type": Dropdown}))
+    return _POPUPS["v"]
+
+
+def _start_layout_page(tmp_path, n: int, per_row: int = 3):
+    """The same layout page built by the start commit's code (review C08): by the start tree of
+    RI_PHASE5_4_START_TREE in its own process, or - when the code under test has no popup yet, as at stage 1a - by
+    this code. (None, None, why) when neither is at hand (then the reconstruction below is the reference)."""
+    path = tmp_path / f"p54_t15_start_layout_{n}_{per_row}.html"
+    tree = ST.start_tree()
+    if tree is not None:
+        return (path, ST.build_with(tree, Path(L5.__file__), "build", {"path": str(path), "n": n, "per_row": per_row}),
+                f"the start tree {tree}")
+    if not _code_has_popups():
+        return path, L5.build(str(path), n, per_row), "this code (it has no popup: the start commit's controls)"
+    return None, None, f"no start tree ({ST.ENV} not set)"
+
+
+def _measure_tabs(page, ids, n, per_row=3) -> dict:
+    """Each control measured in its own tab: {name: measure}."""
+    out = {}
+    layout = _layout_rows(n, per_row)
+    for tab in (_tabs(page) or [None]):
+        if tab is not None:
+            _click_tab(page, tab)
+        got = page.evaluate(MEASURE_JS, ids)
+        names = [c for r in (layout[tab] if isinstance(layout, dict) else layout) for c in r]
+        out.update({k: got[k] for k in names if got.get(k) and not got[k].get("hidden")})
+    return out
 
 
 def _inputs(layout_model, kind):
@@ -130,7 +163,7 @@ def _inputs(layout_model, kind):
     return list(layout_model.select({"type": cls}))
 
 
-def _start_commit_page(tmp_path):
+def _start_commit_page(tmp_path, per_row: int = 3):
     """The three kinds of control built as the start commit builds them (SOURCE: bokehTools.py at the start commit),
     on a long and a short title, for the heights of the start commit."""
     from bokeh.layouts import column, row
@@ -149,8 +182,8 @@ def _start_commit_page(tmp_path):
             ctl, inputs = row([lo, hi]), [lo, hi]
         ids[f"{kind}:{title}"] = {"kind": kind, "control": ctl.id, "popup": None, "inputs": [w.id for w in inputs]}
         items.append(ctl)
-    rows = [row(items[k:k + 3], sizing_mode="stretch_width") for k in range(0, len(items), 3)]
-    path = _save(column(rows, sizing_mode="stretch_width"), tmp_path / "p54_t15_start_commit.html",
+    rows = [row(items[k:k + per_row], sizing_mode="stretch_width") for k in range(0, len(items), per_row)]
+    path = _save(column(rows, sizing_mode="stretch_width"), tmp_path / f"p54_t15_start_commit_{per_row}.html",
                  "PHASE_5_4 T15 controls as at the start commit")
     return path, ids
 
@@ -176,6 +209,13 @@ VIEWS = r"""
   const button = v => shadow(v).querySelector('.bk-btn') || shadow(v).querySelector('button');
   const menu = v => shadow(v).querySelector('.bk-menu');
   const menuOpen = v => { const m = menu(v); if (!m) return false; const r = m.getBoundingClientRect(); return getComputedStyle(m).display !== 'none' && r.height > 0 };
+  // shown to a person: a box, and no ancestor (across shadow roots) hidden by display, visibility or opacity; an
+  // inactive tab keeps its box with visibility: hidden (review C08)
+  const shown = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0
+                        && el.checkVisibility({checkVisibilityCSS: true, checkOpacity: true}) };
+  const deepActive = () => { let a = document.activeElement; while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; return a };
+  const highlighted = v => { const m = menu(v); if (!m) return -1;
+    return [...m.children].findIndex(e => e.getAttribute('aria-selected') === 'true' || e.classList.contains('bk-active')) };
   const inputBox = v => { const s = shadow(v); const t = s.querySelector('.noUi-target') || s.querySelector('input'); return t ? box(t) : box(v.el) };
 """
 
@@ -185,47 +225,91 @@ MEASURE_JS = "(ids) => {" + VIEWS + r"""
     const c = view(d.control);
     if (!c) { out[name] = null; continue }
     const cb = box(c.el);
-    if (cb.h === 0) { out[name] = {hidden: true}; continue }
+    if (!shown(c.el)) { out[name] = {hidden: true}; continue }
     const tracks = d.inputs.map(id => view(id)).filter(v => v).map(inputBox);
     const o = {kind: d.kind, control: cb, track_top: tracks.length ? Math.min(...tracks.map(t => t.top)) : null};
     if (d.popup) {
       const p = view(d.popup);
       if (p) {
         const b = button(p), bb = box(b);
-        o.popup = {box: bb, font: getComputedStyle(b).fontSize, clipped: b.scrollWidth > b.clientWidth + 1, label: p.model.label};
+        o.popup = {box: bb, font: getComputedStyle(b).fontSize, clipped: b.scrollWidth > b.clientWidth + 1, label: p.model.label,
+                   shown: shown(b)};
       }
     }
     out[name] = o;
   }
-  out.__page = {height: document.documentElement.scrollHeight, width: window.innerWidth};
+  out.__page = {height: document.documentElement.scrollHeight, width: window.innerWidth,
+                scroll_width: document.documentElement.scrollWidth};
   return out;
 }"""
 
 TEXTS_JS = r"""() => {
+  // the texts a person sees, in document order, joined without white space (a text may be split over elements)
   const texts = [];
   const walk = root => { for (const e of root.querySelectorAll('*')) {
       if (e.shadowRoot) walk(e.shadowRoot);
       if (e.childNodes) for (const n of e.childNodes) if (n.nodeType === 3 && n.textContent.trim()) {
-        const r = e.getBoundingClientRect(); if (r.width > 0 && r.height > 0) texts.push(n.textContent.trim()) } } };
+        const r = e.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0 && e.checkVisibility({checkVisibilityCSS: true, checkOpacity: true})) texts.push(n.textContent) } } };
   walk(document);
-  return texts;
+  return texts.join('').replace(/\s+/g, '');
 }"""
 
 
-def _heights_problems(measured: dict, reference: dict) -> list:
-    """Each control's height against the start commit's control of the same kind (the taller of the short and the
-    long title)."""
+def _legend_count(page) -> int:
+    """How often the legend line of 6.3 is shown (review C08: in the visible tab only, white space ignored)."""
+    return page.evaluate(TEXTS_JS).count("".join(LEGEND.split()))
+
+
+def _heights_problems(measured: dict, reference: dict, ids: dict) -> list:
+    """Each control's height against the start commit, measured in the same run: against the same control of the
+    start commit's own page when there is one (keys ctl_i), else against the reconstruction's control of the same kind
+    and the same title, a short column name or the 52-character one (review C08: not the taller of the two)."""
+    by_name = any(k.startswith("ctl_") for k in reference)
     ref = {}
     for key, m in reference.items():
         if not key.startswith("__") and m and not m.get("hidden"):
-            kind = key.split(":")[0]
-            ref[kind] = max(ref.get(kind, 0.0), m["control"]["h"])
+            ref[key] = m["control"]["h"]
     bad = []
     for name, m in measured.items():
         if name.startswith("__") or not m or m.get("hidden"):
             continue
-        if m["control"]["h"] > ref[m["kind"]] + TOLERANCE_PX:
-            bad.append(f"{name} ({m['kind']}) is {m['control']['h']:.1f} px tall, the start commit's {ref[m['kind']]:.1f} px")
+        key = name if by_name else f"{m['kind']}:{LONG if ids[name]['column'] == LONG else 'b'}"
+        if key not in ref:
+            bad.append(f"{name}: no control of the start commit to compare with")
+            continue
+        if m["control"]["h"] > ref[key] + TOLERANCE_PX:
+            bad.append(f"{name} ({key.replace(LONG, 'long title')}) is {m['control']['h']:.1f} px tall, the start "
+                       f"commit's {ref[key]:.1f} px")
+    return bad
+
+
+def _inventory_problems(measured: dict, expected: list) -> list:
+    """Review C08: exactly the controls of the shown tab are visible, each with its own visible popup button."""
+    shown = sorted(n for n, m in measured.items() if not n.startswith("__") and m and not m.get("hidden"))
+    bad = []
+    if shown != sorted(expected):
+        bad.append(f"visible controls {shown}, expected {sorted(expected)}")
+    for n in expected:
+        m = measured.get(n)
+        if m and not m.get("hidden") and m.get("popup") and not m["popup"]["shown"]:
+            bad.append(f"{n}: its popup button is not visible")
+    return bad
+
+
+def _overlap_problems(measured: dict) -> list:
+    """Review C08: no two visible controls overlap, and the page has no horizontal overflow."""
+    ms = [(n, m["control"]) for n, m in measured.items() if not n.startswith("__") and m and not m.get("hidden")]
+    bad = []
+    for i, (a, ba) in enumerate(ms):
+        for b, bb in ms[i + 1:]:
+            w = min(ba["right"], bb["right"]) - max(ba["left"], bb["left"])
+            h = min(ba["bottom"], bb["bottom"]) - max(ba["top"], bb["top"])
+            if w > TOLERANCE_PX and h > TOLERANCE_PX:
+                bad.append(f"{a} and {b} overlap ({w:.1f} x {h:.1f} px)")
+    pg = measured["__page"]
+    if pg["scroll_width"] > pg["width"] + 1:              # scrollWidth is a whole number of pixels
+        bad.append(f"the page is {pg['scroll_width']} px wide in a window of {pg['width']} px")
     return bad
 
 
@@ -256,6 +340,26 @@ def _button_problems(measured: dict, width: int) -> list:
     return bad
 
 
+LONGEST_JS = "(arg) => {" + VIEWS + r"""
+  // the widest label, set for a moment on each popup of the shown tab: is it clipped? (review C08)
+  const out = [];
+  for (const id of arg.popups) {
+    const p = view(id); if (!p) continue;
+    const old = p.model.label; p.model.label = arg.label;
+    out.push(new Promise(r => requestAnimationFrame(() => { const b = button(p);
+      const clipped = b.scrollWidth > b.clientWidth + 1 && getComputedStyle(b).textOverflow !== 'ellipsis';
+      p.model.label = old; r(clipped ? p.model.name : null) })));
+  }
+  return Promise.all(out).then(x => x.filter(n => n));
+}"""
+
+
+def _longest_label_problems(page, ids, names) -> list:
+    popups = [ids[n]["popup"] for n in names if ids[n]["popup"]]
+    clipped = page.evaluate(LONGEST_JS, {"popups": popups, "label": "¬−∅"}) if popups else []
+    return [f"{c}: the longest label '¬−∅' is clipped" for c in clipped]
+
+
 def _tabs(page):
     """The titles of the tabs of controls on the page (empty: no tabs)."""
     return page.evaluate(r"""() => {
@@ -277,35 +381,80 @@ def _click_tab(page, title):
 @pytest.mark.parametrize("n", [5, 15, 30])
 def test_t15_the_button_sits_on_the_title_row_and_no_control_grows(headless_session, tmp_path, n, width):
     """T15, 6.2, 6.3: n controls (the three kinds in turn, on x, b, the alias al and a 52-character column name),
-    in rows of three, in two tabs above 5 controls, at a window of 1200 and 400 px. In every tab of controls: each
-    control is at most as tall as the start commit's control of the same kind (measured in the same run); each popup
-    button is about 40 x 16 px with a 10 px font, on the title row, inside its control and the window, its label not
-    clipped; the legend line of 6.3 is shown."""
-    ref_path, ref_ids = _start_commit_page(tmp_path)
+    in rows of three at a window of 1200 px and one per row at 400 px, in two tabs above 5 controls. In every tab of controls: exactly
+    that tab's controls are visible (an inactive tab keeps its box, hidden), each with one visible popup button of
+    its own; each control is at most as tall as the start commit's control of the same kind and title (measured in
+    the same run); each popup button is about 40 x 16 px with a 10 px font, on the title row, inside its control and
+    the window, its label - also the longest, '¬−∅' - not clipped; no two controls overlap and the page does not
+    overflow sideways; the legend line of 6.3 is shown exactly once (review C08)."""
+    per_row = _per_row(width)
+    ref_path, ref_ids, _ = _start_layout_page(tmp_path, n, per_row)
+    if ref_path is None:                       # no start commit's builder at hand: the proven reconstruction
+        ref_path, ref_ids = _start_commit_page(tmp_path, per_row)
     ctx, page, errors = _open(headless_session, ref_path, width)
     try:
-        reference = page.evaluate(MEASURE_JS, ref_ids)
+        reference = (_measure_tabs(page, ref_ids, n, per_row) if any(k.startswith("ctl_") for k in ref_ids)
+                     else page.evaluate(MEASURE_JS, ref_ids))
     finally:
         ctx.close()
-    path, ids = _layout_page(tmp_path, n)
+    path, ids = _layout_page(tmp_path, n, per_row)
     ctx, page, errors = _open(headless_session, path, width)
     try:
         tabs = _tabs(page) or [None]
-        bad = []
+        bad = [f"ctl_{i}: {d['popups_named']} popups named popup:ctl_{i}, one expected"
+               for i, d in enumerate(ids.values()) if d["popups_named"] > 1]
+        layout = _layout_rows(n, per_row)
         for tab in tabs:
             if tab is not None:
                 _click_tab(page, tab)
+            expected = [c for r in (layout[tab] if isinstance(layout, dict) else layout) for c in r]
             got = page.evaluate(MEASURE_JS, ids)
             where = f"tab {tab!r}" if tab else "the controls"
-            bad += [f"{where}: {b}" for b in _heights_problems(got, reference)]
+            bad += [f"{where}: {b}" for b in _inventory_problems(got, expected)]
+            bad += [f"{where}: {b}" for b in _heights_problems(got, reference, ids)]
             bad += [f"{where}: {b}" for b in _button_problems(got, width)]
-            if LEGEND not in page.evaluate(TEXTS_JS):
-                bad.append(f"{where}: no legend line (6.3)")
+            bad += [f"{where}: {b}" for b in _overlap_problems(got)]
+            bad += [f"{where}: {b}" for b in _longest_label_problems(page, ids, expected)]
+            legends = _legend_count(page)
+            if legends != 1:
+                bad.append(f"{where}: the legend line of 6.3 is shown {legends} times, once expected")
         assert not errors, errors
     finally:
         ctx.close()
     no_popup = sum(NO_POPUP in b for b in bad)
     assert not bad, f"{n} controls at {width} px: {len(bad)} problems ({no_popup} without a popup); first: " + "; ".join(bad[:6])
+
+
+@pytest.mark.browser_widgets
+@pytest.mark.backend("browser")
+@pytest.mark.layer("integration")
+@pytest.mark.feature("FILTER.range")
+@pytest.mark.parametrize("width", [1200, 400])
+def test_t15_the_reconstruction_of_the_start_commit_is_its_builder(headless_session, tmp_path, width):
+    """Review C08: the reconstruction of the start commit's controls (used when no start tree is at hand) has the
+    heights of the start commit's own builder, control by control, for each kind and title (0.5 px). Runs where the
+    start commit's builder is at hand: today's code, or a start tree."""
+    path, ids, source = _start_layout_page(tmp_path, 15, _per_row(width))
+    if path is None:
+        pytest.skip(f"the start commit's builder is not at hand: {source}")
+    ctx, page, errors = _open(headless_session, path, width)
+    try:
+        built = _measure_tabs(page, ids, 15, _per_row(width))
+    finally:
+        ctx.close()
+    rec_path, rec_ids = _start_commit_page(tmp_path, _per_row(width))
+    ctx, page, errors = _open(headless_session, rec_path, width)
+    try:
+        rec = page.evaluate(MEASURE_JS, rec_ids)
+    finally:
+        ctx.close()
+    bad = []
+    for name, m in built.items():
+        key = f"{ids[name]['kind']}:{LONG if ids[name]['column'] == LONG else 'b'}"
+        if abs(m["control"]["h"] - rec[key]["control"]["h"]) > TOLERANCE_PX:
+            bad.append(f"{name} ({key.replace(LONG, 'long title')}): built {m['control']['h']:.1f} px, reconstruction "
+                       f"{rec[key]['control']['h']:.1f} px")
+    assert len(built) == 15 and not bad, f"{source}, {width} px: " + "; ".join(bad)
 
 
 MENU_JS = "(arg) => {" + VIEWS + r"""
@@ -330,7 +479,7 @@ BUTTON_CENTRE_JS = "(id) => {" + VIEWS + r"""
 def test_t15_the_open_menu_lies_over_the_page(headless_session, tmp_path, width):
     """T15, 6.2: opening a popup (here of the first control, and of a control on the long column name) adds no row
     and moves no control: the page's height and every control's top stay the same; the menu's texts are not wrapped."""
-    path, ids = _layout_page(tmp_path, 5)
+    path, ids = _layout_page(tmp_path, 5, _per_row(width))
     ctx, page, errors = _open(headless_session, path, width)
     try:
         controls = [d["control"] for d in ids.values()]
@@ -362,13 +511,16 @@ def test_t15_the_open_menu_lies_over_the_page(headless_session, tmp_path, width)
 STATE_JS = "(arg) => {" + VIEWS + r"""
   const p = view(arg.popup);
   const ms = window.__riH.models();
-  const f = ms.find(m => m.type === 'RangeFilter' && m.field === arg.field);
+  const fs = ms.filter(m => m.type === 'RangeFilter' && m.field === arg.field);
+  const f = fs.length === 1 ? fs[0] : null;
   const inter = ms.find(m => m.type === 'LazyIntersectionFilter');
   const hx = ms.find(m => m.name === 'hx' && (m.type === 'HistogramCDS' || m.type === 'HistoNdCDS'));
   const str = x => x === Infinity ? 'inf' : x === -Infinity ? '-inf' : x;
+  const b = button(p);
   return {open: menuOpen(p), label: p.model.label, active: f ? f.active : null, missing: f ? f.missing : null,
           outside: f ? f.outside : null, range: f ? Array.from(f.range).map(str) : null,
-          selected: inter.get_indices().length, hx: Array.from(hx.get_column('bin_count')).reduce((a, c) => a + c, 0)};
+          selected: Array.from(inter.get_indices()), hx: Array.from(hx.get_column('bin_count')),
+          highlighted: highlighted(p), focus_on_button: deepActive() === b};
 }"""
 
 ITEM_JS = "(arg) => {" + VIEWS + r"""
@@ -376,95 +528,268 @@ ITEM_JS = "(arg) => {" + VIEWS + r"""
   const e = [...m.children].find(x => x.textContent.trim() === arg.text);
   if (!e) return null; const b = box(e); return [b.x + b.w / 2, b.y + b.h / 2] }"""
 
-FOCUS_JS = "(id) => {" + VIEWS + r""" const b = button(view(id)); b.focus(); return document.activeElement !== null }"""
+ITEMS_JS = "(arg) => {" + VIEWS + r""" const m = menu(view(arg.popup)); return m ? [...m.children].map(e => e.textContent.trim()) : [] }"""
 
+# Tab from the top of the page until the focus reaches the button (review C09: the real Tab order, not .focus())
+TAB_REACHED_JS = "(arg) => {" + VIEWS + r""" const b = button(view(arg.popup)); return deepActive() === b }"""
 
-def _expected(df, label: str) -> int:
-    """The rows kept on the known-answer page when only the control on b changes (every other control keeps every
-    row at load): numpy's rows of b at its open range in the state `label`."""
-    if label == "off":
-        return len(df)
-    return int(len(O.rows(df["b"].to_numpy(), -np.inf, np.inf, TO_ORACLE[label])))
-
+SET_RANGE_JS = r"""(arg) => { const ms = window.__riH.models();
+  const w = ms.find(m => (m.type === 'RangeSlider' || m.type === 'Slider') && m.name === arg.field);
+  w.value = arg.value; return true }"""
 
 def _wait(page, ms=250):
     page.wait_for_timeout(ms)
+
+
+THREE = {"off": "off: all rows", "on": "inside the range", "¬": "outside the range"}
+SIX_TEXT = {"off": "off: all rows", "+∅": "inside the range, keep missing values",
+            "−∅": "inside the range, remove missing values", "¬+∅": "outside the range, keep missing values",
+            "¬−∅": "outside the range, remove missing values", "∅": "only the rows with missing values"}
+TO_ORACLE.update({"on": "+0", "¬": "~+0"})
+
+
+def _want(df, field, label, cut, others):
+    """numpy's selected rows when the control on `field`, cut to `cut`, is in the state `label`, and the other
+    controls keep `others` (a mask); with the histogram of x (20 bins on [0, 1]) of those rows."""
+    v = df[field].to_numpy()
+    rows = np.flatnonzero(others) if label == "off" else np.array(
+        sorted(set(O.rows(v, cut[0], cut[1], TO_ORACLE[label])) & set(np.flatnonzero(others).tolist())), dtype=int)
+    return rows.tolist(), np.histogram(df["x"].to_numpy()[rows], bins=20, range=(0, 1))[0].tolist()
+
+
+def _drive_by_clicks(page, arg, texts, df, cut, others):
+    """Each item by real clicks: the label, the filter's state, the selected rows (their identities) and every bin
+    of the histogram of x are numpy's; the cut is kept."""
+    bad = []
+    for label, text in texts.items():
+        page.mouse.click(*page.evaluate(BUTTON_CENTRE_JS, arg["popup"]))
+        _wait(page)
+        if not page.evaluate(STATE_JS, arg)["open"]:
+            bad.append(f"a click does not open the menu (before {label})")
+            continue
+        xy = page.evaluate(ITEM_JS, {**arg, "text": text})
+        if xy is None:
+            bad.append(f"no item {text!r}")
+            page.keyboard.press("Escape")
+            continue
+        page.mouse.click(*xy)
+        _wait(page, 400)
+        st = page.evaluate(STATE_JS, arg)
+        rows, hx = _want(df, arg["field"], label, cut, others)
+        if st["open"]:
+            bad.append(f"{label}: the menu stays open after the choice")
+        if st["label"] != label:
+            bad.append(f"{label}: the label is {st['label']!r}")
+        if st["selected"] != rows:
+            bad.append(f"{label}: {len(st['selected'])} rows selected, numpy {len(rows)} (or other rows)")
+        if st["hx"] != hx:
+            bad.append(f"{label}: the histogram of x per bin differs from numpy's")
+        if (label == "off") == bool(st["active"]):
+            bad.append(f"{label}: the filter is {'on' if st['active'] else 'off'}")
+        if [float(t) for t in st["range"]] != [float(c) for c in cut]:
+            bad.append(f"{label}: the cut became {st['range']}, {list(cut)} expected")
+    return bad
+
+
+def _choose_by_keys(page, arg, target_text):
+    """Choose an item by keys, whatever item the menu highlights when it opens (review C09: no convention assumed):
+    ArrowDown or ArrowUp, one item per press, until the target is highlighted; then Enter. Returns the problems."""
+    items = page.evaluate(ITEMS_JS, arg)
+    if target_text not in items:
+        return [f"no item {target_text!r} in {items}"]
+    target = items.index(target_text)
+    bad = []
+    for _ in range(2 * len(items) + 2):
+        h = page.evaluate(STATE_JS, arg)["highlighted"]
+        if h == target:
+            break
+        page.keyboard.press("ArrowDown" if h < target else "ArrowUp")
+        _wait(page, 60)
+        h2 = page.evaluate(STATE_JS, arg)["highlighted"]
+        if h >= 0 and abs(h2 - h) != 1:
+            bad.append(f"one arrow key moved the highlight from item {h} to {h2}")
+            break
+    else:
+        bad.append(f"the arrows never highlight {target_text!r}")
+    page.keyboard.press("Enter")
+    _wait(page, 400)
+    return bad
+
+
+def _tab_to(page, arg, presses=80):
+    """Press Tab from the top of the page until the popup's button has the focus; the number of presses, or None."""
+    page.mouse.click(2, 2)
+    page.evaluate("() => { if (document.activeElement) document.activeElement.blur() }")
+    for k in range(1, presses + 1):
+        page.keyboard.press("Tab")
+        if page.evaluate(TAB_REACHED_JS, arg):
+            return k
+    return None
+
+
+CONTROLS_T15 = [("ctl_b", "b", (0.2, 0.6), SIX_TEXT), ("ctl_x", "x", (0.2, 0.6), THREE),
+                ("ctl_d", "d", None, SIX_TEXT)]
 
 
 @pytest.mark.browser_widgets
 @pytest.mark.backend("browser")
 @pytest.mark.layer("integration")
 @pytest.mark.feature("FILTER.range")
-def test_t15_the_popup_by_click_keys_escape_and_a_click_outside(headless_session, tmp_path):
-    """T15, 6.2 in Chromium on the known-answer page (2000 rows), the popup of the range control on b (10% NaN), by
-    real input:
-    - a click opens the menu; a click on an item closes it and sets that state;
-    - every item in turn by clicks: the label, the filter's state, the rows selected and the histogram of x are
-      numpy's (off keeps every row);
-    - by keys: Tab focus, Enter opens, ArrowDown moves, Enter chooses;
-    - Escape closes without a choice; a click outside closes without a choice."""
+@pytest.mark.parametrize("control,field,cut,texts", CONTROLS_T15, ids=["range_b_six", "range_x_three",
+                                                                        "spinner_pair_d_six"])
+def test_t15_the_popup_by_click_keys_escape_and_a_click_outside(headless_session, tmp_path, control, field, cut,
+                                                                  texts):
+    """T15, 6.2 in Chromium on the known-answer page (2000 rows), by real input (review C08, C09, C13):
+    - the range slider on b (six items) and on x (three items: off, on, ¬) cut to [0.2, 0.6]; the spinner pair on d
+      (six items) with its low end typed as 0.3 by the keyboard (Enter);
+    - every item in turn by clicks: the label, the filter's state, the selected rows (their identities) and every
+      bin of the histogram of x are numpy's; the cut is kept;
+    - by keys: Tab from the top of the page reaches the button; Enter opens the menu, the arrows move the highlight one
+      item per press (whatever item is highlighted first), Enter chooses; Space opens it too; Escape closes it
+      without a choice and the focus returns to the button; a click outside closes it without a choice."""
     path, built, df = _ka_page(tmp_path)
-    popup = _popup_of(built, "ctl_b")
+    popup = _popup_of(built, control)
     if popup is None:
         raise AssertionError(NO_POPUP)
-    arg = {"popup": popup.id, "field": "b"}
+    arg = {"popup": popup.id, "field": field}
+    others = np.ones(len(df), bool)
     ctx, page, errors = _open(headless_session, path)
     try:
         bad = []
+        if cut is not None:
+            page.evaluate(SET_RANGE_JS, {"field": field, "value": list(cut)})
+            _wait(page, 400)
+        else:                                  # the spinner pair: type the low end, as a person does
+            lo, hi = float(np.nanmin(np.where(np.isfinite(df[field]), df[field], np.nan))), \
+                float(np.nanmax(np.where(np.isfinite(df[field]), df[field], np.nan)))
+            box = page.evaluate("(t) => {" + VIEWS + r""" const s = window.__riH.models().find(m => m.type === 'Spinner' && m.title === t);
+              const i = shadow(view(s.id)).querySelector('input'); const b = box(i); return [b.x + b.w / 2, b.y + b.h / 2] }""",
+                                f"min({field})")
+            page.mouse.click(*box)
+            page.keyboard.press("Control+A")
+            page.keyboard.type("0.3")
+            page.keyboard.press("Enter")
+            _wait(page, 500)
+            cut = (0.3, hi)
+            got = page.evaluate(STATE_JS, arg)["range"]
+            if [float(t) for t in got] != [0.3, hi]:
+                bad.append(f"the typed low end 0.3 gave the range {got}, expected [0.3, {hi}]")
         st = page.evaluate(STATE_JS, arg)
-        if (st["label"], st["selected"]) != ("+∅", len(df)):
-            bad.append(f"at load: label {st['label']!r}, {st['selected']} rows; expected '+∅' and {len(df)}")
-        for label, text in [("−∅", "inside the range, remove missing values"), ("¬+∅", "outside the range, keep missing values"),
-                            ("¬−∅", "outside the range, remove missing values"), ("∅", "only the rows with missing values"),
-                            ("off", "off: all rows"), ("+∅", "inside the range, keep missing values")]:
-            page.mouse.click(*page.evaluate(BUTTON_CENTRE_JS, popup.id))
+        start = "on" if texts is THREE else "+∅"
+        rows, _ = _want(df, field, start, cut, others)
+        if (st["label"], st["selected"]) != (start, rows):
+            bad.append(f"after the cut: label {st['label']!r}, {len(st['selected'])} rows; expected {start!r}, {len(rows)}")
+        bad += _drive_by_clicks(page, arg, texts, df, cut, others)
+        # by keys
+        k = _tab_to(page, arg)
+        if k is None:
+            bad.append("Tab never reaches the popup button")
+        else:
+            page.keyboard.press("Enter")
             _wait(page)
             if not page.evaluate(STATE_JS, arg)["open"]:
-                bad.append(f"a click does not open the menu (before {label})")
-                continue
-            xy = page.evaluate(ITEM_JS, {**arg, "text": text})
-            if xy is None:
-                bad.append(f"no item {text!r}")
-                continue
-            page.mouse.click(*xy)
-            _wait(page, 400)
+                bad.append("Enter on the focused button does not open the menu")
+            target = "−∅" if texts is SIX_TEXT else "¬"
+            bad += _choose_by_keys(page, arg, texts[target])
             st = page.evaluate(STATE_JS, arg)
-            want = _expected(df, label)
-            if st["open"]:
-                bad.append(f"{label}: the menu stays open after the choice")
-            if st["label"] != label:
-                bad.append(f"{label}: the label is {st['label']!r}")
-            if st["selected"] != want or st["hx"] != want:
-                bad.append(f"{label}: {st['selected']} rows selected, histogram of x {st['hx']}; numpy {want}")
-            if (label == "off") == bool(st["active"]):
-                bad.append(f"{label}: the filter is {'on' if st['active'] else 'off'}")
-        # by keys: focus the button, Enter opens, ArrowDown moves to the third item (−∅), Enter chooses
-        page.evaluate(FOCUS_JS, popup.id)
-        page.keyboard.press("Enter")
-        _wait(page)
-        if not page.evaluate(STATE_JS, arg)["open"]:
-            bad.append("Enter on the focused button does not open the menu")
-        for _ in range(3):
-            page.keyboard.press("ArrowDown")
-        page.keyboard.press("Enter")
-        _wait(page, 400)
-        st = page.evaluate(STATE_JS, arg)
-        if st["open"] or st["label"] != "−∅" or st["selected"] != _expected(df, "−∅"):
-            bad.append(f"keys (Enter, 3 x ArrowDown, Enter): open {st['open']}, label {st['label']!r}, {st['selected']} rows; "
-                       f"expected closed, '−∅', {_expected(df, '−∅')}")
-        # Escape and a click outside: closed, no choice
-        for how in ("Escape", "a click outside"):
+            rows, hx = _want(df, field, target, cut, others)
+            if st["open"] or st["label"] != target or st["selected"] != rows:
+                bad.append(f"keys: open {st['open']}, label {st['label']!r}, {len(st['selected'])} rows; expected "
+                           f"closed, {target!r}, {len(rows)}")
+            page.keyboard.press(" ")
+            _wait(page)
+            if not page.evaluate(STATE_JS, arg)["open"]:
+                bad.append("Space on the focused button does not open the menu")
+            page.keyboard.press("Escape")
+            _wait(page)
+            st = page.evaluate(STATE_JS, arg)
+            if st["open"] or st["label"] != target or not st["focus_on_button"]:
+                bad.append(f"Escape: open {st['open']}, label {st['label']!r}, focus on the button "
+                           f"{st['focus_on_button']}; expected closed, unchanged, focus back")
             page.mouse.click(*page.evaluate(BUTTON_CENTRE_JS, popup.id))
             _wait(page)
-            if how == "Escape":
-                page.keyboard.press("Escape")
-            else:
-                page.mouse.click(3, 3)
+            page.mouse.click(3, 3)
             _wait(page)
             st = page.evaluate(STATE_JS, arg)
-            if st["open"] or st["label"] != "−∅":
-                bad.append(f"{how}: open {st['open']}, label {st['label']!r}; expected closed and unchanged '−∅'")
+            if st["open"] or st["label"] != target:
+                bad.append(f"a click outside: open {st['open']}, label {st['label']!r}; expected closed, unchanged")
         assert not errors, errors
     finally:
         ctx.close()
-    assert not bad, "; ".join(bad)
+    assert not bad, f"{control}: " + "; ".join(bad)
+
+
+NEGATIVE_PAGE = """<!doctype html><html><body><input id="first"><button id="good">good</button>
+<button id="skipped" tabindex="-1">skipped</button></body></html>"""
+
+
+@pytest.mark.browser_widgets
+@pytest.mark.backend("browser")
+@pytest.mark.layer("integration")
+@pytest.mark.feature("FILTER.range")
+def test_t15_the_tab_check_catches_a_button_out_of_the_tab_order(headless_session, tmp_path):
+    """Review C09, negative control: Tab from the top reaches a normal button and never one with tabindex=-1 (which
+    .focus() would still focus). Passes today (it checks the check)."""
+    path = tmp_path / "p54_t15_tab_negative.html"
+    path.write_text(NEGATIVE_PAGE, encoding="utf-8")
+    ctx = headless_session.browser.new_context()
+    page = ctx.new_page()
+    page.goto(path.resolve().as_uri())
+    try:
+        reached = {}
+        for target in ("good", "skipped"):
+            page.mouse.click(2, 2)
+            reached[target] = False
+            for _ in range(6):
+                page.keyboard.press("Tab")
+                if page.evaluate("(t) => document.activeElement && document.activeElement.id === t", target):
+                    reached[target] = True
+                    break
+        page.evaluate("() => document.getElementById('skipped').focus()")
+        scripted = page.evaluate("() => document.activeElement.id")
+    finally:
+        ctx.close()
+    assert reached == {"good": True, "skipped": False}, reached
+    assert scripted == "skipped", "non-vacuity: .focus() does focus the button that Tab never reaches"
+
+
+SCATTER_JS = "() => {" + VIEWS + r"""
+  const rv = [];
+  for (const v of all) if (v.renderer_views) for (const x of v.renderer_views.values()) rv.push(x);
+  const r = rv.filter(v => v.model.type === 'GlyphRenderer' && v.model.data_source && v.model.data_source.type === 'DownsamplerCDS'
+                           && v.model.glyph && v.model.glyph.y && v.model.glyph.y.field === 'b');
+  if (r.length !== 1) return {error: r.length + ' scatter renderers of b'};
+  const g = r[0].glyph, s = r[0].model.data_source;
+  const b = Array.from(s.get_column('b')), sy = Array.from(g.sy || []);
+  return {sampled: b.length, b_missing: b.filter(v => (v - v) !== 0).length, sy: sy.length,
+          drawn: sy.filter(v => Number.isFinite(v)).length} }"""
+
+
+@pytest.mark.browser_widgets
+@pytest.mark.backend("browser")
+@pytest.mark.layer("integration")
+@pytest.mark.feature("FILTER.range")
+def test_t14_the_scatter_draws_no_point_for_a_missing_b(headless_session, tmp_path):
+    """T14, 6.8 in Chromium (review C14): on the known-answer page, the scatter of b against x (its tab shown) samples
+    the rows with NaN in b (+∅ keeps them) and maps them to no screen position: the drawn points are exactly the
+    sampled rows with a finite b."""
+    path, built, df = _ka_page(tmp_path)
+    try:
+        ctx, page, errors = _open(headless_session, path)
+    except Exception as e:                                       # noqa: BLE001 - the page itself is the finding
+        raise AssertionError(f"the known-answer page does not finish drawing (today: a column with +inf blanks the "
+                             f"page, the defect of the phase): {type(e).__name__}") from None
+    try:
+        _click_tab(page, "Scatter")
+        _wait(page, 600)
+        got = page.evaluate(SCATTER_JS)
+        assert not errors, errors
+    finally:
+        ctx.close()
+    assert "error" not in got, got["error"]
+    n_nan = int((~np.isfinite(df["b"].to_numpy())).sum())
+    assert got["sampled"] == len(df) and got["b_missing"] == n_nan, (
+        f"{got['sampled']} rows sampled, {got['b_missing']} with NaN in b; expected {len(df)} and {n_nan} "
+        f"(+∅ keeps the rows with a missing b)")
+    assert got["sy"] == got["sampled"] and got["drawn"] == got["sampled"] - n_nan, (
+        f"{got['drawn']} of {got['sy']} screen positions are finite; expected {got['sampled'] - n_nan}")

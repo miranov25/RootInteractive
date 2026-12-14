@@ -10,6 +10,7 @@ from the values with NumPy and SciPy directly. It is not a copy of RootInteracti
     expected(values, kind, bins, sigma, limits)   -> (start, end, step) for one automatic type on ordinary data
     valid(start, end, step)                       -> the list of what is wrong with a set of limits (empty: valid)
     padding_problems(v, start, end)               -> what is wrong with the limits of a constant column of value v
+    span_problems(fmin, fmax, start, end)         -> what is wrong with the display of a span [fmin, fmax]
 """
 from __future__ import annotations
 
@@ -127,6 +128,22 @@ def padding_problems(v: float, start: float, end: float) -> list:
     if v == -np.finfo(np.float64).max and start != v:
         bad.append(f"at the most negative double the padding must be upwards only: start {start!r}")
     return bad
+
+
+def span_problems(fmin: float, fmax: float, start: float, end: float) -> list:
+    """What is wrong with the display of a column whose finite values span [fmin, fmax], fmin < fmax (proposal 6.7):
+    the true ends; or, where the span is too small to divide into bins (adjacent subnormal values), a padding of at most
+    PADDING_SPACINGS float spacings on each side. Both are accepted (review C10): neither is refused for its form."""
+    fmin, fmax, start, end = float(fmin), float(fmax), float(start), float(end)
+    if (start, end) == (fmin, fmax):
+        return []
+    spacing_lo = float(np.spacing(abs(fmin))) or float(np.nextafter(0.0, 1.0))
+    spacing_hi = float(np.spacing(abs(fmax))) or float(np.nextafter(0.0, 1.0))
+    if start <= fmin and end >= fmax and fmin - start <= PADDING_SPACINGS * spacing_lo \
+            and end - fmax <= PADDING_SPACINGS * spacing_hi:
+        return []
+    return [f"[{start!r}, {end!r}] is neither the true ends [{fmin!r}, {fmax!r}] nor a padding of at most "
+            f"{PADDING_SPACINGS} float spacings around them"]
 
 
 def midpoint(start: float, end: float) -> float:
