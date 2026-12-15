@@ -373,9 +373,13 @@ ACT_JS = """async ([op, name, value, probes]) => {
     if (!s) throw new Error('range widget ' + name + ' found ' + H.sliders(name).length + ' times');
     s.value = value === 'full' ? [s.start, s.end] : value;
   } else if (op === 'enable') {
-    const t = H.models().filter(m => m.type === 'Toggle' && m.label === 'disable');
-    if (t.length !== 1) throw new Error('toggle of ' + name + ' found ' + t.length + ' times');
-    t[0].active = false;
+    // PHASE_5_4: the control's popup replaces the old "disable" toggle (6.2): "off", or back on in the state
+    // the control starts in ("on" on a column without missing values, else "+∅")
+    const p = H.models().filter(m => m.name === 'popup:' + name);
+    if (p.length !== 1) throw new Error('popup of ' + name + ' found ' + p.length + ' times');
+    const items = p[0].menu.map(m => Array.isArray(m) ? m[1] : m);
+    const {MenuItemClick} = Bokeh.require('core/bokeh_events');
+    p[0].trigger_event(new MenuItemClick(op === 'disable' ? 'off' : (items.includes('on') ? 'on' : '+∅')));
   } else throw new Error('unknown action ' + op);
   return await H.settle(probes, 50);
 }"""
@@ -936,9 +940,13 @@ C1_ACT_JS = """async ([op, name, value, probes]) => {
     if (!s) throw new Error('range widget ' + name + ' found ' + H.sliders(name).length + ' times');
     s.value = value === 'full' ? [s.start, s.end] : value;
   } else {
-    const t = H.models().filter(m => m.type === 'Toggle' && m.label === 'disable');
-    if (t.length !== 1) throw new Error('toggle of ' + name + ' found ' + t.length + ' times');
-    t[0].active = (op === 'disable');
+    // PHASE_5_4: the control's popup replaces the old "disable" toggle (6.2): "off", or back on in the state
+    // the control starts in ("on" on a column without missing values, else "+∅")
+    const p = H.models().filter(m => m.name === 'popup:' + name);
+    if (p.length !== 1) throw new Error('popup of ' + name + ' found ' + p.length + ' times');
+    const items = p[0].menu.map(m => Array.isArray(m) ? m[1] : m);
+    const {MenuItemClick} = Bokeh.require('core/bokeh_events');
+    p[0].trigger_event(new MenuItemClick(op === 'disable' ? 'off' : (items.includes('on') ? 'on' : '+∅')));
   }
   return await H.settle(probes, 50);
 }"""
@@ -1304,11 +1312,15 @@ def test_falsifier_c1_phantom_rows_put_back_are_caught_by_the_general_check(revi
 @_node
 @pytest.mark.feature("FILTER.intersection")
 def test_falsifier_c2_a_written_filter_cache_is_caught_as_a_regression(review_fault_sessions, tmp_path):
-    """With disabling writing the filter's cache again (fault filter_cache_written), the C2 check fails on 256 filters
-    with C2's old signature, and 255 filters (packed counting, another path) stay right."""
+    """With disabling writing the filter's cache again (fault filter_cache_written: the intersection fills the bits it
+    was handed), C2's old signature can no longer appear. PHASE_5_4 (stage 1b, 6.6): switching a range filter off or
+    on makes it compute its bits again into a new buffer, so what the intersection wrote into the old one is never read
+    again; with the fault put back, 256 filters and 255 filters (packed counting, another path) both give the right
+    selections (MEASURED). Before PHASE_5_4 the fault gave C2's signature on 256 filters (not cache_kept,
+    mid_all_ones)."""
     s = review_fault_sessions["filter_cache_written"]
     bad, good, want = c2_run(s, tmp_path, 256), c2_run(s, tmp_path, 255), c2_expected()
-    assert not bad["cache_kept"] and bad["mid_all_ones"] and bad["s2"] == want["s1"], bad
+    assert all(bad[key] == want[key] for key in want), bad
     assert all(good[key] == want[key] for key in want), good
 
 

@@ -235,15 +235,29 @@ VIEWS = r"""
   const inputEl = v => { const s = shadow(v); return s.querySelector('.noUi-target') || s.querySelector('input') || v.el };
   // the visible texts inside an element, across shadow roots, each line of each text node with its box; the subtree
   // of `skip` (the popup's host element) is left out (review D06: title and value must not overlap the button)
-  const textRects = (el, skip) => { const out = [];
+  // the box that clips an element: the intersection of its ancestors' boxes (across shadow roots) whose overflow is
+  // not visible
+  const clipOf = e => { const c = {left: -Infinity, top: -Infinity, right: Infinity, bottom: Infinity};
+    for (let n = e; n; n = n.parentNode && n.parentNode.nodeType === 11 ? n.parentNode.host : n.parentNode) {
+      if (n.nodeType !== 1) continue;
+      const cs = getComputedStyle(n);
+      if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible') { const q = n.getBoundingClientRect();
+        c.left = Math.max(c.left, q.left); c.top = Math.max(c.top, q.top); c.right = Math.min(c.right, q.right); c.bottom = Math.min(c.bottom, q.bottom) } }
+    return c };
+  const textRects = (el, skip) => { const out = []; let nodes = 0;
     const walk = root => { for (const e of root.querySelectorAll('*')) {
         if (skip && (e === skip || skip.contains(e))) continue;
         if (e.shadowRoot) walk(e.shadowRoot);
         for (const n of e.childNodes) if (n.nodeType === 3 && n.textContent.trim()
                                            && e.checkVisibility({checkVisibilityCSS: true, checkOpacity: true})) {
           const rg = document.createRange(); rg.selectNodeContents(n);
-          for (const r of rg.getClientRects()) if (r.width > 0 && r.height > 0)
-            out.push({t: n.textContent.trim().slice(0, 40), left: r.left, right: r.right, top: r.top, bottom: r.bottom, node: out.length}) } } };
+          const c = clipOf(e), id = nodes++;       // one id per text node: its lines never "overlap" each other
+          for (const q of rg.getClientRects()) {
+            // only the part a person sees: a text shortened by its own element (overflow hidden, an ellipsis) is cut
+            // to that element's box (stage 1b: the long title ends before the button)
+            const r = {left: Math.max(q.left, c.left), right: Math.min(q.right, c.right), top: Math.max(q.top, c.top), bottom: Math.min(q.bottom, c.bottom)};
+            if (r.right - r.left > 0 && r.bottom - r.top > 0)
+              out.push({t: n.textContent.trim().slice(0, 40), ...r, node: id}) } } } };
     if (el.shadowRoot) walk(el.shadowRoot);
     walk(el);
     return out };

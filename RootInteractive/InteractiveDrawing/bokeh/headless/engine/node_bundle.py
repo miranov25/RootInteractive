@@ -27,7 +27,8 @@ BOKEH_DIR = Path(__file__).resolve().parents[2]                 # RootInteractiv
 EXPECTED_MODELS = (
     "BokehVisJSGraph3D", "CDSAlias", "CDSCompress", "CDSJoin", "CDSStack", "ClientLinearFitter", "ColumnFilter",
     "ConcatenatedString", "CustomJSNAryFunction", "DownsamplerCDS", "HistoNdCDS", "HistoNdProfile", "HistoStatsCDS",
-    "HistogramCDS", "LazyIntersectionFilter", "LazyTabs", "MultiSelectFilter", "OrtFunction", "RIFilter", "RangeFilter",
+    "HistogramCDS", "LazyIntersectionFilter", "LazyTabs", "MultiSelectFilter", "OrtFunction", "PopupButton", "RIFilter",
+    "RangeFilter",
 )
 BOKEH_BUNDLES = ("bokeh.min.js", "bokeh-widgets.min.js", "bokeh-tables.min.js")
 

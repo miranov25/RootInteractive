@@ -181,6 +181,7 @@ class bokehDrawSA(object):
         #self.Widgets = self.initWidgets(widgetString)
         if isinstance(self.widgetLayout, list) or isinstance(self.widgetLayout, dict):
             widgetList=processBokehLayoutArray(self.widgetLayout, self.plotArray[nFigures:], self.plotDict)
+            widgetList = _withLegendLine(widgetList)
         self.pAll=gridplotRow([self.figure, widgetList], sizing_mode=self.options.get('sizing_mode', 'scale_width'))
         self.widgetList=widgetList
         #self.pAll=column([self.figure,widgetList],sizing_mode=self.options['sizing_mode'])
@@ -234,3 +235,24 @@ def constructVariables(query, varX, varY, varColor, widgetString, verbosity, **k
         if len(variableList) > 0: variableList += ":"
         variableList += var
     return variableList
+
+
+def _withLegendLine(widgetList):
+    """PHASE_5_4 6.3: one short legend line in every tab of controls, when the page has a range control's popup."""
+    from bokeh.layouts import column
+    from bokeh.models import Div, InlineStyleSheet, TabPanel
+    from RootInteractive.InteractiveDrawing.bokeh.PopupButton import PopupButton
+    from RootInteractive.InteractiveDrawing.bokeh.bokehTools import LEGEND_TEXT
+    if widgetList is None or not list(widgetList.select({"type": PopupButton})):
+        return widgetList
+
+    def legend():
+        return Div(text=LEGEND_TEXT, name="ri_legend", sizing_mode="stretch_width", margin=(2, 5, 0, 5),
+                   stylesheets=[InlineStyleSheet(css=":host{line-height:16px;font-size:12px}")])
+    panels = [m for m in widgetList.select({"type": TabPanel})]
+    if panels:
+        for panel in panels:
+            if list(panel.child.select({"type": PopupButton})):
+                panel.child = column([legend(), panel.child], sizing_mode="stretch_width")
+        return widgetList
+    return column([legend(), widgetList], sizing_mode="stretch_width")
