@@ -1326,10 +1326,57 @@ def _extreme_cut_problems(got, values, kind) -> list:
     v, step = _num(w["value"]), _num(w["step"])
     if not (math.isfinite(lo) and math.isfinite(hi)):
         return [f"the single slider's cut [{lo!r}, {hi!r}] is not finite"]
-    if not (_close(lo, v - step / 2) and _close(hi, v + step / 2)) and not (lo <= v <= hi and hi - lo <= step * (1 + 1e-12)):
-        return [f"the single slider's cut [{lo!r}, {hi!r}] is not half a step ({step!r}) around its value {v!r}"]
-    want = O.rows(np.asarray(values, float), lo, hi, TO_ORACLE["+∅"])
-    return [] if f["rows"] == want else [f"the single slider keeps rows {f['rows']}, its cut gives {want}"]
+    a, b = v - step / 2, v + step / 2
+    if math.isfinite(a) and math.isfinite(b) and a < b:
+        # review E01: half a step on each side is representable (two distinct finite ends): the cut must be exactly
+        # that, and the rows expected come from those ends, never from the cut the page returned
+        if not (_close(lo, a) and _close(hi, b)):
+            return [f"the single slider's cut [{lo!r}, {hi!r}] is not half a step ({step!r}) around its value {v!r}: "
+                    f"[{a!r}, {b!r}] expected"]
+    else:
+        # half a step is not representable next to v (it rounds onto v, as at the largest double or between adjacent
+        # subnormals): any finite cut that holds v and is at most one step wide is allowed, as before
+        if not (lo <= v <= hi and hi - lo <= step * (1 + 1e-12)):
+            return [f"the single slider's cut [{lo!r}, {hi!r}] is not around its value {v!r} within one step "
+                    f"({step!r})"]
+        a, b = lo, hi
+    want = O.rows(np.asarray(values, float), a, b, TO_ORACLE["+∅"])
+    return [] if f["rows"] == want else [f"the single slider keeps rows {f['rows']}, half a step around its value "
+                                         f"gives {want}"]
+
+
+def _extreme_got(lo, hi, v, step, rows):
+    """What EXTREME_JS returns for a single slider whose filter cuts [lo, hi] and keeps `rows` (review E01)."""
+    return {"filter": {"range": [lo, hi], "active": True, "rows": rows},
+            "widgets": [{"type": "Slider", "start": 0.0, "end": 1.0, "step": step, "value": v}]}
+
+
+@UNIT
+@pytest.mark.feature("FILTER.range")
+@pytest.mark.parametrize("cut", ["right", "wrong_point", "wrong_shifted", "rounded_onto_v"])
+def test_t8_the_extreme_cut_check_requires_half_a_step(cut):
+    """Review E01, negative and positive controls of _extreme_cut_problems: on the column 1e308 .. 1.7e308 (20 values,
+    30 bins), the single slider's value 1.35e308 and step 2.333e306 give the cut [1.3383e308, 1.3617e308]; that cut
+    passes; the point cut [1.35e308, 1.35e308] (the false pass of v0.3, which keeps the same rows here) and a cut
+    shifted by a quarter step are refused; on adjacent subnormals, where half a step rounds onto the value, the point
+    cut stays allowed. Passes before and after stage 1b (it checks the check)."""
+    values = EXTREME_PAGES["same_sign_extreme_positive"]
+    v, step = 1.35e308, (1.7e308 - 1e308) / 30
+    a, b = v - step / 2, v + step / 2
+    rows = [i for i, x in enumerate(values) if a <= x <= b]
+    if cut == "right":
+        assert _extreme_cut_problems(_extreme_got(a, b, v, step, rows), values, "slider") == []
+    elif cut == "wrong_point":
+        got = _extreme_got(v, v, v, step, [i for i, x in enumerate(values) if x == v])
+        assert got["filter"]["rows"] == rows, "the witness no longer keeps the same rows as the right cut"
+        assert _extreme_cut_problems(got, values, "slider"), "the point cut [v, v] passed (review E01)"
+    elif cut == "wrong_shifted":
+        got = _extreme_got(a + step / 4, b + step / 4, v, step, rows)
+        assert _extreme_cut_problems(got, values, "slider"), "a cut shifted by a quarter step passed"
+    else:
+        sub = EXTREME_PAGES["adjacent_subnormals"]
+        got = _extreme_got(5e-324, 5e-324, 5e-324, 5e-324, [i for i, x in enumerate(sub) if x == 5e-324])
+        assert _extreme_cut_problems(got, sub, "slider") == [], "a cut that cannot be wider was refused"
 
 
 @pytest.mark.node_widgets

@@ -51,11 +51,11 @@ COMPRESSIONS = {"plain": None, "lossless": LOSSLESS, "lossy_b_c_d": LOSSY}
 
 
 # ================================================================== pages
-def _ka_page(node_session, tmp_path, tag, compression=None, rows=ROWS):
-    """The known-answer page (rows rows), built by the public builder, opened in the Node harness."""
+def _ka_page(node_session, tmp_path, tag, compression=None, rows=ROWS, df=None):
+    """The known-answer page (rows rows, or the table df), built by the public builder, opened in the Node harness."""
     import RootInteractive.InteractiveDrawing.bokeh.bokehDrawSA as sa
     from bokeh.document import Document
-    df = K.table(rows)
+    df = K.table(rows) if df is None else df
     kwargs, widgets, figures, answers = K.page_arrays(df)
     if compression is not None:
         kwargs["arrayCompression"] = compression
@@ -90,8 +90,12 @@ HELPERS = r"""
   const one = (f, what) => { const s = models.filter(f); if (s.length !== 1) throw Error(s.length + ' ' + what); return s[0] };
   const hist = n => one(m => m.name === n && (m.type === 'HistogramCDS' || m.type === 'HistoNdCDS'), 'histogram ' + n);
   const counts = n => Array.from(hist(n).get_column('bin_count'));
+  // review E03: also the classic errors, the profile's std and the error the figure draws (std/sqrt(entries), a
+  // column of the profile's alias table, as the page's errY asks)
   const profile = n => { const p = one(m => m.name === n && m.type === 'HistoNdProfile', 'profile ' + n);
-                         const o = {}; for (const k of ['entries', 'mean', 'bin_center_0']) o[k] = Array.from(p.get_column(k)).map(str); return o };
+                         const o = {}; for (const k of ['entries', 'mean', 'std', 'bin_center_0']) o[k] = Array.from(p.get_column(k)).map(str);
+                         const a = one(m => m.type === 'CDSAlias' && m.source === p, 'alias table of profile ' + n);
+                         o.err = Array.from(a.get_column('std/sqrt(entries)')).map(str); return o };
   const inter = () => one(m => m.type === 'LazyIntersectionFilter', 'intersection');
   // the control's filter on a column: on the page b has two controls, the range slider and the single slider that
   // starts off; the one that is on at load is the range slider's
@@ -116,9 +120,11 @@ HELPERS = r"""
     const sc = scatter();
     if (!sc.watched) sc.watched = true;
     const sb = Array.from(sc.get_column('b'));
+    // review E03: the sampled rows themselves (their i, the row number of the table), not only how many
+    const si = sc.get_column('i');
     return {selected: inter().get_indices().length, hx: counts('hx'), hb: counts('hb'), hal: counts('hal'),
             profile: profile('hbx_1'), sampled: sb.length, sampled_b_missing: sb.filter(v => (v - v) !== 0).length,
-            decoded: decoded()} };
+            sampled_rows: si == null ? null : Array.from(si), decoded: decoded()} };
 """
 
 
@@ -139,16 +145,26 @@ def _numpy_profile(v, selected) -> dict:
     """The classic weighted profile of b in 10 bins of x on [0, 1] (the default statistics, a binned 10 x 10
     histogram of x and b with the weight w), by numpy: entries is the sum of the weights of the rows the profile can
     place (finite b in [0, 1], selected); the mean is the weighted mean of the centres of b's bins (the classic profile
-    works on the histogram, not on the rows; MEASURED: equal to the page to 1e-12)."""
+    works on the histogram, not on the rows; MEASURED: equal to the page to 1e-12). Review E03, the classic errors as
+    the classic profile computes them (no new estimator): std = sqrt(sum c (centre - mean)^2 / entries) over the 10
+    cells of b, c the cell's sum of weights; err = std / sqrt(entries), the error the figure draws. A weight is added as
+    it is: 0 adds nothing, a negative weight subtracts, a NaN weight makes its cells NaN (the classic rule, unchanged by
+    PHASE_5_4); where entries is not > 0 the mean and std are NaN."""
     x, b, w = v["x"], v["b"], v["w"]
     ok = selected & np.isfinite(b) & (b >= 0) & (b <= 1)
     k, _ = _bins(x, 10)
     kb, centres = _bins(np.where(ok, b, 0.0), 10)
-    entries = np.bincount(k[ok], weights=w[ok], minlength=10)
-    sums = np.bincount(k[ok], weights=(w * centres[kb])[ok], minlength=10)
+    cells = np.zeros((10, 10))
+    np.add.at(cells, (k[ok], kb[ok]), w[ok])
+    entries = cells.sum(axis=1)
     with np.errstate(invalid="ignore", divide="ignore"):
-        mean = sums / entries
-    return {"entries": entries, "mean": mean}
+        mean = (cells * centres).sum(axis=1) / entries
+        std = np.sqrt((cells * (centres[None, :] - mean[:, None]) ** 2).sum(axis=1) / entries)
+        err = std / np.sqrt(entries)
+    empty = ~(entries > 0)
+    mean[empty], std[empty] = np.nan, np.nan
+    err = np.where(empty, np.nan, err)
+    return {"entries": entries, "mean": mean, "std": std, "err": err}
 
 
 def _num(v) -> np.ndarray:
@@ -184,10 +200,16 @@ def _check_load(got, selected, what) -> list:
                 f"10 bins of x expected"]
     if not np.allclose(pc, centres, rtol=1e-12, atol=0):
         bad.append(f"profile centres: page {np.round(pc, 4).tolist()}, expected {np.round(centres, 4).tolist()}")
-    if not np.allclose(pe, prof["entries"], rtol=1e-12, atol=0):
+    if not np.allclose(pe, prof["entries"], rtol=1e-12, atol=0, equal_nan=True):     # NaN: a NaN weight (review E03)
         bad.append(f"profile entries: page {np.round(pe, 2).tolist()}, numpy {np.round(prof['entries'], 2).tolist()}")
     if not np.allclose(pm, prof["mean"], rtol=1e-12, atol=1e-15, equal_nan=True):
         bad.append(f"profile mean: page {np.round(pm, 6).tolist()}, numpy {np.round(prof['mean'], 6).tolist()}")
+    for k, label in (("std", "profile std"), ("err", "profile error drawn (std/sqrt(entries))")):   # review E03
+        g = _num(got["profile"].get(k, []))
+        if g.shape != (10,):
+            bad.append(f"{label}: {g.shape[0]} values, 10 bins of x expected")
+        elif not np.allclose(g, prof[k], rtol=1e-10, atol=1e-15, equal_nan=True):
+            bad.append(f"{label}: page {np.round(g, 6).tolist()}, numpy {np.round(prof[k], 6).tolist()}")
     return [f"{what}: {b}" for b in bad]
 
 
@@ -212,9 +234,50 @@ def test_t1_the_load_check_refuses_a_profile_of_one_value():
     got = {"decoded": v, "selected": n, "hx": np.histogram(v["x"], bins=20, range=(0, 1))[0].tolist(),
            "hb": np.histogram(v["b"], bins=20, range=(0, 1))[0].tolist(),
            "hal": np.histogram(v["al"], bins=2, range=(5, 25))[0].tolist(),
-           "profile": {"entries": [2.0], "mean": [0.55], "bin_center_0": [0.05]}}
+           "profile": {"entries": [2.0], "mean": [0.55], "bin_center_0": [0.05], "std": [0.0], "err": [0.0]}}
     assert prof["entries"].tolist() == [2.0] * 10
     assert _check_load(got, sel, "one value"), "a profile of one value passed as ten bins"
+
+
+def _perfect_load(df, selected) -> dict:
+    """A load result that equals numpy's numbers exactly, for the negative controls of _check_load."""
+    s = lambda a: ["nan" if t != t else "inf" if t == np.inf else "-inf" if t == -np.inf else float(t) for t in a]
+    v = {k: df[k].to_numpy(dtype=float) for k in ("x", "b", "d", "w")}
+    v["al"] = np.asarray(K.alias_values(df), dtype=float)
+    prof = _numpy_profile(v, selected)
+    return {"decoded": {**{k: s(a) for k, a in v.items()}, "d_range": [0.0, 1.0]}, "selected": int(selected.sum()),
+            "hx": np.histogram(v["x"][selected], bins=20, range=(0, 1))[0].tolist(),
+            "hb": np.histogram(v["b"][selected & np.isfinite(v["b"])], bins=20, range=(0, 1))[0].tolist(),
+            "hal": np.histogram(v["al"][selected & np.isfinite(v["al"])], bins=2, range=(5, 25))[0].tolist(),
+            "profile": {"entries": s(prof["entries"]), "mean": s(prof["mean"]), "std": s(prof["std"]),
+                        "err": s(prof["err"]), "bin_center_0": s(_bins(np.zeros(1), 10)[1])}}
+
+
+@UNIT
+@pytest.mark.feature("FILTER.range")
+@pytest.mark.parametrize("spoil", ["none", "std 999", "errors 0", "err of the unweighted rows", "std one bin off"])
+def test_e03_the_load_check_refuses_wrong_classic_errors(spoil):
+    """Review E03, negative controls: with right entries, means and centres, the load check refuses a profile whose
+    std is 999 in every bin (the witness of the review), whose drawn errors are all 0, whose drawn error is
+    std/sqrt(rows) instead of std/sqrt(entries) (entries is the sum of the weights), or whose std is off in one bin;
+    numpy's own numbers pass. Passes before and after stage 1b (it checks the check)."""
+    df = K.table(ROWS)
+    sel = np.ones(len(df), bool)
+    got = _perfect_load(df, sel)
+    p = got["profile"]
+    if spoil == "std 999":
+        p["std"] = [999.0] * 10
+        p["err"] = [999.0] * 10
+    elif spoil == "errors 0":
+        p["err"] = [0.0] * 10
+    elif spoil == "err of the unweighted rows":
+        b = df["b"].to_numpy()
+        rows = np.bincount(_bins(df["x"].to_numpy(), 10)[0][np.isfinite(b)], minlength=10)
+        p["err"] = (np.array(p["std"], float) / np.sqrt(rows)).tolist()
+    elif spoil == "std one bin off":
+        p["std"][4] = p["std"][4] * (1 + 1e-6)
+    bad = _check_load(got, sel, spoil)
+    assert (bad == []) == (spoil == "none"), f"{spoil}: {bad}"
 
 
 @UNIT
@@ -431,6 +494,66 @@ def test_t14_the_scatter_samples_the_rows_with_a_missing_b_and_draws_no_point_th
     if (g["sampled"], g["sampled_b_missing"]) != (want, 0):
         bad.append(f"with −∅ on b: {g['sampled']} rows sampled, {g['sampled_b_missing']} with NaN in b; expected "
                    f"{want} and 0 (review C14: an empty sample must not pass)")
+    # review E03: the sampled rows themselves, by their row number i (here every selected row is sampled)
+    i = df["i"].to_numpy()
+    b = _decoded(load)["b"]
+    for label, res, rows in (("at load (+∅)", load, i[keep]), ("with −∅ on b", g, i[keep & np.isfinite(b)])):
+        got_rows = res["sampled_rows"]
+        if got_rows is None or sorted(got_rows) != rows.tolist():
+            extra = sorted(set(got_rows or []) - set(rows.tolist()))[:3]
+            lost = sorted(set(rows.tolist()) - set(got_rows or []))[:3]
+            bad.append(f"{label}: the sampled rows are not the selected ones (first extra {extra}, first lost {lost})")
+    assert not bad, "; ".join(bad)
+
+
+# ================================================================== E03: classic errors with other weights
+def _weights_table(case, rows=ROWS):
+    """The known-answer table with other weights w of the profile (review E03): some 0, some negative, or a NaN in
+    few rows of one bin of x."""
+    df = K.table(rows)
+    i = df["i"].to_numpy()
+    w = df["w"].to_numpy().copy()
+    if case == "zero_weights":
+        w[i % 5 == 0] = 0.0
+    elif case == "signed_weights":
+        w[i % 7 == 0] = -w[i % 7 == 0]
+    elif case == "nan_weight_in_one_bin":
+        w[(df["x"].to_numpy() >= 0.4) & (df["x"].to_numpy() < 0.5) & (i % 50 == 1)] = np.nan
+    df["w"] = w
+    return df
+
+
+@pytest.mark.node_widgets
+@pytest.mark.backend("node")
+@pytest.mark.layer("integration")
+@pytest.mark.feature("FILTER.range")
+@pytest.mark.parametrize("case", ["zero_weights", "signed_weights", "nan_weight_in_one_bin"])
+def test_e03_classic_profile_errors_with_other_weights_in_each_state_of_b(node_session, tmp_path, case):
+    """Review E03, T14, 6.8: the known-answer page with other weights of its classic profile of b (some 0, about
+    one in seven negative, a NaN weight in a few rows of one bin of x): at load (+∅), with −∅, ∅ and +∅ again on b, the
+    profile's entries, mean, std and the drawn error std/sqrt(entries) are numpy's classic numbers on the decoded
+    eligible rows (_numpy_profile: the classic rule, no new estimator; a NaN weight makes its bin NaN, as before
+    PHASE_5_4); the profile is the same in +∅ and −∅."""
+    df = _weights_table(case)
+    p, report, _, _ = _ka_page(node_session, tmp_path, f"e03_{case}", df=df)
+    steps = [{"name": "remove missing", "field": "b", "missing": "reject", "outside": False},
+             {"name": "only missing", "field": "b", "missing": "only", "outside": False},
+             {"name": "keep missing", "field": "b", "missing": "include", "outside": False}]
+    load = _eval(p, report, LOAD_JS)
+    got = _eval(p, report, STATES_JS, {"steps": steps})
+    base = _spinner_d_keeps(load)
+    b = _decoded(load)["b"]
+    bad = _check_load(load, base, f"{case}, at load")
+    for name, sel in {"remove missing": base & np.isfinite(b), "only missing": base & ~np.isfinite(b),
+                      "keep missing": base}.items():
+        bad += _check_load(got[name], sel, f"{case}, b {name}")
+    if got["remove missing"]["profile"] != load["profile"]:
+        bad.append(f"{case}: the profile of b changed between +∅ and −∅ (6.8: its eligible rows are the same)")
+    prof = _numpy_profile(_decoded(load), base)
+    if case == "nan_weight_in_one_bin" and not (np.isnan(prof["std"][4]) and np.isfinite(prof["std"]).sum() == 9):
+        bad.append(f"{case}: the fixture no longer makes exactly bin 4 NaN: {prof['std'].tolist()}")
+    if case == "signed_weights" and not (prof["entries"] > 0).all():
+        bad.append(f"{case}: a bin of x without positive entries; the fixture no longer checks the errors everywhere")
     assert not bad, "; ".join(bad)
 
 

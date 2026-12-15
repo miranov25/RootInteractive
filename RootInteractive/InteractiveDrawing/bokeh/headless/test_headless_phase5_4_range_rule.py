@@ -407,6 +407,9 @@ def test_t16_the_two_caches_agree_after_every_change(node_session, tmp_path, n):
                second=second)
     by_step = {s["name"]: w for s, w in zip(steps, want)}
     errors = [f"{e['step']}: {e['error']}" for e in got["log"] if "error" in e]
+    # review E02: every planned read is in the log, once, in its order; a read that went missing cannot pass unseen
+    planned = [(s["name"], acc) for s in steps for acc in s["reads"]]
+    done = [(e["step"], e.get("acc")) for e in got["log"]]
 
     def show(r):
         return r if not isinstance(r, list) else f"{len(r)} rows"
@@ -417,6 +420,9 @@ def test_t16_the_two_caches_agree_after_every_change(node_session, tmp_path, n):
     msg = []
     if errors:
         msg.append(NO_PROPERTY + "; ".join(errors[:2]))
+    elif done != planned:
+        msg.append(f"the reads done differ from the reads planned: {len(done)} done, {len(planned)} planned; first "
+                   f"difference {next(((d, p) for d, p in zip(done + [None] * len(planned), planned) if d != p), None)}")
     if wrong:
         msg.append(f"{len(wrong)} stale or wrong reads (6.6: each cache must be valid on its own): " + "; ".join(wrong[:4]))
     if got["changed_snapshots"]:
@@ -458,6 +464,77 @@ def test_t16_the_shape_checks_catch_wrong_outputs(node_session, tmp_path):
     assert got["reused_buffer_detected"], "the snapshot check missed a reused buffer"
 
 
+WINDOW_JS = "async (arg) => {" + HELPERS + r"""
+  const f = byName('win'), out = [];
+  if (arg.set_window) { f.index_low = arg.low; f.index_high = arg.high }   // on a fresh filter, before its first read
+  for (const s of arg.steps) {
+    try { if (s.op === 'state') state(f, s); if (s.op === 'range') f.range = s.range.map(num) }
+    catch (e) { return {error: String(e && e.message || e)} }
+    for (const acc of s.reads) out.push({step: s.name, acc, rows: rowsOf(f, acc)});
+  }
+  return {log: out, window: [f.index_low, f.index_high]} }"""
+WINDOW_V = np.array([0.3, np.nan, 0.5, 0.9, np.inf, 0.4, -np.inf, 0.1])
+WINDOW = (2, 6)
+
+
+def _window_steps() -> list:
+    steps = [dict(name="load: bits, then vector", op="none", reads=["bits", "vector"], want=("+0", CUT))]
+    for st in ("-0", "~+0", "~-0", "0", "+0"):
+        m, o = O.PROPERTIES[st]
+        steps.append(dict(name=f"{st}: vector, then bits", op="state", missing=m, outside=o, reads=["vector", "bits"],
+                          want=(st, CUT)))
+    steps.append(dict(name="range moved: bits, then vector", op="range", range=[0.35, 1.0], reads=["bits", "vector"],
+                      want=("+0", (0.35, 1.0))))
+    return steps
+
+
+def _window_problems(got, steps, drop_one=False) -> list:
+    """The problems of a WINDOW_JS result: reads missing or out of order, rows outside the window or not numpy's, the
+    window changed. `drop_one`: the check run on the log without its third read (a negative control)."""
+    if "error" in got:
+        return [NO_PROPERTY + got["error"]]
+    log = [e for k, e in enumerate(got["log"]) if not (drop_one and k == 2)]
+    low, high = WINDOW
+    want = {s["name"]: [i for i in O.rows(WINDOW_V, *s["want"][1], s["want"][0]) if low <= i < high] for s in steps}
+    bad = []
+    if [(e["step"], e["acc"]) for e in log] != [(s["name"], acc) for s in steps for acc in s["reads"]]:
+        bad.append("the reads done differ from the reads planned")
+    bad += [f"{e['step']} [{e['acc']}]: page {e['rows']}, numpy in the window {want[e['step']]}" for e in log
+            if e["rows"] != want[e["step"]]]
+    if got["window"] != [low, high]:
+        bad.append(f"the row window is {got['window']}, [{low}, {high}] expected")
+    return bad
+
+
+@pytest.mark.feature("FILTER.range")
+@_node()
+@pytest.mark.parametrize("case", ["window_kept", "control_no_window", "control_read_lost"])
+def test_t16_a_row_window_set_before_the_first_read_is_kept_by_both_accessors(node_session, tmp_path, case):
+    """Review E02 (proposal 6.6): the filter's existing row window (index_low, index_high; rows outside it are never
+    kept) is kept by stage 1b: on a fresh filter of 8 rows with the window [2, 6), both accessors, in both orders,
+    keep numpy's rows of the rule inside the window only, in each state and after a range move, and the window is
+    unchanged afterwards. The window is set before the first read, as the code that uses it does; changing it later
+    is not a supported setter and is not tested. Negative controls: a filter without the window (every row scanned)
+    and a log that lost one read must be refused."""
+    steps = _window_steps()
+    low, high = WINDOW
+    arg = {"low": low, "high": high, "set_window": case != "control_no_window",
+           "steps": [{k: x for k, x in s.items() if k != "want"} for s in steps]}
+    got = _run(node_session, tmp_path, f"window_{case}", {"v": WINDOW_V}, [("win", "v", CUT)], WINDOW_JS, arg)
+    if case == "window_kept":
+        bad = _window_problems(got, steps)
+        assert not bad, "the row window is not kept: " + "; ".join(bad[:4])
+        full = {s["name"]: O.rows(WINDOW_V, *s["want"][1], s["want"][0]) for s in steps}
+        inside = {k: [i for i in r if low <= i < high] for k, r in full.items()}
+        assert any(inside.values()) and any(inside[k] != full[k] for k in full), \
+            "the window case is vacuous: the window never removes a row the rule keeps"
+    elif case == "control_no_window":
+        got["window"] = [low, high]                     # only the rows are left to show the missing window
+        assert _window_problems(got, steps), "a filter that scans every row passed"
+    else:
+        assert _window_problems(got, steps, drop_one=True), "a log without one of its reads passed"
+
+
 SIGNAL_JS = "async (arg) => {" + HELPERS + r"""
   const f = byName('sig'), out = {};
   let emitted = 0, seen = [];
@@ -469,6 +546,7 @@ SIGNAL_JS = "async (arg) => {" + HELPERS + r"""
       if (s.op === 'range') f.range = s.range.map(num);
       if (s.op === 'field') f.field = s.field;
       if (s.op === 'active') f.active = s.active;
+      if (s.op === 'source') f.source = byName(s.source);
     } catch (e) { return {error: String(e && e.message || e)} }
     out[s.name] = {emitted, seen, after: rowsOf(f, 'vector')};
   }
@@ -495,28 +573,38 @@ WARN_JS = "async (arg) => {" + HELPERS + r"""
 @pytest.mark.feature("FILTER.range")
 @_node()
 def test_t17_one_change_signal_per_direct_property_change_with_the_final_rows(node_session, tmp_path):
-    """T17 and 6.6: a direct change of `missing`, of `outside`, of both at once, of the range, of the field, or of
-    `active`, from code, gives exactly one native change signal, and at that signal the filter already keeps its final
-    rows (no wrong intermediate rows). The filter's own accessors keep its rule while it is off (the table's
-    intersection, not the filter, ignores an inactive filter)."""
+    """T17 and 6.6: a direct change of `missing`, of `outside`, of both at once, of the range, of the field, of
+    `active`, or of the source (review E02: the table replaced by a second one of other length), from code, gives
+    exactly one native change signal, and at that signal the filter already keeps its final rows (no wrong
+    intermediate rows). The filter's own accessors keep its rule while it is off (the table's intersection, not the
+    filter, ignores an inactive filter; refreshing the intersection after a change of source is stage 2)."""
     data = _columns(N)
+    second = _columns(N + 37, seed=55)
     changes = [dict(name="remove missing", op="state", missing="reject", outside=False, want=("-0", CUT)),
                dict(name="outside", op="state", missing="reject", outside=True, want=("~-0", CUT)),
                dict(name="both at once", op="state", missing="include", outside=False, want=("+0", CUT)),
                dict(name="range moved", op="range", range=[0.3, 0.7], want=("+0", (0.3, 0.7))),
                dict(name="field changed to d", op="field", field="d", want=("+0", (0.3, 0.7), "d")),
                dict(name="switched off", op="active", active=False, want=("+0", (0.3, 0.7), "d")),
-               dict(name="switched on", op="active", active=True, want=("+0", (0.3, 0.7), "d"))]
+               dict(name="switched on", op="active", active=True, want=("+0", (0.3, 0.7), "d")),
+               dict(name="source replaced", op="source", source="p54_table2", want=("+0", (0.3, 0.7), "d", "second")),
+               dict(name="remove missing on the new source", op="state", missing="reject", outside=False,
+                    want=("-0", (0.3, 0.7), "d", "second"))]
     arg = {"changes": [{k: v for k, v in c.items() if k != "want"} for c in changes]}
-    got = _run(node_session, tmp_path, "signals_b", data, [("sig", "b", CUT)], SIGNAL_JS, arg)
+    got = _run(node_session, tmp_path, "signals_b", data, [("sig", "b", CUT)], SIGNAL_JS, arg, second=second)
     if "error" in got:
         raise AssertionError(NO_PROPERTY + got["error"])
     for c in changes:
-        st, (lo, hi), col = (c["want"] + ("b",))[:3]
-        want, g = O.rows(data[col], lo, hi, st), got[c["name"]]
+        w = c["want"]
+        st, (lo, hi) = w[0], w[1]
+        col = w[2] if len(w) > 2 else "b"
+        table = second if len(w) > 3 else data
+        want, g = O.rows(table[col], lo, hi, st), got[c["name"]]
         assert g["emitted"] == 1, f"{c['name']}: {g['emitted']} change signals, exactly one expected"
         assert all(s == want for s in g["seen"]), f"{c['name']}: wrong rows at the change signal (an intermediate state)"
         assert g["after"] == want, f"{c['name']}: {len(g['after'] or [])} rows after the change, numpy {len(want)}"
+        if c["name"] == "source replaced":                  # review E02: stale rows of the first table must not pass
+            assert want != O.rows(data[col], lo, hi, st), "the second table keeps the same rows: not a witness"
 
 
 @pytest.mark.feature("FILTER.range")
