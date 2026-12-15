@@ -38,6 +38,8 @@ controls are within those of the start commit, and that part passes.
 """
 from __future__ import annotations
 
+import copy
+
 import numpy as np
 import pytest
 
@@ -144,7 +146,8 @@ def _start_layout_page(tmp_path, n: int, per_row: int = 3):
 
 
 def _measure_tabs(page, ids, n, per_row=3) -> dict:
-    """Each control measured in its own tab: {name: measure}."""
+    """Each control measured in its own tab: {name: measure}, and the page's size in each tab: {"__page:<tab>": ...}
+    (review D08: the start commit's width per tab and window)."""
     out = {}
     layout = _layout_rows(n, per_row)
     for tab in (_tabs(page) or [None]):
@@ -153,7 +156,19 @@ def _measure_tabs(page, ids, n, per_row=3) -> dict:
         got = page.evaluate(MEASURE_JS, ids)
         names = [c for r in (layout[tab] if isinstance(layout, dict) else layout) for c in r]
         out.update({k: got[k] for k in names if got.get(k) and not got[k].get("hidden")})
+        out[f"__page:{tab}"] = got["__page"]
     return out
+
+
+def _expected_tabs(n, per_row=3) -> list:
+    layout = _layout_rows(n, per_row)
+    return list(layout) if isinstance(layout, dict) else []
+
+
+def _tab_problems(found: list, expected: list) -> list:
+    """Review D06: the page has exactly the expected tabs of controls (a missing tab would hide its controls from every
+    other check)."""
+    return [] if list(found) == list(expected) else [f"tabs of controls {found}, expected {expected}"]
 
 
 def _inputs(layout_model, kind):
@@ -217,6 +232,24 @@ VIEWS = r"""
   const highlighted = v => { const m = menu(v); if (!m) return -1;
     return [...m.children].findIndex(e => e.getAttribute('aria-selected') === 'true' || e.classList.contains('bk-active')) };
   const inputBox = v => { const s = shadow(v); const t = s.querySelector('.noUi-target') || s.querySelector('input'); return t ? box(t) : box(v.el) };
+  const inputEl = v => { const s = shadow(v); return s.querySelector('.noUi-target') || s.querySelector('input') || v.el };
+  // the visible texts inside an element, across shadow roots, each line of each text node with its box; the subtree
+  // of `skip` (the popup's host element) is left out (review D06: title and value must not overlap the button)
+  const textRects = (el, skip) => { const out = [];
+    const walk = root => { for (const e of root.querySelectorAll('*')) {
+        if (skip && (e === skip || skip.contains(e))) continue;
+        if (e.shadowRoot) walk(e.shadowRoot);
+        for (const n of e.childNodes) if (n.nodeType === 3 && n.textContent.trim()
+                                           && e.checkVisibility({checkVisibilityCSS: true, checkOpacity: true})) {
+          const rg = document.createRange(); rg.selectNodeContents(n);
+          for (const r of rg.getClientRects()) if (r.width > 0 && r.height > 0)
+            out.push({t: n.textContent.trim().slice(0, 40), left: r.left, right: r.right, top: r.top, bottom: r.bottom, node: out.length}) } } };
+    if (el.shadowRoot) walk(el.shadowRoot);
+    walk(el);
+    return out };
+  // a label is clipped when any element of the button is wider inside than its box (no ellipsis allowed: review D07)
+  const clippedIn = b => { const es = [b, ...b.querySelectorAll('*')];
+    return es.some(e => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'none') };
 """
 
 MEASURE_JS = "(ids) => {" + VIEWS + r"""
@@ -227,14 +260,15 @@ MEASURE_JS = "(ids) => {" + VIEWS + r"""
     const cb = box(c.el);
     if (!shown(c.el)) { out[name] = {hidden: true}; continue }
     const tracks = d.inputs.map(id => view(id)).filter(v => v).map(inputBox);
-    const o = {kind: d.kind, control: cb, track_top: tracks.length ? Math.min(...tracks.map(t => t.top)) : null};
-    if (d.popup) {
-      const p = view(d.popup);
-      if (p) {
-        const b = button(p), bb = box(b);
-        o.popup = {box: bb, font: getComputedStyle(b).fontSize, clipped: b.scrollWidth > b.clientWidth + 1, label: p.model.label,
-                   shown: shown(b)};
-      }
+    const o = {kind: d.kind, control: cb, track_top: tracks.length ? Math.min(...tracks.map(t => t.top)) : null,
+               inputs: d.inputs.map(id => { const v = view(id); if (!v) return null; const e = inputEl(v);
+                                            return {box: box(e), shown: shown(e)} })};
+    const p = d.popup ? view(d.popup) : null;
+    o.texts = textRects(c.el, p ? p.el : null);
+    if (p) {
+      const b = button(p), bb = box(b);
+      o.popup = {box: bb, font: getComputedStyle(b).fontSize, clipped: clippedIn(b), label: p.model.label,
+                 shown: shown(b)};
     }
     out[name] = o;
   }
@@ -259,6 +293,11 @@ TEXTS_JS = r"""() => {
 def _legend_count(page) -> int:
     """How often the legend line of 6.3 is shown (review C08: in the visible tab only, white space ignored)."""
     return page.evaluate(TEXTS_JS).count("".join(LEGEND.split()))
+
+
+def _legend_problems(counts: dict) -> list:
+    """Review C08, D06: the legend line of 6.3 is shown exactly once in every tab of controls."""
+    return [f"{where}: the legend line of 6.3 is shown {k} times, once expected" for where, k in counts.items() if k != 1]
 
 
 def _heights_problems(measured: dict, reference: dict, ids: dict) -> list:
@@ -297,8 +336,69 @@ def _inventory_problems(measured: dict, expected: list) -> list:
     return bad
 
 
-def _overlap_problems(measured: dict) -> list:
-    """Review C08: no two visible controls overlap, and the page has no horizontal overflow."""
+EDITORS = {"range": 1, "slider": 1, "spinnerRange": 2}
+
+
+def _editor_problems(measured: dict, ids: dict) -> list:
+    """Review D06: every visible control has exactly its editors (one range slider, one slider, two spinner fields),
+    each drawn, shown, of a usable size (more than 1 px each way) and inside its control (not clipped sideways)."""
+    bad = []
+    for name, m in measured.items():
+        if name.startswith("__") or not m or m.get("hidden"):
+            continue
+        want = EDITORS[ids[name]["kind"]]
+        if len(ids[name]["inputs"]) != want or len(m.get("inputs") or []) != want:
+            bad.append(f"{name}: {len(m.get('inputs') or [])} editors, {want} expected")
+            continue
+        c = m["control"]
+        for k, e in enumerate(m["inputs"]):
+            if e is None:
+                bad.append(f"{name}: editor {k} is not drawn")
+            elif not e["shown"] or e["box"]["w"] <= 1 or e["box"]["h"] <= 1:
+                bad.append(f"{name}: editor {k} is not usable ({e['box']['w']:.1f} x {e['box']['h']:.1f} px, shown "
+                           f"{e['shown']})")
+            elif e["box"]["left"] < c["left"] - TOLERANCE_PX or e["box"]["right"] > c["right"] + TOLERANCE_PX:
+                bad.append(f"{name}: editor {k} ({e['box']['left']:.1f} to {e['box']['right']:.1f} px) is clipped by "
+                           f"its control ({c['left']:.1f} to {c['right']:.1f})")
+    return bad
+
+
+def _boxes_overlap(a, b) -> bool:
+    return (min(a["right"], b["right"]) - max(a["left"], b["left"]) > TOLERANCE_PX
+            and min(a["bottom"], b["bottom"]) - max(a["top"], b["top"]) > TOLERANCE_PX)
+
+
+def _text_overlaps(m) -> set:
+    texts = m.get("texts") or []
+    return {(a["t"], b["t"]) for i, a in enumerate(texts) for b in texts[i + 1:]
+            if a["node"] != b["node"] and _boxes_overlap(a, b)}
+
+
+def _text_problems(measured: dict, start: dict = None) -> list:
+    """Review D06: inside a control, no text (the title, the range, the numbers) lies under the popup button, and no
+    two texts overlap - unless the same two texts of the same control already overlap on the start commit's page in
+    the same tab and window (MEASURED: the titles min(...) and max(...) of a spinner pair on the 52-character column
+    overlap there at 400 px; an inherited overlap is not a defect of this stage, review D08)."""
+    bad = []
+    for name, m in measured.items():
+        if name.startswith("__") or not m or m.get("hidden"):
+            continue
+        texts = m.get("texts") or []
+        p = m.get("popup")
+        if p:
+            under = [t["t"] for t in texts if _boxes_overlap(t, p["box"])]
+            if under:
+                bad.append(f"{name}: the popup button covers the text {under}")
+        old = _text_overlaps((start or {}).get(name) or {})
+        for a, b in sorted(_text_overlaps(m) - old):
+            bad.append(f"{name}: the texts {a!r} and {b!r} overlap")
+    return bad
+
+
+def _overlap_problems(measured: dict, start_width=None) -> list:
+    """Review C08: no two visible controls overlap. Review D08: the page is no wider than the window, or than the
+    start commit's page in the same tab and window when that one was already wider (an inherited overflow is not
+    a defect of this stage; 1 px: scrollWidth is a whole number of pixels)."""
     ms = [(n, m["control"]) for n, m in measured.items() if not n.startswith("__") and m and not m.get("hidden")]
     bad = []
     for i, (a, ba) in enumerate(ms):
@@ -308,8 +408,10 @@ def _overlap_problems(measured: dict) -> list:
             if w > TOLERANCE_PX and h > TOLERANCE_PX:
                 bad.append(f"{a} and {b} overlap ({w:.1f} x {h:.1f} px)")
     pg = measured["__page"]
-    if pg["scroll_width"] > pg["width"] + 1:              # scrollWidth is a whole number of pixels
-        bad.append(f"the page is {pg['scroll_width']} px wide in a window of {pg['width']} px")
+    limit = max(pg["width"], start_width or 0) + 1
+    if pg["scroll_width"] > limit:
+        bad.append(f"the page is {pg['scroll_width']} px wide in a window of {pg['width']} px (the start commit's: "
+                   f"{start_width} px)")
     return bad
 
 
@@ -341,23 +443,32 @@ def _button_problems(measured: dict, width: int) -> list:
 
 
 LONGEST_JS = "(arg) => {" + VIEWS + r"""
-  // the widest label, set for a moment on each popup of the shown tab: is it clipped? (review C08)
+  // the widest label, set for a moment on each popup of the shown tab: is it clipped (an ellipsis is clipping: a
+  // shown "¬…" cannot tell ¬+∅ from ¬−∅, review D07), and does the button stay inside its control? (review C08, D06)
   const out = [];
-  for (const id of arg.popups) {
+  for (const [id, control] of arg.popups) {
     const p = view(id); if (!p) continue;
     const old = p.model.label; p.model.label = arg.label;
-    out.push(new Promise(r => requestAnimationFrame(() => { const b = button(p);
-      const clipped = b.scrollWidth > b.clientWidth + 1 && getComputedStyle(b).textOverflow !== 'ellipsis';
-      p.model.label = old; r(clipped ? p.model.name : null) })));
+    out.push(new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => { const b = button(p);
+      const res = {name: p.model.name, clipped: clippedIn(b), box: box(b), control: control ? box(view(control).el) : null};
+      p.model.label = old; r(res) }))));
   }
-  return Promise.all(out).then(x => x.filter(n => n));
+  return Promise.all(out);
 }"""
 
 
 def _longest_label_problems(page, ids, names) -> list:
-    popups = [ids[n]["popup"] for n in names if ids[n]["popup"]]
-    clipped = page.evaluate(LONGEST_JS, {"popups": popups, "label": "¬−∅"}) if popups else []
-    return [f"{c}: the longest label '¬−∅' is clipped" for c in clipped]
+    popups = [[ids[n]["popup"], ids[n]["control"]] for n in names if ids[n]["popup"]]
+    got = page.evaluate(LONGEST_JS, {"popups": popups, "label": "¬−∅"}) if popups else []
+    bad = []
+    for g in got:
+        if g["clipped"]:
+            bad.append(f"{g['name']}: the longest label '¬−∅' is clipped")
+        c, b = g["control"], g["box"]
+        if c and (b["left"] < c["left"] - TOLERANCE_PX or b["right"] > c["right"] + TOLERANCE_PX):
+            bad.append(f"{g['name']}: with the longest label the button ({b['left']:.1f} to {b['right']:.1f} px) leaves "
+                       f"its control ({c['left']:.1f} to {c['right']:.1f})")
+    return bad
 
 
 def _tabs(page):
@@ -372,6 +483,99 @@ def _click_tab(page, title):
     page.wait_for_timeout(300)
 
 
+# ================================================================== the helpers' negative controls (review D06, D08)
+def _box(left, top, w, h):
+    return {"x": left, "y": top, "w": w, "h": h, "left": left, "top": top, "right": left + w, "bottom": top + h}
+
+
+def _good_measure():
+    """A measured spinner pair as a correct stage 1b draws it: two fields, the title and the button side by side."""
+    c = _box(0, 0, 300, 60)
+    return {"ctl_2": {"kind": "spinnerRange", "control": c, "track_top": 25.0,
+                      "inputs": [{"box": _box(5, 25, 140, 30), "shown": True}, {"box": _box(155, 25, 140, 30), "shown": True}],
+                      "texts": [{"t": "al", "node": 0, **_box(5, 3, 20, 14)}, {"t": "10 .. 20", "node": 1, **_box(40, 3, 60, 14)}],
+                      "popup": {"box": _box(250, 2, 40, 16), "font": "10px", "clipped": False, "label": "+∅", "shown": True}},
+            "__page": {"height": 300, "width": 400, "scroll_width": 400}}
+
+
+IDS2 = {"ctl_2": {"kind": "spinnerRange", "inputs": ["i1", "i2"]}}
+
+
+@pytest.mark.headless_unit
+@pytest.mark.feature("FILTER.range")
+def test_t15_the_layout_helpers_pass_a_correct_control():
+    m = _good_measure()
+    assert _editor_problems(m, IDS2) == [] and _text_problems(m) == [] and _overlap_problems(m) == []
+    assert _tab_problems(["Controls 1", "Controls 2"], ["Controls 1", "Controls 2"]) == []
+    assert _legend_problems({"tab 'Controls 1'": 1, "tab 'Controls 2'": 1}) == []
+
+
+@pytest.mark.headless_unit
+@pytest.mark.feature("FILTER.range")
+@pytest.mark.parametrize("spoil,helper", [
+    ("a spinner field missing", "editor"), ("a spinner field not drawn", "editor"), ("a spinner field of 0 px", "editor"),
+    ("a spinner field clipped by its control", "editor"), ("a spinner field hidden", "editor"),
+    ("the button over the title", "text"), ("the title over the numbers", "text")])
+def test_t15_the_layout_helpers_refuse_a_wrong_control(spoil, helper):
+    """Review D06, negative controls: an outer control box of the right size with a missing, undrawn, empty, hidden
+    or clipped editor, a button over the title, or a title over the numbers, is refused by the actual helper."""
+    m = _good_measure()
+    c = m["ctl_2"]
+    if spoil == "a spinner field missing":
+        c["inputs"] = c["inputs"][:1]
+    elif spoil == "a spinner field not drawn":
+        c["inputs"][1] = None
+    elif spoil == "a spinner field of 0 px":
+        c["inputs"][1]["box"] = _box(155, 25, 0, 30)
+    elif spoil == "a spinner field clipped by its control":
+        c["inputs"][1]["box"] = _box(155, 25, 200, 30)
+    elif spoil == "a spinner field hidden":
+        c["inputs"][1]["shown"] = False
+    elif spoil == "the button over the title":
+        c["popup"]["box"] = _box(10, 2, 40, 16)
+    else:
+        c["texts"][1] = {"t": "10 .. 20", "node": 1, **_box(15, 3, 60, 14)}
+    got = _editor_problems(m, IDS2) if helper == "editor" else _text_problems(m)
+    assert got, spoil
+
+
+@pytest.mark.headless_unit
+@pytest.mark.feature("FILTER.range")
+def test_t15_an_overlap_of_texts_already_at_the_start_commit_is_not_this_stages():
+    """Review D08 applied to texts: two texts that overlap on the start commit's page too are accepted; a new overlap,
+    or an overlap of other texts, is refused."""
+    m = _good_measure()
+    m["ctl_2"]["texts"][1] = {"t": "10 .. 20", "node": 1, **_box(15, 3, 60, 14)}
+    assert _text_problems(m) and _text_problems(m, {"ctl_2": copy.deepcopy(m["ctl_2"])}) == []
+    other = copy.deepcopy(m["ctl_2"])
+    other["texts"][1]["t"] = "something else"
+    assert _text_problems(m, {"ctl_2": other})
+
+
+@pytest.mark.headless_unit
+@pytest.mark.feature("FILTER.range")
+def test_t15_a_missing_tab_and_a_legend_in_one_tab_only_are_refused():
+    """Review D06, negative controls: a page with one of its two tabs of controls missing, and a legend line shown in
+    one tab only (or twice), are refused by the actual helpers."""
+    assert _tab_problems(["Controls 1"], ["Controls 1", "Controls 2"])
+    assert _tab_problems([], ["Controls 1", "Controls 2"])
+    assert _legend_problems({"tab 'Controls 1'": 1, "tab 'Controls 2'": 0})
+    assert _legend_problems({"the controls": 2})
+
+
+@pytest.mark.headless_unit
+@pytest.mark.feature("FILTER.range")
+@pytest.mark.parametrize("scroll,start,ok", [(430, 430, True), (431, 430, True), (432, 430, False), (401, None, True),
+                                             (402, None, False), (402, 401, True), (403, 401, False)])
+def test_t15_the_page_width_is_compared_with_the_start_commits(scroll, start, ok):
+    """Review D08: at a 400 px window the start commit's page may already be wider (430 px MEASURED on alma2, 401 px
+    by Claude21): the same width is accepted, one more pixel than that plus 1 px is refused; without a start page the
+    window is the limit."""
+    m = _good_measure()
+    m["__page"]["scroll_width"] = scroll
+    assert (not _overlap_problems(m, start)) == ok, (scroll, start, _overlap_problems(m, start))
+
+
 # ================================================================== T15: sizes, place, legend
 @pytest.mark.browser_widgets
 @pytest.mark.backend("browser")
@@ -381,12 +585,16 @@ def _click_tab(page, title):
 @pytest.mark.parametrize("n", [5, 15, 30])
 def test_t15_the_button_sits_on_the_title_row_and_no_control_grows(headless_session, tmp_path, n, width):
     """T15, 6.2, 6.3: n controls (the three kinds in turn, on x, b, the alias al and a 52-character column name),
-    in rows of three at a window of 1200 px and one per row at 400 px, in two tabs above 5 controls. In every tab of controls: exactly
-    that tab's controls are visible (an inactive tab keeps its box, hidden), each with one visible popup button of
-    its own; each control is at most as tall as the start commit's control of the same kind and title (measured in
-    the same run); each popup button is about 40 x 16 px with a 10 px font, on the title row, inside its control and
-    the window, its label - also the longest, '¬−∅' - not clipped; no two controls overlap and the page does not
-    overflow sideways; the legend line of 6.3 is shown exactly once (review C08)."""
+    in rows of three at a window of 1200 px and one per row at 400 px, in two tabs above 5 controls. The page has
+    exactly the expected tabs (review D06). In every tab of controls: exactly that tab's controls are visible (an
+    inactive tab keeps its box, hidden), each with one visible popup button of its own and exactly its editors (one
+    slider, or two spinner fields), drawn, of a usable size and inside the control (D06); each control is at most as
+    tall as the start commit's control of the same kind and title (measured in the same run); each popup button is
+    about 40 x 16 px with a 10 px font, on the title row, inside its control and the window, covering no text of the
+    control; no two texts of a control overlap (D06); its label - also the longest, '¬−∅' - is shown in full, no
+    ellipsis (D07), and the button stays inside its control; no two controls overlap; the page is no wider than the
+    window, or than the start commit's page in the same tab and window (D08); the legend line of 6.3 is shown exactly
+    once (review C08)."""
     per_row = _per_row(width)
     ref_path, ref_ids, _ = _start_layout_page(tmp_path, n, per_row)
     if ref_path is None:                       # no start commit's builder at hand: the proven reconstruction
@@ -400,11 +608,13 @@ def test_t15_the_button_sits_on_the_title_row_and_no_control_grows(headless_sess
     path, ids = _layout_page(tmp_path, n, per_row)
     ctx, page, errors = _open(headless_session, path, width)
     try:
-        tabs = _tabs(page) or [None]
+        found = _tabs(page)
         bad = [f"ctl_{i}: {d['popups_named']} popups named popup:ctl_{i}, one expected"
                for i, d in enumerate(ids.values()) if d["popups_named"] > 1]
+        bad += _tab_problems(found, _expected_tabs(n, per_row))
         layout = _layout_rows(n, per_row)
-        for tab in tabs:
+        legends = {}
+        for tab in (_expected_tabs(n, per_row) or [None]):
             if tab is not None:
                 _click_tab(page, tab)
             expected = [c for r in (layout[tab] if isinstance(layout, dict) else layout) for c in r]
@@ -413,11 +623,13 @@ def test_t15_the_button_sits_on_the_title_row_and_no_control_grows(headless_sess
             bad += [f"{where}: {b}" for b in _inventory_problems(got, expected)]
             bad += [f"{where}: {b}" for b in _heights_problems(got, reference, ids)]
             bad += [f"{where}: {b}" for b in _button_problems(got, width)]
-            bad += [f"{where}: {b}" for b in _overlap_problems(got)]
+            bad += [f"{where}: {b}" for b in _editor_problems(got, ids)]
+            bad += [f"{where}: {b}" for b in _text_problems(got, reference)]
+            start_page = reference.get(f"__page:{tab}") or reference.get("__page") or {}
+            bad += [f"{where}: {b}" for b in _overlap_problems(got, start_page.get("scroll_width"))]
             bad += [f"{where}: {b}" for b in _longest_label_problems(page, ids, expected)]
-            legends = _legend_count(page)
-            if legends != 1:
-                bad.append(f"{where}: the legend line of 6.3 is shown {legends} times, once expected")
+            legends[where] = _legend_count(page)
+        bad += _legend_problems(legends)
         assert not errors, errors
     finally:
         ctx.close()
@@ -449,6 +661,7 @@ def test_t15_the_reconstruction_of_the_start_commit_is_its_builder(headless_sess
     finally:
         ctx.close()
     bad = []
+    built = {k: v for k, v in built.items() if not k.startswith("__")}
     for name, m in built.items():
         key = f"{ids[name]['kind']}:{LONG if ids[name]['column'] == LONG else 'b'}"
         if abs(m["control"]["h"] - rec[key]["control"]["h"]) > TOLERANCE_PX:
@@ -464,7 +677,10 @@ MENU_JS = "(arg) => {" + VIEWS + r"""
   return {open: menuOpen(p), label: p.model.label, page_height: document.documentElement.scrollHeight,
           tops: arg.controls.map(id => { const v = view(id); return v ? Math.round(box(v.el).top * 10) / 10 : null }),
           wrapped: items.filter(e => e.scrollWidth > e.clientWidth + 1 || e.getBoundingClientRect().height > 30).map(e => e.textContent),
-          menu_box: m && menuOpen(p) ? box(m) : null};
+          items: items.map(e => ({text: e.textContent.trim(), shown: shown(e), box: box(e),
+                                  // what a person sees at the item's centre: the item itself, not a control over it
+                                  on_top: (() => { const b = box(e); const h = shadow(p).elementFromPoint(b.x + b.w / 2, b.y + b.h / 2); return h === e || (h != null && e.contains(h)) })()})),
+          window: window.innerWidth, menu_box: m && menuOpen(p) ? box(m) : null};
 }"""
 
 BUTTON_CENTRE_JS = "(id) => {" + VIEWS + r"""
@@ -477,14 +693,16 @@ BUTTON_CENTRE_JS = "(id) => {" + VIEWS + r"""
 @pytest.mark.feature("FILTER.range")
 @pytest.mark.parametrize("width", [1200, 400])
 def test_t15_the_open_menu_lies_over_the_page(headless_session, tmp_path, width):
-    """T15, 6.2: opening a popup (here of the first control, and of a control on the long column name) adds no row
-    and moves no control: the page's height and every control's top stay the same; the menu's texts are not wrapped."""
+    """T15, 6.2: opening a popup (here of the first control, on x: three items, and of a control on the long column
+    name, a copy of b: six items) adds no row and moves no control: the page's height and every control's top stay
+    the same; the menu's texts are not wrapped; every item is shown, inside the window and on top at its centre
+    (review D06: the menu lies over the page, nothing covers it)."""
     path, ids = _layout_page(tmp_path, 5, _per_row(width))
     ctx, page, errors = _open(headless_session, path, width)
     try:
         controls = [d["control"] for d in ids.values()]
         bad = []
-        for name in ("ctl_0", "ctl_3"):
+        for name, n_items in (("ctl_0", 3), ("ctl_3", 6)):
             pid = ids[name]["popup"]
             if pid is None:
                 raise AssertionError(f"{name}: {NO_POPUP}")
@@ -499,6 +717,15 @@ def test_t15_the_open_menu_lies_over_the_page(headless_session, tmp_path, width)
                            f"{opened['page_height']}, tops {before['tops']} -> {opened['tops']})")
             if opened["wrapped"]:
                 bad.append(f"{name}: wrapped menu texts {opened['wrapped']}")
+            items = opened["items"]
+            if len(items) != n_items:
+                bad.append(f"{name}: {len(items)} menu items, {n_items} expected")
+            for it in items:
+                b = it["box"]
+                if not it["shown"] or b["left"] < -TOLERANCE_PX or b["right"] > opened["window"] + TOLERANCE_PX:
+                    bad.append(f"{name}: the item {it['text']!r} is not shown inside the window")
+                elif not it["on_top"]:
+                    bad.append(f"{name}: the item {it['text']!r} is covered at its centre")
             page.keyboard.press("Escape")
             page.wait_for_timeout(150)
         assert not errors, errors
@@ -599,6 +826,21 @@ def _choose_by_keys(page, arg, target_text):
         return [f"no item {target_text!r} in {items}"]
     target = items.index(target_text)
     bad = []
+    # review D14: both keys, once each, whatever is highlighted first: move to an inner item, then up and down again
+    for _ in range(len(items)):
+        if page.evaluate(STATE_JS, arg)["highlighted"] >= 1:
+            break
+        page.keyboard.press("ArrowDown")
+        _wait(page, 60)
+    h = page.evaluate(STATE_JS, arg)["highlighted"]
+    page.keyboard.press("ArrowUp")
+    _wait(page, 60)
+    up = page.evaluate(STATE_JS, arg)["highlighted"]
+    page.keyboard.press("ArrowDown")
+    _wait(page, 60)
+    down = page.evaluate(STATE_JS, arg)["highlighted"]
+    if not (h >= 1 and up == h - 1 and down == h):
+        bad.append(f"ArrowUp then ArrowDown from item {h} highlighted {up} then {down}; expected {h - 1} then {h}")
     for _ in range(2 * len(items) + 2):
         h = page.evaluate(STATE_JS, arg)["highlighted"]
         if h == target:
@@ -719,8 +961,15 @@ def test_t15_the_popup_by_click_keys_escape_and_a_click_outside(headless_session
     assert not bad, f"{control}: " + "; ".join(bad)
 
 
-NEGATIVE_PAGE = """<!doctype html><html><body><input id="first"><button id="good">good</button>
-<button id="skipped" tabindex="-1">skipped</button></body></html>"""
+def _dropdown_page(tmp_path, tag, width, css=None):
+    """A Bokeh page with one Dropdown (a plain button of Bokeh, in its shadow root) of the given width, labelled with
+    the longest state, for the negative controls of the helpers (reviews D07, D14)."""
+    from bokeh.layouts import column
+    from bokeh.models import Div, Dropdown, InlineStyleSheet
+    d = Dropdown(label="¬−∅", menu=SIX, width=width, name="popup:probe",
+                 stylesheets=[InlineStyleSheet(css=css)] if css else [])
+    path = _save(column([Div(text="probe"), d]), tmp_path / f"p54_t15_{tag}.html", "PHASE_5_4 T15 probe")
+    return path, d
 
 
 @pytest.mark.browser_widgets
@@ -728,29 +977,44 @@ NEGATIVE_PAGE = """<!doctype html><html><body><input id="first"><button id="good
 @pytest.mark.layer("integration")
 @pytest.mark.feature("FILTER.range")
 def test_t15_the_tab_check_catches_a_button_out_of_the_tab_order(headless_session, tmp_path):
-    """Review C09, negative control: Tab from the top reaches a normal button and never one with tabindex=-1 (which
-    .focus() would still focus). Passes today (it checks the check)."""
-    path = tmp_path / "p54_t15_tab_negative.html"
-    path.write_text(NEGATIVE_PAGE, encoding="utf-8")
-    ctx = headless_session.browser.new_context()
-    page = ctx.new_page()
-    page.goto(path.resolve().as_uri())
+    """Reviews C09, D14, negative control of the real helper (_tab_to, through Bokeh's shadow root): Tab from the top
+    reaches a Bokeh button; the same button with tabindex=-1 is never reached, although .focus() still focuses it.
+    Passes today (it checks the check)."""
+    path, d = _dropdown_page(tmp_path, "tab_negative", 80)
+    ctx, page, errors = _open(headless_session, path)
     try:
-        reached = {}
-        for target in ("good", "skipped"):
-            page.mouse.click(2, 2)
-            reached[target] = False
-            for _ in range(6):
-                page.keyboard.press("Tab")
-                if page.evaluate("(t) => document.activeElement && document.activeElement.id === t", target):
-                    reached[target] = True
-                    break
-        page.evaluate("() => document.getElementById('skipped').focus()")
-        scripted = page.evaluate("() => document.activeElement.id")
+        arg = {"popup": d.id}
+        reached = _tab_to(page, arg, presses=12)
+        page.evaluate("(id) => {" + VIEWS + " button(view(id)).setAttribute('tabindex', '-1') }", d.id)
+        skipped = _tab_to(page, arg, presses=12)
+        page.evaluate("(id) => {" + VIEWS + " button(view(id)).focus() }", d.id)
+        scripted = page.evaluate(TAB_REACHED_JS, arg)
     finally:
         ctx.close()
-    assert reached == {"good": True, "skipped": False}, reached
-    assert scripted == "skipped", "non-vacuity: .focus() does focus the button that Tab never reaches"
+    assert reached is not None and skipped is None, (reached, skipped)
+    assert scripted, "non-vacuity: .focus() does focus the button that Tab never reaches"
+
+
+@pytest.mark.browser_widgets
+@pytest.mark.backend("browser")
+@pytest.mark.layer("integration")
+@pytest.mark.feature("FILTER.range")
+def test_t15_the_label_check_catches_an_ellipsis_and_a_narrow_button(headless_session, tmp_path):
+    """Review D07, negative control of the real helper (LONGEST_JS): the state '¬−∅' on a button too narrow for it
+    (overflow hidden) is clipped - also when CSS shortens it with an ellipsis, so that a person sees '¬…' - and on a
+    wide button it is not.
+    Passes today (it checks the check)."""
+    hidden = ".bk-btn { overflow: hidden; white-space: nowrap; }"
+    ellipsis = ".bk-btn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }"
+    got = {}
+    for tag, width, css in (("narrow", 22, hidden), ("ellipsis", 22, ellipsis), ("wide", 90, hidden)):
+        path, d = _dropdown_page(tmp_path, f"label_{tag}", width, css)
+        ctx, page, errors = _open(headless_session, path)
+        try:
+            got[tag] = page.evaluate(LONGEST_JS, {"popups": [[d.id, None]], "label": "¬−∅"})[0]["clipped"]
+        finally:
+            ctx.close()
+    assert got == {"narrow": True, "ellipsis": True, "wide": False}, got
 
 
 SCATTER_JS = "() => {" + VIEWS + r"""
@@ -760,9 +1024,11 @@ SCATTER_JS = "() => {" + VIEWS + r"""
                            && v.model.glyph && v.model.glyph.y && v.model.glyph.y.field === 'b');
   if (r.length !== 1) return {error: r.length + ' scatter renderers of b'};
   const g = r[0].glyph, s = r[0].model.data_source;
-  const b = Array.from(s.get_column('b')), sy = Array.from(g.sy || []);
-  return {sampled: b.length, b_missing: b.filter(v => (v - v) !== 0).length, sy: sy.length,
-          drawn: sy.filter(v => Number.isFinite(v)).length} }"""
+  const b = Array.from(s.get_column('b')), sy = Array.from(g.sy || []), sx = Array.from(g.sx || []);
+  const ids = Array.from(s.get_column('i') || []);      // the table's row number: the sampled rows' identities
+  const fin = v => Number.isFinite(v) ? v : null;
+  return {sampled: b.length, b_missing: b.filter(v => (v - v) !== 0).length, sy: sy.map(fin), sx: sx.map(fin),
+          index: ids, b: b.map(fin)} }"""
 
 
 @pytest.mark.browser_widgets
@@ -770,9 +1036,10 @@ SCATTER_JS = "() => {" + VIEWS + r"""
 @pytest.mark.layer("integration")
 @pytest.mark.feature("FILTER.range")
 def test_t14_the_scatter_draws_no_point_for_a_missing_b(headless_session, tmp_path):
-    """T14, 6.8 in Chromium (review C14): on the known-answer page, the scatter of b against x (its tab shown) samples
-    the rows with NaN in b (+∅ keeps them) and maps them to no screen position: the drawn points are exactly the
-    sampled rows with a finite b."""
+    """T14, 6.8 in Chromium (reviews C14, D12): on the known-answer page, the scatter of b against x (its tab shown)
+    samples exactly the selected rows, by their identities (the table's row number i), with their own values of
+    b; it maps the rows with NaN in b (+∅ keeps them) to no screen position and every other row to a finite one, and
+    the screen position of a drawn row is its value on one straight scale (0.5 px)."""
     path, built, df = _ka_page(tmp_path)
     try:
         ctx, page, errors = _open(headless_session, path)
@@ -791,5 +1058,16 @@ def test_t14_the_scatter_draws_no_point_for_a_missing_b(headless_session, tmp_pa
     assert got["sampled"] == len(df) and got["b_missing"] == n_nan, (
         f"{got['sampled']} rows sampled, {got['b_missing']} with NaN in b; expected {len(df)} and {n_nan} "
         f"(+∅ keeps the rows with a missing b)")
-    assert got["sy"] == got["sampled"] and got["drawn"] == got["sampled"] - n_nan, (
-        f"{got['drawn']} of {got['sy']} screen positions are finite; expected {got['sampled'] - n_nan}")
+    ids = np.asarray(got["index"], int)
+    assert ids.tolist() == list(range(len(df))), "the sampled rows are not exactly the selected rows, once each"
+    b = df["b"].to_numpy()[ids]
+    np.testing.assert_array_equal(np.asarray([np.nan if v is None else v for v in got["b"]], float), b,
+                                  err_msg="a sampled row carries another row's b")
+    sy = np.asarray([np.nan if v is None else v for v in got["sy"]], float)
+    sx = np.asarray([np.nan if v is None else v for v in got["sx"]], float)
+    assert sy.shape == b.shape and sx.shape == b.shape, (sy.shape, sx.shape, b.shape)
+    assert np.array_equal(np.isfinite(sy), np.isfinite(b)), "a row with a missing b has a screen position, or the reverse"
+    assert np.isfinite(sx).all(), "x has no missing value: every row has a horizontal screen position"
+    ok = np.isfinite(b)
+    k = np.polyfit(b[ok], sy[ok], 1)
+    assert np.abs(np.polyval(k, b[ok]) - sy[ok]).max() <= 0.5, "a drawn row is not at its own value of b"

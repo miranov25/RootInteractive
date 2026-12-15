@@ -1,15 +1,18 @@
 """PHASE_5_4 T38: the speed of pages with range controls, the start commit and the stage in the same run (Claude10.RI,
-2026-12-13; version 2 of 2026-12-14, after the review of stage 1a).
+2026-12-13; version 3 of 2026-12-15, after the review of stage 1a v0.2).
 
 In plain words. The Architect's limit (A5): with the change a page takes at most 1.5 times the time of the start
 commit, in the median and in the 95th percentile; one valid complete measurement decides (decision of 2026-12-14,
-option c). The protocol is dashboards/phase5_4_speed.py (its bytes are frozen: test_headless_phase5_4_speed_gate.py).
+option c). The protocol is dashboards/phase5_4_speed.py; this driver and every file the measurement executes are
+frozen (test_headless_phase5_4_speed_gate.py holds their SHA-256).
 
 How it runs (one process, this file only, only when asked):
-  RI_PHASE5_4_SPEED=1 RI_PHASE5_4_SPEED_MODE=candidate RI_PHASE5_4_START_TREE=<checkout of d9e530c> \\
+  RI_PHASE5_4_SPEED=1 RI_PHASE5_4_SPEED_MODE=candidate RI_PHASE5_4_START_TREE=<clean checkout of d9e530c> \\
       python -m pytest -p no:cacheprovider -m benchmark_interaction -s <this file>
+- first a short preflight: the start tree is checked (the clean merge d9e530c: phase5_4_start_tree.problems) and
+  one small page is built by each code and opened (review D04);
 - mode "candidate" (stage 1b, on alma2): each page is built by the start tree and by the code under test and both
-  are timed in this browser, in turn; the last test applies the gate (phase5_4_speed.gate);
+  are timed in this browser, in turn; the last test checks the start tree again and applies the gate;
 - mode "diagnostic" (the default): what is at hand is timed and reported; never compared with the limit.
 RI_PHASE5_4_SPEED_ROWS=a,b / _CONTROLS=a,b / _TIMED=n shorten a run for a try; such a run is "overridden" and never
 passes the gate.
@@ -23,12 +26,12 @@ from __future__ import annotations
 import csv
 import json
 import os
+import platform
 import socket
 import subprocess
 import time
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 from .dashboards import benchmark_interaction as bi
@@ -52,11 +55,11 @@ BIG = max(ROWS)
 PAGES = ([("synthetic", r, c) for r in ROWS for c in CONTROLS]
          + [("known_answer", BIG, None), ("calibration", BIG, None)])
 DEFAULT_PAGES = [("synthetic", BIG, c) for c in CONTROLS]
-RUN = {"stamp": time.strftime("%Y%m%d_%H%M%S"), "series": []}
+RUN = {"stamp": time.strftime("%Y%m%d_%H%M%S"), "series": [], "start_versions": None}
 BASELINE_FILE = Path(__file__).with_name("phase5_4_speed_baseline_alma2.tsv")
 COLUMNS = ["date", "commit", "machine", "cpu", "chromium", "protocol", "mode", "overridden", "role", "page", "action",
-           "n", "median_ms", "p95_ms", "mean_ms", "min_ms", "max_ms", "kept_rows", "heap_load_mib", "heap_end_mib",
-           "status", "note"]
+           "n", "median_ms", "p95_ms", "mean_ms", "min_ms", "max_ms", "kept_rows", "mem_load_retained_mib",
+           "mem_end_scratch_mib", "mem_end_retained_mib", "status", "note"]
 
 
 @pytest.fixture(autouse=True)
@@ -71,12 +74,15 @@ def _run_dir() -> Path:
     return bi.repo_root() / "test_logs" / f"phase5_4_speed_{RUN['stamp']}"
 
 
-def _open(headless_session, path):
-    from .test_headless_display import _open_browser_page
-    t0 = time.perf_counter()
-    ctx, page, errors = _open_browser_page(headless_session, path)
+def _settle(page):
     page.wait_for_function("() => Bokeh.documents[0].is_idle", timeout=600_000)
     page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+
+
+def _open(headless_session, path):
+    t0 = time.perf_counter()
+    ctx, page, errors = sp.open_page(headless_session, path)
+    _settle(page)
     RUN["chromium"] = headless_session.browser.version
     return ctx, page, errors, 1000 * (time.perf_counter() - t0)
 
@@ -84,34 +90,25 @@ def _open(headless_session, path):
 def _build(role: str, kind: str, rows: int, controls, mode: str) -> dict:
     path = _run_dir() / "pages" / f"{role}_{mode}_{kind}_{rows}_{controls or 0}.html"
     path.parent.mkdir(parents=True, exist_ok=True)
-    tree = ST.start_tree()
+    tree = ST.start_tree()                    # checked: the clean merge d9e530c, or refused before building
     if role == "start" and tree is not None:
-        return ST.build_with(tree, Path(sp.__file__), "build",
-                             {"path": str(path), "kind": kind, "rows": rows, "controls": controls, "mode": mode})
+        out = ST.build_with(tree, Path(sp.__file__), "build",
+                            {"path": str(path), "kind": kind, "rows": rows, "controls": controls, "mode": mode},
+                            full=True)
+        RUN["start_versions"] = out["versions"]
+        return out["result"]
     return sp.build(str(path), kind, rows, controls, mode)
 
 
-def _hist_names(kind):
-    return {"synthetic": ["h0", "h1"], "known_answer": ["hx"], "calibration": []}[kind]
-
-
-def _check(page, model, kind) -> str:
-    """The rows the page selects against numpy's (count, two sums of the indices, the histograms' bins)."""
-    got = page.evaluate(sp.FINGERPRINT_JS, _hist_names(kind))
-    want = model.fingerprint()
-    if "error" in got:
-        return got["error"]
-    diff = [k for k in want if got.get(k) != want[k]]
-    return "" if not diff else f"rows differ from numpy in {diff} (page {got['count']}, numpy {want['count']} rows)"
-
-
 def _measure(headless_session, role, kind, rows, controls, mode) -> list:
-    """One page: build, load 5 times, then every timed sequence; each step's rows checked against numpy."""
+    """One page: build, load 5 times, then every timed sequence; the rows and figures of every load and of every
+    repeat of every step checked against numpy (outside the timing); the memory after load and at the end."""
     built = _build(role, kind, rows, controls, mode)
     path, key, stage = Path(built["path"]), sp.page_key(kind, rows, controls), role != "start"
     if stage and not built["supports_missing"] and mode == "matched":
         raise AssertionError(f"{key}: the code under test has no setting `missing`: not a stage build")
-    loads, problems, heap = [], [], {}
+    loads, problems, mem = [], [], {}
+    at_load = sp.Model(kind, rows, controls, stage, mode)
     try:
         for k in range(sp.LOADS):
             ctx, page, errors, ms = _open(headless_session, path)
@@ -119,39 +116,25 @@ def _measure(headless_session, role, kind, rows, controls, mode) -> list:
                 loads.append(ms)
                 if errors:
                     problems.append(f"load {k}: page errors {errors[:2]}")
+                bad = sp.check(page.evaluate, at_load, kind)
+                if bad:
+                    problems.append(f"load {k}: {bad}")
                 if k == 0:
-                    heap["load"] = page.evaluate(bi.HEAP_JS)
-                    model = sp.Model(kind, rows, controls, stage, mode)
-                    bad = _check(page, model, kind)
-                    if bad:
-                        problems.append(f"at load: {bad}")
+                    mem["load_retained"] = sp.memory_mib(ctx.new_cdp_session(page), collect=True)
             finally:
                 ctx.close()
-        popups = None
         ctx, page, errors, _ = _open(headless_session, path)
         try:
-            popups = page.evaluate(sp.HAS_POPUP_JS)
+            popups = page.evaluate(sp.POPUPS_JS)
             if kind == "known_answer":           # its first tab is the Explanation: show the histograms
                 page.evaluate(bi.NODE_SHOW_TAB_JS, "Histograms")
-                page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+                _settle(page)
             page.evaluate(bi.INSTALL_JS)
-            js = sp.action_js()
             model = sp.Model(kind, rows, controls, stage, mode)
-            times, probs = {}, {}
-            for seq in sp.plan(kind, stage, mode):
-                for rep in range(sp.WARMUP + TIMED):
-                    for name, step in seq:
-                        m = page.evaluate(js, [step, sp.TIMEOUT_MS])
-                        model.apply(step)
-                        if m["reason"]:
-                            probs.setdefault(name, []).append(f"repeat {rep}: {m['reason']} {m['late'][:2]}")
-                        if rep >= sp.WARMUP:
-                            times.setdefault(name, []).append(m["ms"])
-                        if rep == sp.WARMUP:              # the rows of each step, checked once (outside the timing)
-                            bad = _check(page, model, kind)
-                            if bad:
-                                probs.setdefault(name, []).append(f"after {step}: {bad}")
-            heap["end"] = page.evaluate(bi.HEAP_JS)
+            times, probs, kept = sp.run_plan(page.evaluate, model, kind, stage, mode, TIMED)
+            cdp = ctx.new_cdp_session(page)
+            mem["end_scratch"] = sp.memory_mib(cdp, collect=False)
+            mem["end_retained"] = sp.memory_mib(cdp, collect=True)
             if errors:
                 probs.setdefault("cut", []).append(f"page errors {errors[:2]}")
         finally:
@@ -159,32 +142,77 @@ def _measure(headless_session, role, kind, rows, controls, mode) -> list:
     finally:
         if os.environ.get("RI_PHASE5_4_SPEED_KEEP_PAGES") != "1":
             path.unlink(missing_ok=True)
-    kept = sp.Model(kind, rows, controls, stage, mode).fingerprint()["count"]
-    out = [_series(role if mode == "matched" else "default", key, "load", loads, problems, popups, kept, heap)]
+    as_role = role if mode == "matched" else "default"
+    out = [_series(as_role, key, "load", loads, problems, popups, at_load.count(), mem)]
     for name, values in times.items():
         if name != "back":
-            out.append(_series(role if mode == "matched" else "default", key, name, values,
-                               probs.get(name, []) + probs.get("back", []), popups, kept, heap))
+            out.append(_series(as_role, key, name, values, probs.get(name, []) + probs.get("back", []), popups,
+                               kept.get(name), mem))
     return out
 
 
-def _series(role, page, action, values, problems, popups, kept, heap) -> dict:
+def _series(role, page, action, values, problems, popups, kept, mem) -> dict:
     s = sp.stats(values)
-    complete = s["n"] == (sp.LOADS if action == "load" else (2 * TIMED if action == "on_off" else TIMED))
+    complete = s["n"] == (sp.LOADS if action == "load" else TIMED)
     r = {"role": role, "page": page, "action": action, **s, "samples": list(values), "popups": popups,
-         "kept_rows": kept, "heap_load_mib": heap.get("load"), "heap_end_mib": heap.get("end"),
-         "status": "VALID" if complete and not problems else "INVALID", "note": "; ".join(problems)[:400]}
+         "kept_rows": kept, "mem": dict(mem), "status": "VALID" if complete and not problems else "INVALID",
+         "note": "; ".join(problems)[:400]}
     RUN["series"].append(r)
     return r
 
 
+def _versions() -> dict:
+    import bokeh
+    import numpy
+    import pandas
+    try:
+        node = subprocess.run(["node", "--version"], capture_output=True, text=True, timeout=20).stdout.strip()
+    except Exception:                                            # noqa: BLE001 - recorded as missing
+        node = ""
+    return {"python": platform.python_version(), "numpy": numpy.__version__, "pandas": pandas.__version__,
+            "bokeh": bokeh.__version__, "chromium": RUN.get("chromium", ""), "node": node}
+
+
+def _candidate() -> dict:
+    """The code under test: its git HEAD, whether its tracked files are unchanged, its production fingerprint."""
+    root = bi.repo_root()
+    ident = ST.identity(root)
+    return {"head": ident["head"], "clean": ident["clean"], "changed": ident["changed"],
+            "production": ident["production"]}
+
+
 # ====================================================================================================== the tests
+@pytest.mark.feature("FILTER.range")
+def test_t38_preflight_the_start_tree_and_one_small_page(headless_session):
+    """Before any timing (review D04): the start tree is the clean merge d9e530c (refused otherwise, before anything
+    is built), and one small synthetic page built by it and one by the code under test both open and select numpy's
+    rows."""
+    tree = ST.start_tree()
+    if tree is None:
+        if MODE == "candidate":
+            raise AssertionError(f"a candidate run needs the start tree ({ST.ENV})")
+        pytest.skip(f"no start tree ({ST.ENV} not set): a diagnostic run times the code at hand only")
+    RUN["start_before"] = dict(ST.checked_identity())
+    for role in ("start", "stage") if sp.supports_missing() else ("start",):
+        built = _build(role, "synthetic", 2000, 5, "matched")
+        path = Path(built["path"])
+        ctx, page, errors, _ = _open(headless_session, path)
+        try:
+            bad = sp.check(page.evaluate, sp.Model("synthetic", 2000, 5, role != "start", "matched"), "synthetic")
+            assert not errors and not bad, f"{role}: errors {errors[:2]}; {bad}"
+        finally:
+            ctx.close()
+            path.unlink(missing_ok=True)
+    print("RESULT PREFLIGHT the start tree", RUN["start_before"]["head"][:12], "clean; small pages OK")
+
+
 @pytest.mark.feature("FILTER.range")
 @pytest.mark.parametrize("kind,rows,controls", PAGES, ids=[sp.page_key(*p) for p in PAGES])
 def test_t38_the_start_commit_and_the_stage_on_one_page(headless_session, kind, rows, controls):
     """One page of the protocol, built by the start tree and by the code under test (matched: −∅ in the stage), timed
-    in this browser, the start commit first on even pages and the stage first on odd ones (ABBA). The known-answer page
-    is timed for the stage only: the start commit cannot draw it. Every step's rows are numpy's."""
+    in this browser, the start commit first on even pages and the stage first on odd ones. The known-answer page is
+    timed for the stage only: the start commit cannot draw it. Every load's and every step's rows and figures are
+    numpy's."""
     roles = []
     if kind != "known_answer" and (ST.start_tree() is not None or not sp.supports_missing()):
         roles.append("start")                  # the start tree, or this code when it is the start commit's
@@ -216,14 +244,16 @@ def test_t38_the_default_keep_missing_on_one_page(headless_session, kind, rows, 
 @pytest.mark.feature("FILTER.range")
 def test_t38_the_limit_against_the_start_commit():
     """The results of this run, written out; in a candidate run, the gate: complete, valid, the frozen protocol, the
-    start tree at the merge d9e530c, on alma2, and each matched stage action within 1.5 times the start commit's."""
+    start tree checked again (the clean merge d9e530c, unchanged since the preflight), the code under test identified,
+    the versions recorded, on alma2, and each matched stage action within 1.5 times the start commit's."""
     from .test_headless_phase5_4_speed_gate import FROZEN_SHA256
     assert RUN["series"], "no speed series in this run (run the whole file in one process)"
     tree = ST.start_tree()
     meta = {"mode": MODE, "overridden": OVERRIDDEN, "protocol": sp.protocol_digest(),
-            "start_commit": _git(tree, "rev-parse", "HEAD") if tree else None,
             "host": socket.gethostname().split(".")[0],
-            "processes": 1 if not os.environ.get("PYTEST_XDIST_WORKER") else 2}
+            "processes": 1 if not os.environ.get("PYTEST_XDIST_WORKER") else 2,
+            "versions": _versions(), "start_versions": RUN["start_versions"], "candidate": _candidate(),
+            "start_before": RUN.get("start_before"), "start_after": ST.identity(tree) if tree else None}
     _write_results(meta)
     _drift()
     if MODE != "candidate":
@@ -244,6 +274,10 @@ def _git(tree, *args) -> str:
         return ""
 
 
+def _mib(v):
+    return "" if v is None else f"{v:.0f}"
+
+
 def _write_results(meta) -> None:
     root = bi.repo_root()
     common = {"date": time.strftime("%Y-%m-%d %H:%M:%S"), "commit": _git(root, "rev-parse", "--short", "HEAD"),
@@ -251,11 +285,13 @@ def _write_results(meta) -> None:
               "protocol": meta["protocol"][:12], "mode": meta["mode"], "overridden": int(bool(meta["overridden"]))}
     lines = []
     for r in RUN["series"]:
+        m = r["mem"]
         lines.append(dict(common, role=r["role"], page=r["page"], action=r["action"], n=r["n"],
                           median_ms=f"{r['median']:.1f}", p95_ms=f"{r['p95']:.1f}", mean_ms=f"{r['mean']:.1f}",
                           min_ms=f"{r['min']:.1f}", max_ms=f"{r['max']:.1f}", kept_rows=r["kept_rows"],
-                          heap_load_mib="" if r["heap_load_mib"] is None else f"{r['heap_load_mib']:.0f}",
-                          heap_end_mib="" if r["heap_end_mib"] is None else f"{r['heap_end_mib']:.0f}",
+                          mem_load_retained_mib=_mib(m.get("load_retained")),
+                          mem_end_scratch_mib=_mib(m.get("end_scratch")),
+                          mem_end_retained_mib=_mib(m.get("end_retained")),
                           status=r["status"], note=r["note"].replace("\t", " ")))
     out = root / "test_logs" / "phase5_4_speed.tsv"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -270,11 +306,13 @@ def _write_results(meta) -> None:
     (d / "samples.json").write_text(json.dumps({"meta": meta, "series": RUN["series"]}, indent=1, default=str))
     for line in lines:
         print("RESULT", "\t".join(str(line[c]) for c in ("role", "page", "action", "n", "median_ms", "p95_ms",
-                                                          "kept_rows", "status")))
+                                                          "kept_rows", "mem_end_retained_mib", "status")))
+    print("RESULT samples:", d / "samples.json")
 
 
 def _drift() -> None:
-    """The start commit's numbers of this run beside the committed baseline of 2026-12-14 (information only)."""
+    """The start commit's numbers of this run beside the committed baseline of 2026-12-14 (information only; the
+    baseline's on_off series pooled both directions, so "on" and "off" are not compared with it)."""
     if not BASELINE_FILE.exists():
         return
     with open(BASELINE_FILE, newline="") as f:

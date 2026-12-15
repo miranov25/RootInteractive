@@ -481,9 +481,9 @@ WARN_JS = "async (arg) => {" + HELPERS + r"""
   try {
     for (const s of arg.states) for (const acc of ['vector', 'bits']) {
       const f = byName(acc + '|' + s.name);
+      const before = warns.length;     // review D14: counted from before the change, so a warning given at once counts
       try { state(f, s) } catch (e) { return {error: String(e && e.message || e)} }
-      const before = warns.length;
-      const r = rowsOf(f, acc);
+      const r = rowsOf(f, acc);        // then read as the page reads it, settled
       const mine = warns.slice(before).filter(w => w.includes('Range empty') && w.includes(f.field));
       out[s.name + ' ' + acc] = {rows: r === null ? null : (Array.isArray(r) ? r.length : r), warned: mine.length > 0,
                                  other_warnings: warns.length - before - mine.length};

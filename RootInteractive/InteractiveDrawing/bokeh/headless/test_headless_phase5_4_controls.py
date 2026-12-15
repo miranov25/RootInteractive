@@ -754,6 +754,8 @@ def test_t9_the_start_state_on_a_column_without_missing_values(name, options, la
 COLUMN_KINDS = [("b_nan", "b", {}, (), SIX), ("c_plus_inf", "c", {}, (), SIX), ("x_finite", "x", {}, (), THREE),
                 ("i_integer", "i", {}, (), THREE),
                 ("x_lossy_compressed", "x", {"arrayCompression": [("^x$", [("relative", 8), "code", "zip"])]}, (), SIX),
+                # review D11: a lossless compression keeps Python's proof that x has no missing value
+                ("x_lossless_compressed", "x", {"arrayCompression": [(".*", [("code", 0), "zip"])]}, (), THREE),
                 ("alias_in_the_browser", "al", {}, ({"name": "al", "variables": ["x"], "func": "return 2 * x"},), SIX)]
 
 
@@ -764,7 +766,8 @@ COLUMN_KINDS = [("b_nan", "b", {}, (), SIX), ("c_plus_inf", "c", {}, (), SIX), (
 def test_t9_the_popup_items_follow_what_the_column_can_contain(name, column, page_options, aliases, items, kind):
     """T9, 6.1 (P-D2 a): a column Python proves has no missing value shows three items (off, on, ¬); every other
     column shows six: one with missing values, and one that could get them (lossy compression, an alias computed in
-    the browser), even if it has none now. The texts are those of 6.1."""
+    the browser), even if it has none now; a lossless compression keeps the proof (three). The texts are those of
+    6.1."""
     page = _build(_table(), [_widget(kind, column)], aliases=aliases, **page_options)
     menu = _popup(page).menu
     values = [m[1] if isinstance(m, (tuple, list)) else m for m in menu]
@@ -916,9 +919,10 @@ HELPERS = r"""
       await new Promise(r => setTimeout(r, 0));
     } finally { for (const [cb, original] of methods) cb.execute = original }
   };
+  // a menu choice as the user makes it (a MenuItemClick event); a CustomJS callback is waited for when there is one,
+  // but none is required: a popup model that handles the event itself is as good (review D11)
   const choose = async (d, value) => {
     const cbs = (d.js_event_callbacks || {})['menu_item_click'] || [];
-    if (!cbs.length) throw Error('NO_POPUP the popup has no menu_item_click callback');
     const {MenuItemClick} = Bokeh.require('core/bokeh_events');
     await settle(cbs, () => d.trigger_event(new MenuItemClick(value)));
   };
@@ -1288,13 +1292,44 @@ def test_t10_a_zero_step_never_switches_the_filter_or_remove_missing_off(node_se
 # ------------------------------------------------------------------ T8 in Node: extreme limits survive serialisation
 EXTREME_JS = _wrap(r"""
   const ws = models.filter(m => ['RangeSlider', 'Slider', 'Spinner'].includes(m.type));
-  return ws.map(w => ({type: w.type, start: str(w.start === undefined ? w.low : w.start), end: str(w.end === undefined ? w.high : w.end),
-                       step: str(w.step), value: Array.isArray(w.value) ? Array.from(w.value).map(str) : str(w.value)}))""")
+  const fs = models.filter(m => m.type === 'RangeFilter');
+  const f = fs.length === 1 ? fs[0] : null;
+  return {widgets: ws.map(w => ({type: w.type, start: str(w.start === undefined ? w.low : w.start), end: str(w.end === undefined ? w.high : w.end),
+                       step: str(w.step), value: Array.isArray(w.value) ? Array.from(w.value).map(str) : str(w.value)})),
+          filter: f ? {range: Array.from(f.range).map(str), active: f.active, rows: bits(f), n: f.source.get_length()} : null}""")
 EXTREME_PAGES = {"constant_largest_double": np.full(20, np.finfo(np.float64).max),
                  "constant_1e308": np.full(20, 1e308),
                  "adjacent_subnormals": np.array([5e-324, 1e-323] * 10),
                  "same_sign_extreme_positive": np.linspace(1e308, 1.7e308, 20),
                  "no_finite_value": np.array([np.nan, np.inf, -np.inf, np.nan])}
+
+
+def _extreme_cut_problems(got, values, kind) -> list:
+    """Review D12: the filter's logical cut on an extreme column, apart from what the widgets display."""
+    f = got.get("filter")
+    if f is None:
+        return ["no single range filter on the page"]
+    if not f["active"]:
+        return ["the filter is switched off (an extreme column must not switch it off)"]
+    lo, hi = (_num(t) for t in f["range"])
+    n = len(values)
+    if kind in ("range", "spinnerRange"):
+        fin = values[np.isfinite(values)]
+        if fin.size and not (lo <= fin.min() and fin.max() <= hi):
+            return [f"the cut [{lo!r}, {hi!r}] narrows the column's true ends [{fin.min()!r}, {fin.max()!r}]"]
+        if f["rows"] != list(range(n)):
+            return [f"the open range keeps rows {f['rows']}, expected all {n} (+∅)"]
+        return []
+    w = next((w for w in got["widgets"] if w["type"] == "Slider"), None)
+    if w is None:
+        return ["no single slider"]
+    v, step = _num(w["value"]), _num(w["step"])
+    if not (math.isfinite(lo) and math.isfinite(hi)):
+        return [f"the single slider's cut [{lo!r}, {hi!r}] is not finite"]
+    if not (_close(lo, v - step / 2) and _close(hi, v + step / 2)) and not (lo <= v <= hi and hi - lo <= step * (1 + 1e-12)):
+        return [f"the single slider's cut [{lo!r}, {hi!r}] is not half a step ({step!r}) around its value {v!r}"]
+    want = O.rows(np.asarray(values, float), lo, hi, TO_ORACLE["+∅"])
+    return [] if f["rows"] == want else [f"the single slider keeps rows {f['rows']}, its cut gives {want}"]
 
 
 @pytest.mark.node_widgets
@@ -1304,9 +1339,11 @@ EXTREME_PAGES = {"constant_largest_double": np.full(20, np.finfo(np.float64).max
 @pytest.mark.parametrize("kind", KINDS)
 @pytest.mark.parametrize("case", list(EXTREME_PAGES))
 def test_t8_extreme_limits_reach_the_page_as_finite_numbers(node_session, tmp_path, case, kind):
-    """T8, 6.7 in Node (review C10): the limits of extreme columns reach the page's widgets as finite numbers with a
-    positive step, with no page error (no NaN step, no blank page). A spinner's `low` and `high` may also be empty
-    (no bound). A page refused by name at build passes."""
+    """T8, 6.7 in Node (reviews C10, D12): the limits of extreme columns reach the page's widgets as finite numbers with
+    a positive step, with no page error (no NaN step, no blank page). A spinner's `low` and `high` may also be empty
+    (no bound). The logical cut is checked apart from the display (review D12): the range slider and the spinner pair
+    at their automatic limits keep every row (the true ends, never a narrowed range; +∅ keeps the missing ones); the
+    single slider cuts half a step around its value, finite. A page refused by name at build passes."""
     try:
         page = _raw_build(_one(EXTREME_PAGES[case]), [_widget(kind, V)])
     except ValueError as e:
@@ -1315,7 +1352,8 @@ def test_t8_extreme_limits_reach_the_page_as_finite_numbers(node_session, tmp_pa
     p, report = _node_page(node_session, tmp_path, f"t8_extreme_{case}_{kind}", page)
     got = _eval(p, report, EXTREME_JS)
     _raise_on_error(got, case)
-    bad = []
+    bad = _extreme_cut_problems(got, EXTREME_PAGES[case], kind)
+    got = got["widgets"]
     for w in got:
         bounds = [w["start"], w["end"]] if w["type"] != "Spinner" else [b for b in (w["start"], w["end"]) if b is not None]
         nums = bounds + [w["step"]] + (w["value"] if isinstance(w["value"], list) else [w["value"]])
@@ -1327,94 +1365,215 @@ def test_t8_extreme_limits_reach_the_page_as_finite_numbers(node_session, tmp_pa
 
 
 # ------------------------------------------------------------------ T12: the alias [10, 20, NaN] in Node
+# The page: x = [1, 2, 3] and the alias al = 10 x, NaN where x = 3, computed in the browser; one control and an
+# unrelated histogram of x (4 bins on [0.5, 4.5], so that every row of every revision lies in a bin: review D05). Two
+# supported revisions of the data (the source's data replaced): x := [2, 4, 3] gives al = [20, 40, NaN] (the values
+# change), x := [3, 1, 2] gives al = [NaN, 10, 20] (which row is missing changes), and x := [1, 2, 4] gives
+# al = [10, 20, 40] (no missing value left: the popup's menu stays that of a column that can have missing values,
+# review D11).
+ALIAS_REVISIONS = [[2.0, 4.0, 3.0], [3.0, 1.0, 2.0], [1.0, 2.0, 4.0]]
+ALIAS_X0 = [1.0, 2.0, 3.0]
 ALIAS_JS = _wrap(r"""
   const f = filterOf(arg.field);
   const ws = models.filter(m => ['RangeSlider', 'Slider'].includes(m.type) && m.name === arg.field);
   const sp = models.filter(m => m.type === 'Spinner' && (m.title === 'min(' + arg.field + ')' || m.title === 'max(' + arg.field + ')'));
   const hist = models.filter(m => m.name === 'hx')[0];
-  const look = () => ({props: props(f), rows: bits(f), column: column(f),
+  const menuOf = () => { try { const d = popup(arg.field); return {values: d.menu.map(m => Array.isArray(m) ? m[1] : m), label: d.label} }
+                         catch (e) { return null } };
+  const look = () => ({props: props(f), rows: bits(f), column: column(f), selected: selected(), menu: menuOf(),
                        widget: ws.length ? {start: str(ws[0].start), end: str(ws[0].end), step: str(ws[0].step),
                                             value: Array.isArray(ws[0].value) ? Array.from(ws[0].value).map(str) : str(ws[0].value)} : null,
                        spinners: sp.map(s => str(s.value)),
                        hist: Array.from(hist.get_column('bin_count'))});
-  const out = {load: look()};
-  if (arg.revise) {
-    const srcs = models.filter(m => m.type === 'ColumnDataSource' && m.data && 'x' in m.data && !('al' in m.data));
-    const src = srcs[0];
-    await settle([], () => { src.data = {...src.data, x: [2, 4, 3]} });
-    out.revised = look();
+  const out = {states: [look()]};
+  const srcs = models.filter(m => m.type === 'ColumnDataSource' && m.data && 'x' in m.data && !('al' in m.data));
+  for (const x of arg.revisions) {
+    await settle([], () => { srcs[0].data = {...srcs[0].data, x: x} });
+    out.states.push(look());
   }
   return out""")
+
+
+class StaleSelection(AssertionError):
+    """The one known defect of stage 2 (proposal 7.4): after a revision of the data the table's intersection of
+    filters keeps its old rows, so a figure of the table counts rows the control no longer keeps. Raised only after
+    the control's own rows were checked correct."""
+
+
+def _alias_values(x) -> list:
+    return [np.nan if v == 3 else 10.0 * v for v in x]
+
 
 STEP_AL = 10 / 30
 # (name, widget, revise, the logical cut pinned here, the state): the cut is computed from the alias's true values
 # [10, 20, NaN], never read back from the page (review C06)
-ALIAS_PAGES = [
+ALIAS_CASES = [
     ("range_auto", ["range", ["al"]], True, (-np.inf, np.inf), "+∅"),
     ("slider_auto", ["slider", ["al"]], True, (15 - STEP_AL / 2, 15 + STEP_AL / 2), "+∅"),
     ("spinner_pair_auto", ["spinnerRange", ["al"]], True, (10.0, 20.0), "+∅"),
     ("explicit_cut_12_18", ["range", ["al", 12.0, 18.0, 1.0]], True, (12.0, 18.0), "+∅"),
-    pytest.param("explicit_cut_5_15_remove_missing", ["range", ["al", 5.0, 15.0, 1.0], {"missing": "reject"}], True,
-                 (5.0, 15.0), "−∅", id="explicit_cut_5_15_remove_missing",
-                 marks=pytest.mark.xfail(strict=True, reason=(
-                     "stage 2 (proposal 7.4): after a change of the data, the table's intersection of filters keeps "
-                     "its old rows; here row 0 leaves the cut with the revision but the histogram still counts it"))),
+    ("explicit_cut_5_15_remove_missing", ["range", ["al", 5.0, 15.0, 1.0], {"missing": "reject"}], True, (5.0, 15.0),
+     "−∅"),
     ("range_auto_only_missing", ["range", ["al"], {"missing": "only"}], True, (-np.inf, np.inf), "∅"),
     ("known_column_x", ["range", ["x"]], False, (-np.inf, np.inf), "+∅"),
 ]
-ALIAS_PAGES = [pytest.param(*a, id=a[0]) if type(a) is tuple else a for a in ALIAS_PAGES]
-ALIAS_HIST = [{"name": "hx", "variables": ["x"], "nbins": 3, "range": [0.5, 3.5]}]
+ALIAS_HIST = [{"name": "hx", "variables": ["x"], "nbins": 4, "range": [0.5, 4.5]}]
 ALIAS_FIGURE = [[["bin_center"], ["bin_count"], {"source": "hx"}]]
+
+
+def _alias_states(field, revise):
+    """[(x, the control's column)] at load and after each revision."""
+    xs = [ALIAS_X0] + (ALIAS_REVISIONS if revise else [])
+    return [(x, _alias_values(x) if field == "al" else list(x)) for x in xs]
+
+
+def _alias_expected_rows(field, revise, cut, label) -> list:
+    return [O.rows(np.asarray(v, float), cut[0], cut[1], TO_ORACLE[label]) for _, v in _alias_states(field, revise)]
+
+
+def _alias_page(node_session, tmp_path, name, widget, revise):
+    field = widget[1][0]
+    page = _build(_alias_table(), [widget], figures=ALIAS_FIGURE, histograms=ALIAS_HIST, aliases=[ALIAS])
+    p, report = _node_page(node_session, tmp_path, f"t12_{name}", page)
+    got = _eval(p, report, ALIAS_JS, {"field": field, "revisions": ALIAS_REVISIONS if revise else []})
+    _raise_on_error(got, name)
+    return field, got["states"]
+
+
+def _alias_own_problems(name, field, states, revise, cut, label) -> list:
+    """What the control itself does at load and after each revision: its logical cut, the alias's values, its own
+    rows (bits), its popup's items and label (the same in every state: review D11); never the downstream figure."""
+    bad = []
+    if states[0]["props"]["missing"] is None and label != "+∅":
+        return [NO_PROPERTY]
+    items, start = (SIX, label) if field == "al" else (THREE, "on")
+    for k, st in enumerate(states):
+        if st["menu"] is None:
+            bad.append(f"state {k}: {NO_POPUP}")
+            break
+        if st["menu"] != {"values": items, "label": start}:
+            bad.append(f"state {k}: the popup shows {st['menu']}, expected the items {items} and the label {start!r} "
+                       f"(the capability and the state do not change with the data)")
+    for k, ((x, values), want, st) in enumerate(zip(_alias_states(field, revise),
+                                                     _alias_expected_rows(field, revise, cut, label), states)):
+        when = "at load" if k == 0 else f"after revision {k} (x = {x})"
+        lo, hi = (_num(t) for t in st["props"]["range"])
+        if not (_close(lo, cut[0]) and _close(hi, cut[1])):
+            bad.append(f"{when}: the cut is [{lo}, {hi}], expected [{cut[0]}, {cut[1]}]")
+        if not np.array_equal(np.asarray([_num(v) for v in st["column"]], float), np.asarray(values, float),
+                              equal_nan=True):
+            bad.append(f"{when}: the control's column is {st['column']}, expected {values}")
+        if st["rows"] != want:
+            bad.append(f"{when}: the control keeps rows {st['rows']}, expected {want}")
+    return bad
+
+
+def _alias_display_problems(name, states, revise) -> list:
+    """The display at automatic limits follows the alias's finite values: [10, 20], then [20, 40], then [10, 20]
+    (the range slider and the single slider); the spinner pair shows its cut [10, 20] at load."""
+    bad = []
+    if name in ("range_auto", "slider_auto", "range_auto_only_missing"):
+        for k, (x, values) in enumerate(_alias_states("al", revise)):
+            fin = [v for v in values if np.isfinite(v)]
+            w = states[k]["widget"]
+            if (w["start"], w["end"]) != (min(fin), max(fin)):
+                bad.append(f"{'at load' if k == 0 else f'after revision {k}'}: the slider shows "
+                           f"[{w['start']}, {w['end']}], expected the alias's finite limits [{min(fin)}, {max(fin)}]")
+    if name == "spinner_pair_auto" and states[0]["spinners"] != [10, 20]:
+        bad.append(f"the spinners start at {states[0]['spinners']}, expected the true limits [10, 20]")
+    return bad
 
 
 @pytest.mark.node_widgets
 @pytest.mark.backend("node")
 @pytest.mark.layer("integration")
 @pytest.mark.feature("FILTER.range")
-@pytest.mark.parametrize("name,widget,revise,cut,label", ALIAS_PAGES)
+@pytest.mark.parametrize("name,widget,revise,cut,label", [pytest.param(*a, id=a[0]) for a in ALIAS_CASES])
 def test_t12_a_control_on_an_alias_never_cuts_by_a_neutral_interval(node_session, tmp_path, name, widget, revise,
                                                                      cut, label):
-    """T12, 6.7 (C31, N42) in Node: x = [1, 2, 3] and the alias al = [10, 20, NaN], computed in the browser; one
-    control per page and an unrelated histogram of x (3 bins on [0.5, 3.5]). The expected cut of each control is
-    computed here from the alias's true values (review C06), and the rows and the histogram from that cut:
+    """T12, 6.7 (C31, N42) in Node, the control's own work (no expected failure here, review D05): the expected cut of
+    each control is computed here from the alias's true values (review C06), and its rows from that cut:
     - the range slider at its automatic limits: the open range, all three rows (+∅), only the NaN row (∅);
     - the single slider starts at the true limits 10 to 20 (value 15, step 10/30) and cuts half a step around 15;
-    - the spinner pair shows 10 and 20 and cuts [10, 20] (all three rows kept);
-    - explicit cuts stay as given ([12, 18] with +∅ keeps the NaN row; [5, 15] with −∅ keeps row 0);
-    - after a revision (x := [2, 4, 3], so al = [20, 40, NaN]) the alias's values follow, no cut moves, the rows and
-      the histogram follow the new values, and the single slider's display follows (20 to 40);
+    - the spinner pair shows 10 and 20 and cuts [10, 20];
+    - explicit cuts stay as given ([12, 18] with +∅ keeps the NaN row; [5, 15] with −∅ keeps row 0, then none, then
+      row 1);
+    - after each revision the alias's values follow, no cut moves, the control's own rows follow the new values, and
+      the display at automatic limits follows the alias's finite values;
+    - at load, the unrelated histogram of x counts exactly the selected rows;
     - the range on x, whose limits Python knows, behaves as today (positive control)."""
-    field = widget[1][0]
-    page = _build(_alias_table(), [widget], figures=ALIAS_FIGURE, histograms=ALIAS_HIST, aliases=[ALIAS])
-    p, report = _node_page(node_session, tmp_path, f"t12_{name}", page)
-    got = _eval(p, report, ALIAS_JS, {"field": field, "revise": revise})
-    _raise_on_error(got, name)
-    if got["load"]["props"]["missing"] is None and label != "+∅":
-        raise AssertionError(f"{name}: " + NO_PROPERTY)
-    bad = []
-
-    def check(state, x, values, when):
-        lo, hi = (_num(t) for t in state["props"]["range"])
-        if not (_close(lo, cut[0]) and _close(hi, cut[1])):
-            bad.append(f"{when}: the cut is [{lo}, {hi}], expected [{cut[0]}, {cut[1]}]")
-        if field == "al" and state["column"] != values:
-            bad.append(f"{when}: the alias is {state['column']}, expected {values}")
-        expect = O.rows(np.asarray([_num(v) for v in values]), cut[0], cut[1], TO_ORACLE[label])
-        if state["rows"] != expect:
-            bad.append(f"{when}: rows kept {state['rows']}, expected {expect}")
-        counts = np.histogram(np.asarray(x)[expect], bins=3, range=(0.5, 3.5))[0].tolist()
-        if state["hist"] != counts:
-            bad.append(f"{when}: the histogram of x counts {state['hist']}, the expected selection gives {counts}")
-
-    check(got["load"], [1.0, 2.0, 3.0], [10, 20, "nan"] if field == "al" else [1, 2, 3], "at load")
-    if name == "slider_auto" and (got["load"]["widget"]["start"], got["load"]["widget"]["end"]) != (10, 20):
-        bad.append(f"the slider starts at [{got['load']['widget']['start']}, {got['load']['widget']['end']}], "
-                   f"expected the true limits [10, 20]")
-    if name == "spinner_pair_auto" and got["load"]["spinners"] != [10, 20]:
-        bad.append(f"the spinners start at {got['load']['spinners']}, expected the true limits [10, 20]")
-    if revise:
-        check(got["revised"], [2.0, 4.0, 3.0], [20, 40, "nan"], "after the revision")
-        if name == "slider_auto" and (got["revised"]["widget"]["start"], got["revised"]["widget"]["end"]) != (20, 40):
-            bad.append(f"after the revision the slider shows [{got['revised']['widget']['start']}, "
-                       f"{got['revised']['widget']['end']}], expected [20, 40]")
+    field, states = _alias_page(node_session, tmp_path, name, widget, revise)
+    bad = _alias_own_problems(name, field, states, revise, cut, label) + _alias_display_problems(name, states, revise)
+    want = _alias_expected_rows(field, revise, cut, label)[0]
+    counts = np.histogram(np.asarray(ALIAS_X0)[want], bins=4, range=(0.5, 4.5))[0].tolist()
+    if states[0]["selected"] != want or states[0]["hist"] != counts:
+        bad.append(f"at load: the table selects {states[0]['selected']} and the histogram of x counts "
+                   f"{states[0]['hist']}; expected {want} and {counts}")
     assert not bad, f"{name}: " + "; ".join(bad)
+
+
+def _rows_change(a) -> bool:
+    """Whether the rows a control keeps change with the revisions (then the stage 2 defect is visible downstream)."""
+    rows = _alias_expected_rows(a[1][1][0], a[2], a[3], a[4])
+    return any(r != rows[0] for r in rows)
+
+
+DOWNSTREAM_CASES = [pytest.param(*a, id=a[0], marks=[pytest.mark.xfail(strict=True, raises=StaleSelection, reason=(
+                        "stage 2 (proposal 7.4): after a revision of the data the table's intersection of filters keeps "
+                        "its old rows; raised only after the control's own rows were checked"))] if _rows_change(a) else [])
+                    for a in ALIAS_CASES if a[2]]
+
+
+@pytest.mark.node_widgets
+@pytest.mark.backend("node")
+@pytest.mark.layer("integration")
+@pytest.mark.feature("FILTER.range")
+@pytest.mark.parametrize("name,widget,revise,cut,label", DOWNSTREAM_CASES)
+def test_t12_after_a_revision_the_tables_figures_count_the_controls_rows(node_session, tmp_path, name, widget, revise,
+                                                                         cut, label):
+    """T12 downstream (N42, review D05): after each revision the table's selection and the unrelated histogram of x
+    follow the rows the control keeps. Only the cases whose rows change with the revision are expected to fail, and
+    only with StaleSelection (the stage 2 defect, proposal 7.4), raised after the control's own rows were checked: a
+    wrong cut, a wrong alias, wrong own rows, a build error or a missing property fail normally, never as an expected
+    failure; a downstream success where the defect is expected is reported (strict)."""
+    field, states = _alias_page(node_session, tmp_path, name, widget, revise)
+    own = _alias_own_problems(name, field, states, revise, cut, label)
+    assert not own, f"{name}: " + "; ".join(own)
+    stale = []
+    for k, ((x, _), want) in enumerate(zip(_alias_states(field, revise), _alias_expected_rows(field, revise, cut, label))):
+        counts = np.histogram(np.asarray(x)[want], bins=4, range=(0.5, 4.5))[0].tolist()
+        if states[k]["selected"] != want or states[k]["hist"] != counts:
+            stale.append(f"state {k} (x = {x}): the table selects {states[k]['selected']} and the histogram counts "
+                         f"{states[k]['hist']}; the control keeps {want}, which gives {counts}")
+    if stale:
+        raise StaleSelection(f"{name}: " + "; ".join(stale))
+
+
+@pytest.mark.node_widgets
+@pytest.mark.backend("node")
+@pytest.mark.layer("integration")
+@pytest.mark.feature("FILTER.range")
+@pytest.mark.parametrize("kind", ["range", "slider", "spinnerRange"])
+def test_t12_an_alias_without_a_finite_value_fails_safely(node_session, tmp_path, kind):
+    """N41 (review D05): an alias whose limits cannot be resolved in the browser (no finite value: NaN, +inf, -inf)
+    either fails visibly, with an error that names it, or stays inactive: no row is cut by a neutral display interval
+    (the default +∅ keeps the three rows), and the widget shows finite numbers with a positive step."""
+    alias = {"name": "al", "variables": ["x"], "func": "return x == 1 ? NaN : (x == 2 ? Infinity : -Infinity)"}
+    try:
+        page = _build(_alias_table(), [[kind, ["al"]]], figures=ALIAS_FIGURE, histograms=ALIAS_HIST, aliases=[alias])
+    except ValueError as e:
+        assert any(f in str(e) for f in _named("al")), f"a refusal that does not name 'al': {e}"
+        return
+    p, report = _node_page(node_session, tmp_path, f"t12_no_finite_{kind}", page)
+    got = _eval(p, report, ALIAS_JS, {"field": "al", "revisions": []})
+    if isinstance(got, dict) and "error" in got:
+        assert any(f in got["error"] for f in _named("al")) or "al" in got["error"].split(), \
+            f"{kind}: the page failed without naming the alias: {got['error']}"
+        return
+    st = got["states"][0]
+    nums = [st["widget"][k] for k in ("start", "end", "step")] if st["widget"] else \
+        [v for v in st["spinners"] if v is not None]
+    assert all(isinstance(v, (int, float)) and math.isfinite(v) for v in nums), f"{kind}: not finite: {st}"
+    if st["widget"]:
+        assert st["widget"]["step"] > 0, f"{kind}: step {st['widget']['step']}"
+    assert st["rows"] == [0, 1, 2] and st["selected"] == [0, 1, 2], f"{kind}: rows cut: {st['rows']}, {st['selected']}"

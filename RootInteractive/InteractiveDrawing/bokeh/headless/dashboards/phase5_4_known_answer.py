@@ -248,6 +248,40 @@ def build_page(output: Path, rows: int = ROWS) -> dict:
     return manifest
 
 
+# what a page of stage 1b draws: the range sliders on x, b, c, al and the single slider on b (noUiSlider tracks), and
+# the two fields of the spinner pair on d (review D10: exactly, not "at least")
+DRAWN_STAGE_1B = {"sliders": 5, "spinner_fields": 2}
+
+
+def exact(got, want, rtol=0.0) -> str:
+    """'' when `got` has exactly the shape of `want` and equal values (within rtol), else why not. Never broadcasts:
+    one value never stands for ten bins (review D10)."""
+    if got is None:
+        return "nothing read"
+    g, w = np.asarray(got, float), np.asarray(want, float)
+    if g.shape != w.shape:
+        return f"shape {g.shape}, expected {w.shape}"
+    if not np.allclose(g, w, rtol=rtol, atol=0.0):
+        k = int(np.flatnonzero(~np.isclose(g, w, rtol=rtol, atol=0.0))[0])
+        return f"bin {k}: {g[k]!r}, expected {w[k]!r}"
+    return ""
+
+
+def bin_problems(sums: dict, want: dict) -> list:
+    """Every bin of the histograms of x and b, al's two bins, and the profile's entries per bin (the sum of the weights
+    of the rows it places) against the known answers; [] when all are equal."""
+    b = sums["bins"]
+    out = []
+    for name, got, expected, rtol in (("histogram x", b["histogram_x"], want["bins"]["histogram_x"], 0.0),
+                                      ("histogram b", b["histogram_b"], want["bins"]["histogram_b"], 0.0),
+                                      ("histogram al", sums["histogram_al"], want["histogram_al"], 0.0),
+                                      ("profile entries", b["profile_entries"], want["bins"]["profile_entries"], 1e-12)):
+        why = exact(got, expected, rtol)
+        if why:
+            out.append(f"{name}: {why}")
+    return out
+
+
 def check_page(output: Path, answers: dict) -> dict:
     """Open the page in headless Chromium: console errors, controls drawn, histogram sums."""
     from playwright.sync_api import sync_playwright
@@ -273,19 +307,15 @@ def check_page(output: Path, answers: dict) -> dict:
         drawn = {"sliders": page.locator(".noUi-target").count(), "spinner_fields": page.locator("input.bk-input").count()}
         browser.close()
     want_new, want_old = answers["stage_1b"]["at_load"], answers["today"]["at_load"]
-
-    def same(want):                       # every bin of x and b, al's two bins, and the profile's entries per bin
-        b = sums["bins"]
-        return (b["histogram_x"] == want["bins"]["histogram_x"] and b["histogram_b"] == want["bins"]["histogram_b"]
-                and sums["histogram_al"] == want["histogram_al"] and b["profile_entries"] is not None
-                and np.allclose(b["profile_entries"], want["bins"]["profile_entries"], rtol=1e-12, atol=0))
-    rule = "stage 1b" if same(want_new) else "today's" if same(want_old) else "NEITHER"
+    new, old = bin_problems(sums, want_new), bin_problems(sums, want_old)
+    rule = "stage 1b" if not new else "today's" if not old else "NEITHER"
     problems = [f"popup {k}: {sums['popups'].get(k)!r}, expected {v!r}" for k, v in POPUP_LABELS.items()
                 if sums["popups"].get(k) != v]
     # a resource the page could not fetch (a blocked network) is reported apart from the page's own errors
     network = [e for e in errors if e.startswith("Failed to load resource")]
     return {"console_errors": [e for e in errors if e not in network], "network_errors": network, "drawn": drawn,
-            "sums": {k: sums[k] for k in sums if k != "bins"}, "matches_the_rule_of": rule, "popup_problems": problems}
+            "sums": {k: sums[k] for k in sums if k != "bins"}, "matches_the_rule_of": rule, "popup_problems": problems,
+            "bin_problems": new}
 
 
 def main(argv=None) -> int:
@@ -311,13 +341,17 @@ def main(argv=None) -> int:
             print("  console error:", e[:300])
         for e in c["popup_problems"]:
             print("  popup:", e)
+        for e in c["bin_problems"][:5]:
+            print("  against stage 1b:", e)
         if a.expect == "today":
             ok = c["drawn"]["sliders"] == 0 and any("noUiSlider" in e for e in c["console_errors"])
             print("check: today's start commit:", "the blank page of the +inf defect, as known" if ok else
                   "NOT the known blank page")
             return 0 if ok else 1
-        ok = (c["drawn"]["sliders"] >= 5 and c["matches_the_rule_of"] == "stage 1b" and not c["console_errors"]
+        ok = (c["drawn"] == DRAWN_STAGE_1B and c["matches_the_rule_of"] == "stage 1b" and not c["console_errors"]
               and not c["popup_problems"])
+        if c["drawn"] != DRAWN_STAGE_1B:
+            print("check: controls drawn", c["drawn"], "expected exactly", DRAWN_STAGE_1B)
         print("check: stage 1b page", "OK" if ok else "FAILED")
         return 0 if ok else 1
     return 0

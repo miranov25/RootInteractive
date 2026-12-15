@@ -217,6 +217,32 @@ def test_t1_the_load_check_refuses_a_profile_of_one_value():
     assert _check_load(got, sel, "one value"), "a profile of one value passed as ten bins"
 
 
+@UNIT
+@pytest.mark.feature("FILTER.range")
+@pytest.mark.parametrize("spoil", ["profile of one value", "histogram of x of one value", "al of three bins",
+                                   "nothing read", "one bin off"])
+def test_ka_the_standalone_check_compares_every_bin_without_broadcasting(spoil):
+    """Review D10, negative controls of the standalone check (phase5_4_known_answer.bin_problems, used by --check): the
+    known answers pass; a profile of one value [1225.0] for ten bins of 1225, a histogram of one value, al with three
+    bins, a column not read and one bin off by one are refused. Passes today (it checks the check)."""
+    want = K.known_answers(K.table(K.ROWS))["stage_1b"]["at_load"]
+    sums = {"bins": {k: list(v) for k, v in want["bins"].items()}, "histogram_al": list(want["histogram_al"])}
+    assert K.bin_problems(sums, want) == []
+    if spoil == "profile of one value":
+        sums["bins"]["profile_entries"] = sums["bins"]["profile_entries"][:1]
+    elif spoil == "histogram of x of one value":
+        sums["bins"]["histogram_x"] = sums["bins"]["histogram_x"][:1]
+    elif spoil == "al of three bins":
+        sums["histogram_al"] = sums["histogram_al"] + [0]
+    elif spoil == "nothing read":
+        sums["bins"]["profile_entries"] = None
+    else:
+        sums["bins"]["histogram_b"][7] += 1
+    if spoil == "profile of one value":                   # what v0.2's numpy.allclose accepted (it broadcasts)
+        assert np.allclose(sums["bins"]["profile_entries"], want["bins"]["profile_entries"], rtol=1e-12, atol=0)
+    assert K.bin_problems(sums, want), spoil
+
+
 def _spinner_d_keeps(got) -> np.ndarray:
     """The rows the spinner pair on d keeps with +∅: the decoded d inside d's original finite limits, or missing. On a
     plain or lossless page that is every row; on the lossy page a decoded value can lie just outside those limits
@@ -413,8 +439,8 @@ GRID = "4x5"
 
 
 def _grid_table(rows=4000):
-    """The facet-grid table of PHASE_5_3 with 10% of the profiled Y column (qMaxExpR0) missing: NaN, +inf, -inf in
-    turn."""
+    """The facet-grid table of PHASE_5_3 with 668 of its 4000 rows (16.7 %, COMPUTED; review D14: not 10 %) missing in
+    the profiled Y column qMaxExpR0: NaN in 10 % of the rows, +inf and -inf in 3.3 % each."""
     df = F.table(rows, sparse=False)
     y = df["qMaxExpR0"].to_numpy().copy()
     k = np.arange(len(df))
@@ -445,7 +471,7 @@ PROFILE_JS = _js(r"""
 @pytest.mark.parametrize("weighted", [False, True], ids=["unweighted", "weighted"])
 def test_t14_the_facet_grid_profile_of_the_controls_own_column_follows_dfdraw(node_session, tmp_path, weighted):
     """T14, 6.8: the facet grid of PHASE_5_3 (one shared histogram, dfdraw's statistics) profiles qMaxExpR0, which
-    has 10% missing values, and a range control sits on qMaxExpR0 itself at its open range. The profile's entries,
+    has 16.7 % missing values, and a range control sits on qMaxExpR0 itself at its open range. The profile's entries,
     count, mean, std, sem and median per bin equal dfdraw's oracle (facet_grid_native.dfdraw_profile) on every row,
     in +∅ (the rows with a missing value stay selected but are no profile's rows) and in −∅."""
     g = F.GRIDS[GRID]
@@ -482,24 +508,102 @@ SET_STATE_JS = r"""([field, missing]) => {
   fs[0].setv({missing}); return 'ok' }"""
 
 
+SIGNED = ["cWNegSome", "cWNotFinite"]
+MIN_ROWS = 10           # review D09: keeps and hides points in both curves of the 4000-row table (asserted below)
+GRID_STATS = ("entries", "count", "mean", "std", "sem", "quantile_0")
+
+
+def _signed_refs(df):
+    g = F.GRIDS[GRID]
+    return {c: F.dfdraw_profile(df, g, weights=F.curve_weights(df, c), kind=F.CURVES[c]["kind"]) for c in SIGNED}
+
+
+def _signed_problems(lines: dict, projections: dict, refs: dict) -> list:
+    """The lines and the profile of each curve against dfdraw's oracle (review D09): exactly the expected lines, each
+    with exactly the oracle's points (no broadcasting, an empty line is not a line), and per curve the projection's
+    entries (sum of the signed weights), count (rows), mean, std, sem and median, NaN only where NaN."""
+    g = F.GRIDS[GRID]
+    want = F.curve_lines(refs, g, min_entries=MIN_ROWS)
+    bad = []
+    if sorted(lines) != sorted(want):
+        return [f"{len(set(lines) ^ set(want))} lines differ from the expected set"]
+    for key, (x, y) in want.items():
+        gx, gy = (np.asarray(v, float) for v in lines[key])
+        if gx.shape != np.shape(x) or gy.shape != np.shape(y) or not np.allclose(gx, x, rtol=1e-12, atol=0) \
+                or not np.allclose(gy, y, rtol=1e-9, atol=1e-12, equal_nan=True):
+            bad.append(f"line {key} differs from dfdraw's oracle ({gx.shape[0]} points, {np.shape(x)[0]} expected)")
+    for c, ref in refs.items():
+        got = projections.get(c) or {}
+        for k in GRID_STATS:
+            a, r = np.asarray(got.get(k, []), float), np.asarray(ref[k], float)
+            if a.shape != r.shape or not np.allclose(a, r, rtol=1e-9, atol=1e-12, equal_nan=True):
+                bad.append(f"{c}: {k} differs from dfdraw's oracle")
+    return bad
+
+
+@UNIT
+@pytest.mark.feature("FILTER.range")
+def test_t14_the_signed_weight_fixture_keeps_and_hides_points_in_each_curve():
+    """Review D09: the fixture is not vacuous - with at least MIN_ROWS rows per point, each curve has drawn points and
+    hidden non-empty bins; cWNegSome has drawn points with a finite median and with a NaN median (a negative weight
+    in the bin: dfdraw's signed formula). v0.2 asked for 60 rows: at most 29 and 15 rows per bin, no point at all."""
+    refs = _signed_refs(_grid_table())
+    for c, ref in refs.items():
+        cnt, q = np.asarray(ref["count"]), np.asarray(ref["quantile_0"], float)
+        kept, hidden = cnt >= MIN_ROWS, (cnt > 0) & (cnt < MIN_ROWS)
+        assert kept.sum() >= 5 and hidden.sum() >= 5, (c, int(kept.sum()), int(hidden.sum()))
+        if c == "cWNegSome":
+            assert np.isfinite(q[kept]).sum() >= 5 and np.isnan(q[kept]).sum() >= 5, c
+    lines = F.curve_lines(refs, F.GRIDS[GRID], min_entries=MIN_ROWS)
+    assert sum(len(x) for x, _ in lines.values()) == sum(int((np.asarray(r["count"]) >= MIN_ROWS).sum())
+                                                          for r in refs.values())
+
+
+@UNIT
+@pytest.mark.feature("FILTER.range")
+@pytest.mark.parametrize("spoil", ["empty lines", "one point per line", "a wrong weighted mean", "a wrong count",
+                                   "a missing curve"])
+def test_t14_the_signed_weight_check_refuses_empty_curves_and_wrong_statistics(spoil):
+    """Review D09, negative controls of the actual helper: lines without points, a line of one value, a wrong weighted
+    mean, a count of weights instead of rows and a missing curve are refused; the oracle's own numbers pass."""
+    refs = _signed_refs(_grid_table())
+    want = F.curve_lines(refs, F.GRIDS[GRID], min_entries=MIN_ROWS)
+    lines = {k: (x, y) for k, (x, y) in want.items()}
+    proj = {c: {k: np.asarray(r[k], float).copy() for k in GRID_STATS} for c, r in refs.items()}
+    assert _signed_problems(lines, proj, refs) == []
+    if spoil == "empty lines":
+        lines = {k: ([], []) for k in lines}
+    elif spoil == "one point per line":
+        lines = {k: (x[:1], y[:1]) for k, (x, y) in lines.items()}
+    elif spoil == "a wrong weighted mean":
+        k = int(np.flatnonzero(np.isfinite(proj["cWNegSome"]["mean"]))[0])
+        proj["cWNegSome"]["mean"][k] *= 1 + 1e-6
+    elif spoil == "a wrong count":
+        proj["cWNotFinite"]["count"] = proj["cWNotFinite"]["entries"]
+    else:
+        proj.pop("cWNotFinite")
+    assert _signed_problems(lines, proj, refs), spoil
+
+
 @pytest.mark.node_widgets
 @pytest.mark.backend("node")
 @pytest.mark.layer("integration")
 @pytest.mark.feature("FILTER.range")
 def test_t14_signed_and_not_finite_weights_with_a_minimum_of_rows_draw_dfdraws_lines(node_session, tmp_path):
-    """T14, 6.8 (review C14): the facet grid with two curves whose weights are computed in the browser - cWNegSome
-    (negative in about 1 % of the rows) and cWNotFinite (NaN, +inf, -inf weights) - a minimum of 60 rows per point,
-    and a range control on its Y column qMaxExpR0 (10 % missing). The visible lines equal dfdraw's oracle (rows of
-    non-finite y or weight dropped, signed weights by dfdraw's formulas) with the control in +∅ at load and in −∅:
-    the rows with a missing y stay selected in +∅ but are no curve's rows."""
+    """T14, 6.8 (reviews C14, D09): the facet grid with two curves whose weights are computed in the browser -
+    cWNegSome (negative in about 1 % of the rows) and cWNotFinite (NaN, +inf, -inf weights) - a minimum of MIN_ROWS
+    rows per point (so that each curve has drawn points and hidden bins: asserted by the fixture test), and a range
+    control on its Y column qMaxExpR0 (16.7 % missing). The visible lines and each curve's profile (entries, count,
+    mean, std, sem, median) equal dfdraw's oracle (rows of non-finite y or weight dropped, signed weights by dfdraw's
+    formulas) with the control in +∅ at load and in −∅: the rows with a missing y stay selected in +∅ but are no
+    curve's rows."""
     g = F.GRIDS[GRID]
     df = _grid_table()
-    curves = ["cWNegSome", "cWNotFinite"]
-    obj = F.from_array(df, F.native_arrays(g, widgets=("qMaxExpR0",), curves=curves, min_entries=60))
+    obj = F.from_array(df, F.native_arrays(g, widgets=("qMaxExpR0",), curves=SIGNED, min_entries=MIN_ROWS))
     path = F.write_json(obj, tmp_path / "t14_grid_signed.json")
     F.node_open(node_session, path)
-    refs = {c: F.dfdraw_profile(df, g, weights=F.curve_weights(df, c), kind=F.CURVES[c]["kind"]) for c in curves}
-    want = F.curve_lines(refs, g, min_entries=60)
+    refs = _signed_refs(df)
+    columns = list(GRID_STATS) + ["weights"]
     bad = []
     for state in ("include", "reject"):
         if state == "reject":
@@ -512,14 +616,9 @@ def test_t14_signed_and_not_finite_weights_with_a_minimum_of_rows_draw_dfdraws_l
             parts = key.split(":")
             r_, c_ = (int(x) for x in parts[0].split(","))
             lines[(r_, c_) + tuple(int(x) for x in parts[1:])] = (F.decode_numbers(v["x"]), F.decode_numbers(v["y"]))
-        if sorted(lines) != sorted(want):
-            bad.append(f"{state}: {len(set(lines) ^ set(want))} lines differ from the expected set")
-            continue
-        for key, (x, y) in want.items():
-            gx, gy = lines[key]
-            if gx.shape != np.shape(x) or not np.allclose(gx, x, rtol=1e-12, atol=0) \
-                    or not np.allclose(gy, y, rtol=1e-9, atol=1e-12, equal_nan=True):
-                bad.append(f"{state}: line {key} differs from dfdraw's oracle")
-                break
-    assert not bad, "; ".join(bad)
-
+        got = F.node_eval(node_session, F.PROJECTION_JS, [f"{F.HIST}_0", columns])
+        series = np.asarray([str(x) for x in got["weights"]])
+        proj = {c: {k: F.decode_numbers(got[k])[series == c] for k in GRID_STATS if got.get(k) is not None}
+                for c in SIGNED}
+        bad += [f"{state}: {b}" for b in _signed_problems(lines, proj, refs)]
+    assert not bad, "; ".join(bad[:8])
