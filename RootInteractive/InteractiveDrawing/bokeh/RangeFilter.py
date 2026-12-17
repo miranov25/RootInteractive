@@ -16,3 +16,7 @@ class RangeFilter(RIFilter):
     display = List(Instance(Model), default=[], help="The widgets that show the limits (with limits_from_data)")
     display_kind = String("", help="'range', 'slider' or 'spinner' (with limits_from_data)")
     bins = Int(30, help="The number of slider positions (with limits_from_data)")
+    limits_type = Enum("auto", "minmax", "unique", default="auto",
+                       help="The automatic type of the limits taken in the browser (with limits_from_data)")
+    degenerate = Bool(False, help="The column has no two distinct finite values (or too wide a span): the editors "
+                                  "cannot be moved; set by Python, and by the browser with limits_from_data")

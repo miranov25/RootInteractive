@@ -322,11 +322,15 @@ FEATURE_TAXONOMY = {
     # =========================================================================
     "FILTER.range": {
         "name": "Range filter",
-        "description": "Row selection by a range widget (RangeFilter), inclusive limits, missing values excluded",
+        "description": "Row selection by a range control (RangeFilter): inclusive limits on the finite values; rows "
+                       "with a missing value (NaN, +inf, -inf) kept, removed or kept alone; the finite values outside "
+                       "the range instead; one popup per control (mouse and keyboard) for these states and off; limits "
+                       "from the finite values (sigmaTM by SciPy), also for columns computed in the browser "
+                       "(PHASE_5_4 stage 1)",
         "priority": "P1",
         "backends": ["browser", "node"],
         "layer": "integration",
-        "proof": "headless/test_headless_node_histograms.py",
+        "proof": "headless/test_headless_phase5_4_controls.py",
     },
 
     # PHASE_4_6 C2 (GPT27.RI candidate, revised by GPT26.RI, integrated by Claude20.RI): headless/test_headless_display.py

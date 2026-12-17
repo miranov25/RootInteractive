@@ -9,10 +9,33 @@ export class PopupButtonView extends DropdownView {
   private _keys_bound: boolean = false
   private _refocus: boolean = false
 
+  private _drawn_key?: string
+
+  // what a full drawing depends on, apart from the label
+  private _key_of_model(): string {
+    const m = this.model
+    return JSON.stringify([m.menu, m.disabled, m.button_type, m.split, m.css_classes,
+                           m.stylesheets.map((x: any) => typeof x === "string" ? x : x.id)])
+  }
+
   override render(): void {
     // Bokeh draws the button anew on every change of the model (the label after a choice): a button that had the
     // focus, or that has just been used to choose, gets it back, so that the keyboard can go on (6.2)
     const had_focus = this.button_el != null && this.shadow_el.activeElement === this.button_el
+    // stage 1b v0.2 (review H07): when only the label changed on a button already on the page, the label is written
+    // in place - no style sheets and no menu drawn again (a new drawing whenever the button is not on the page)
+    const key = this._key_of_model()
+    const text = this.button_el?.firstChild
+    if (key === this._drawn_key && this.button_el.isConnected && text != null && text.nodeType === 3) {
+      text.textContent = this.model.label
+      if (this._open) this._hide_menu()
+      if (had_focus || this._refocus) {
+        this._refocus = false
+        this.button_el.focus()
+      }
+      return
+    }
+    this._drawn_key = key
     super.render()
     this._open = false                  // the new menu starts hidden
     if (!this._keys_bound) {          // render() runs again on every label change: bind the keys once
@@ -36,7 +59,13 @@ export class PopupButtonView extends DropdownView {
 
   protected override _show_menu(): void {
     super._show_menu()
+    this.el.style.zIndex = "1000"       // the open menu lies over every other control (stage 1b v0.2, review H07)
     this._mark(-1)
+  }
+
+  protected override _hide_menu(): void {
+    super._hide_menu()
+    this.el.style.zIndex = ""
   }
 
   private _items(): HTMLElement[] {

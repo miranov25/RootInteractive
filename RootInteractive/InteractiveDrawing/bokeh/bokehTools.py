@@ -1618,7 +1618,7 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                     widgetFilter = RangeFilter(range=(localWidget.value-.5*localWidget.step, localWidget.value+.5*localWidget.step), field=variables[1][0], name=variables[1][0],
                                                **_filterState(popupState))
                     if getattr(localWidget, "_ri_limits_flag", "") == "browser":
-                        widgetFilter.update(limits_from_data=True, display=[localWidget], display_kind="slider", bins=optionWidget.get("bins", 30))
+                        _browserLimits(widgetFilter, [localWidget], "slider", optionWidget)
                     localWidget.js_on_change("value", CustomJS(args={"target":widgetFilter}, code="""
                         target.range = [this.value-.5*this.step, this.value+.5*this.step]
                     """
@@ -1635,7 +1635,7 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                     initialRange = [float("-inf"), float("inf")] if openEnds else list(localWidget.value)
                     widgetFilter = RangeFilter(range=initialRange, field=variables[1][0], name=variables[1][0], **_filterState(popupState))
                     if getattr(localWidget, "_ri_limits_flag", "") == "browser":
-                        widgetFilter.update(limits_from_data=True, display=[localWidget], display_kind="range", bins=optionWidget.get("bins", 30))
+                        _browserLimits(widgetFilter, [localWidget], "range", optionWidget)
                     localWidget.js_on_change("value", CustomJS(args={"target": widgetFilter, "open_ends": openEnds}, code="""
                         const w = cb_obj, span = w.end - w.start
                         const ulp = x => Math.max(Math.abs(x) * 2.220446049250313e-16, 5e-324)   // float spacing at x
@@ -1707,8 +1707,7 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                 else:
                     widgetFilter = RangeFilter(range=[start, end], field=variables[1][0], name=variables[1][0], **_filterState(popupState))
                     if flag == "browser":
-                        widgetFilter.update(limits_from_data=True, display=[localWidgetMin, localWidgetMax], display_kind="spinner",
-                                            bins=optionWidget.get("bins", 30))
+                        _browserLimits(widgetFilter, [localWidgetMin, localWidgetMax], "spinner", optionWidget)
                     for index, (this, other) in enumerate(((localWidgetMin, localWidgetMax), (localWidgetMax, localWidgetMin))):
                         this.js_on_change("value", CustomJS(args={"other": other, "filter": widgetFilter, "relative_step": relativeStep,
                                                                   "index": index}, code=_SPINNER_JS))
@@ -1716,13 +1715,14 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
             if popupState is not None:
                 spinners = [localWidgetMin, localWidgetMax] if variables[0] == "spinnerRange" else [localWidget]
                 degenerate = all(w.disabled for w in spinners)
+                widgetFilter.degenerate = degenerate      # the popup's "on" asks the filter (review H06)
                 missing, outside, off, label, _ = popupState
                 if off:
                     widgetFilter.active = False
                     for w in spinners:
                         w.disabled = True
                 controlName = optionWidget.get("name", variables[1][0])
-                popup = _makeControlPopup(label, popupState, widgetFilter, spinners, degenerate, controlName)
+                popup = _makeControlPopup(label, popupState, widgetFilter, spinners, controlName)
                 widgetFull = _titleRow(variables[0], variables[1][0], optionWidget, spinners, popup, widgetFull)
             if "toggleable" in optionWidget and popupState is None:
                 widgetToggle = Toggle(label="disable", active=True, width=70, sizing_mode="stretch_width")
@@ -2634,11 +2634,20 @@ def sliderLimits(df, params: list, kind: str = "range", **kwargs):
             raise ValueError(f"{who}: the explicit limits {start!r}, {end!r} are reversed")
         if len(params) > 3 and not (_isNumber(params[3]) and math.isfinite(params[3]) and params[3] > 0):
             raise ValueError(f"{who}: the explicit step {params[3]!r} must be a positive finite number")
+        if df is not None and name in df and np.asarray(df[name]).dtype.kind not in "fiub":
+            raise ValueError(f"{who}: the column {name!r} is not numeric ({np.asarray(df[name]).dtype}); a range "
+                             f"control needs numbers, also with explicit limits")
+        if not math.isfinite(end - start):
+            raise ValueError(f"{who}: the explicit span {start!r} to {end!r} cannot be represented (it is wider than "
+                             f"the largest double)")
         if start == end:
             v = float(start)
             start, end = _padConstant(v)
             return start, end, (end - start) / bins, "degenerate", v
-        return start, end, (end - start) / bins, "", start / 2 + end / 2
+        step = (end - start) / bins
+        if not step > 0:                      # a span of a few subnormal numbers: the smallest positive step
+            step = min(end - start, 5e-324)
+        return start, end, step, "", start / 2 + end / 2
     if t not in _AUTOMATIC_TYPES:
         raise ValueError(f"{who}: unknown type {t!r}; the automatic types are {list(_AUTOMATIC_TYPES)}")
     if df is None or name not in df:
@@ -2781,6 +2790,9 @@ def _rangeControlState(kind, name, optionWidget, pageMissing, proven):
     """(missing, outside, off, label) of a range control at the start (6.4): toggleable first, then missing="only",
     then outside, then missing; the options validated by name."""
     who = f"{kind} control {name!r}"
+    if "missing" in optionWidget and optionWidget["missing"] is None:
+        raise ValueError(f"{who}: missing=None is not one of 'include', 'reject', 'only'; leave the option out to "
+                         f"take the page's default")
     missing = optionWidget.get("missing", None)
     if missing is not None and missing not in ("include", "reject", "only"):
         raise ValueError(f"{who}: missing={missing!r} is not one of 'include', 'reject', 'only'")
@@ -2802,6 +2814,13 @@ def _rangeControlState(kind, name, optionWidget, pageMissing, proven):
     return missing, bool(outside), off, "off" if off else label, proven
 
 
+def _browserLimits(widgetFilter, display, kind, optionWidget) -> None:
+    """PHASE_5_4 6.7 (review H01, H02): a control on a column computed in the browser takes its limits there, with the
+    same automatic type and bins as Python would use."""
+    widgetFilter.update(limits_from_data=True, display=list(display), display_kind=kind,
+                        bins=optionWidget.get("bins", 30), limits_type=optionWidget.get("type", "auto"))
+
+
 def _filterState(popupState) -> dict:
     if popupState is None:
         return {}
@@ -2821,7 +2840,7 @@ if (v === 'on') outside = false
 else if (v === '¬') outside = true
 else if (v === '∅') missing = 'only'
 else { outside = v.startsWith('¬'); missing = v.endsWith('+∅') ? 'include' : 'reject' }
-for (const w of widgets) w.disabled = degenerate
+for (const w of widgets) w.disabled = filter.degenerate      // the data decide, as the browser last saw them
 popup.label = v
 filter.setv({active: true, missing, outside})
 """
@@ -2833,8 +2852,14 @@ _POPUP_CSS = (":host{--font-size:10px} .bk-btn{font-size:10px;line-height:12px;h
               "border-right-width:3px}"
               " .bk-menu{min-width:max-content;left:auto;right:0;font-size:12px} .bk-menu>*{white-space:nowrap}"
               " .bk-menu>.bk-active{background-color:#e6e6e6}")
-# the title shortens with an ellipsis before the button (min-width 0: a long column name never widens the page)
-_TITLE_CSS = ":host{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:16px;font-size:12px;min-width:0}"
+# PHASE_5_4 stage 1b v0.2 (review H07, the lighter control): the slider keeps its own title line, which Bokeh updates
+# in place when the value moves (no extra text element to draw again); the title stops with an ellipsis 44 px before
+# the right edge, where the popup button lies over the same line
+_SLIDER_TITLE_CSS = (".bk-slider-title{display:block;margin-right:44px;white-space:nowrap;overflow:hidden;"
+                     "text-overflow:ellipsis}")
+# the button lies over the slider's title line, so it is drawn above the slider (the slider comes after it); while its
+# menu is open the button rises above every other control (PopupButton.ts)
+_POPUP_OVER_CSS = ":host{z-index:1}"
 # the spinner pair's titles min(..) and max(..) shorten the same way instead of running into each other
 _SPINNER_TITLE_CSS = (":host{min-width:0} .bk-input-group{min-width:0;max-width:100%} label{display:block;max-width:100%;"
                       "min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}")
@@ -2842,44 +2867,35 @@ LEGEND_TEXT = "∅ = missing (NaN, ±inf; no value in text) · +∅ kept · −�
 
 
 def _titleRow(kind, field, optionWidget, widgets, popup, body):
-    """PHASE_5_4 6.2 (the compact title row the Architect chose, 2026-12-13): the control's title on its own row of
-    16 px with the popup button at its right; the slider or the spinner pair below, without its own title."""
-    title = optionWidget.get("title", "") or field
+    """PHASE_5_4 6.2 (the compact title row the Architect chose, 2026-12-13): the control's title on one row with the
+    popup button at its right; the slider or the spinner pair below. Stage 1b v0.2 (review H07): the slider's own
+    title line is that row (Bokeh writes the value into it in place), and the button lies over its right end; per
+    control one column and the button are added to the slider, no text element and no row."""
     if kind == "spinnerRange":
         # the spinner pair keeps its two titles, min(..) and max(..); the button sits at the right of their title line
         popup.margin = (5, 5, 0, 0)
         for w in widgets:
             w.stylesheets = list(w.stylesheets) + [InlineStyleSheet(css=_SPINNER_TITLE_CSS)]
         return row(list(widgets) + [popup], sizing_mode="stretch_width")
-    text = Div(text=title, sizing_mode="stretch_width", height=16, margin=(0, 5, 0, 5),
-               stylesheets=[InlineStyleSheet(css=_TITLE_CSS)])
-    if True:
-        w = widgets[0]
-        # the slider keeps its title as a property (scripts and tests find it by its title), but does not draw it:
-        # the title row above shows it with the value
-        w.show_value = False
-        w.stylesheets = list(w.stylesheets) + [InlineStyleSheet(css=".bk-slider-title{display:none}")]
-        w.margin = (0, 5, 2, 5)          # with the title row: not taller than today's slider with its own title
-        fmt = "const f = x => (x === Infinity || x === -Infinity || x !== x) ? String(x) : String(+Number(x).toPrecision(4));"
-        if kind == "range":
-            code = fmt + "t.text = name + ': ' + f(this.value[0]) + ' .. ' + f(this.value[1])"
-            text.text = f"{title}: {float(w.value[0]):.4g} .. {float(w.value[1]):.4g}"
-        else:
-            code = fmt + "t.text = name + ': ' + f(this.value)"
-            text.text = f"{title}: {float(w.value):.4g}"
-        w.js_on_change("value", CustomJS(args={"t": text, "name": title}, code=code))
-    return column([row([text, popup], sizing_mode="stretch_width", margin=(0, 0, 0, 0)), body],
-                  sizing_mode="stretch_width")
+    w = widgets[0]
+    w.stylesheets = list(w.stylesheets) + [InlineStyleSheet(css=_SLIDER_TITLE_CSS)]
+    # the column takes the slider's outer margin of 5 px above and below, so that it is exactly as tall as the slider
+    # was alone; the button (Bokeh draws a dropdown positioned, so above the slider that follows it) takes no height
+    w.margin = (0, 5, 0, 5)
+    popup.align = "end"
+    popup.margin = (0, 5, -16, 0)
+    popup.stylesheets = list(popup.stylesheets) + [InlineStyleSheet(css=_POPUP_OVER_CSS)]
+    return column([popup, body], sizing_mode="stretch_width", margin=(5, 0, 5, 0))
 
 
-def _makeControlPopup(label, popupState, widgetFilter, widgets, degenerate, name=""):
+def _makeControlPopup(label, popupState, widgetFilter, widgets, name=""):
     from RootInteractive.InteractiveDrawing.bokeh.PopupButton import PopupButton
     values = ["off", "on", "¬"] if popupState[4] else ["off", "+∅", "−∅", "¬+∅", "¬−∅", "∅"]
     popup = PopupButton(label=label, menu=[(_POPUP_TEXTS[v], v) for v in values], width=40, height=16,
                         sizing_mode="fixed", align="start", margin=(0, 5, 0, 0), name=f"popup:{name}",
                         stylesheets=[InlineStyleSheet(css=_POPUP_CSS)])
-    popup.js_on_event("menu_item_click", CustomJS(args={"filter": widgetFilter, "widgets": list(widgets), "popup": popup,
-                                                        "degenerate": bool(degenerate)}, code=_POPUP_JS))
+    popup.js_on_event("menu_item_click", CustomJS(args={"filter": widgetFilter, "widgets": list(widgets), "popup": popup},
+                                                  code=_POPUP_JS))
     return popup
 
 
