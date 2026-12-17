@@ -55,11 +55,22 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-ROWS = (200_000, 600_000, 1_000_000)
-CONTROLS = (5, 15, 30)
+# protocol version 4 (stage 1b v0.2, review H07 and the Architect's 5-10 minute protocol of 2026-12-15): the pages
+# that decide - the largest table with few and with many controls, the smallest base time (200000 rows, 30
+# controls, where v3 failed), the calibration page - and 3 loads instead of 5 (the 95th percentile of 3 or 5 loads is
+# their largest, as before); the untimed steps "back" without the quiet time of a timed step (restore_js); the timed
+# repeats (21: the 95th percentile is the second largest), the checks of every repeat of every step and the limit
+# are unchanged. Version 3 (9 synthetic pages, the known-answer page, 5 loads) is
+# in the git history; its valid failure of 2026-12-15 (STEP2665) stays the record of stage 1b v0.1.
+PROTOCOL_VERSION = 4
+ROWS = (200_000, 1_000_000)
+CONTROLS = (5, 30)
+MATCHED_PAGES = (("synthetic", 200_000, 30), ("synthetic", 1_000_000, 5), ("synthetic", 1_000_000, 30),
+                 ("calibration", 1_000_000, None))
+DEFAULT_PAGES = (("synthetic", 1_000_000, 30),)
 WARMUP = 2
 TIMED = 21
-LOADS = 5
+LOADS = 3
 LIMIT = 1.5
 CUT = (0.25, 0.75)
 TIMEOUT_MS = 120_000
@@ -96,9 +107,9 @@ PROTOCOL_FILES = (
 
 
 def pages() -> list:
-    """The pages of the protocol: (kind, rows, controls). controls is None for the pages with their own controls."""
-    return ([("synthetic", r, c) for r in ROWS for c in CONTROLS]
-            + [("known_answer", BIG, None), ("calibration", BIG, None)])
+    """The matched pages of the protocol: (kind, rows, controls). controls is None for the pages with their own
+    controls."""
+    return list(MATCHED_PAGES)
 
 
 def page_key(kind: str, rows: int, controls) -> str:
@@ -119,9 +130,9 @@ def inventory() -> dict:
             out[("start", key, a)] = samples_expected(a)
         for a in STAGE_ACTIONS[kind]:
             out[("stage", key, a)] = samples_expected(a)
-    for c in CONTROLS:
+    for kind, rows, controls in DEFAULT_PAGES:
         for a in DIAGNOSTIC_ACTIONS:
-            out[("default", page_key("synthetic", BIG, c), a)] = samples_expected(a)
+            out[("default", page_key(kind, rows, controls), a)] = samples_expected(a)
     return out
 
 
@@ -537,7 +548,29 @@ def action_js() -> str:
     assert src.startswith(head) and line in src and "slider.value = range;" in src, \
         "the PHASE_5_3 move changed: the protocol must be reviewed again"
     body = src[len(head):].replace(line, "").replace("slider.value = range;", "act();")
-    return r"""async ([spec, timeoutMs]) => {
+    return _ACT_HEAD + body
+
+
+# version 4: a step that only brings the page back ("back", never timed) does not wait for the quiet time of a timed
+# step (400 ms after the last change of a canvas): it waits until Bokeh is idle and two more frames are drawn; the
+# page's rows and figures are then checked as after every step, and the next timed step starts from a page at rest
+RESTORE_BODY = r"""
+  act();
+  const frame = () => new Promise(r => requestAnimationFrame(() => r()));
+  await frame(); await frame();
+  const t0 = performance.now();
+  while (!Bokeh.documents[0].is_idle && performance.now() - t0 < timeoutMs) await frame();
+  await frame(); await frame();
+  return {ms: NaN, reason: Bokeh.documents[0].is_idle ? '' : 'not idle before the timeout', late: []};
+}"""
+
+
+def restore_js() -> str:
+    """The untimed step "back" of version 4 (see RESTORE_BODY)."""
+    return _ACT_HEAD + RESTORE_BODY
+
+
+_ACT_HEAD = r"""async ([spec, timeoutMs]) => {
   const all_ = [...Bokeh.documents[0]._all_models.values()];
   const one = (f, what) => { const s = all_.filter(f); if (s.length !== 1) throw Error(s.length + ' x ' + what); return s[0] };
   let act;
@@ -553,7 +586,7 @@ def action_js() -> str:
     const {MenuItemClick} = Bokeh.require('core/bokeh_events');
     act = () => d.trigger_event(new MenuItemClick(spec.value));
   } else throw Error('unknown action ' + spec.kind);
-""" + body
+"""
 
 
 def plan(kind: str, stage: bool, mode: str = "matched") -> list:
@@ -584,13 +617,15 @@ def plan(kind: str, stage: bool, mode: str = "matched") -> list:
 def run_plan(evaluate, model, kind, stage, mode, timed=TIMED, js=None) -> tuple:
     """Every timed sequence of a page (plan()): `evaluate(js, arg)` is the page's evaluate. After every step of every
     repeat, warm-up included, the page's rows and figures are checked against the model, outside the timed interval
-    (review D02). Returns ({name: times in ms}, {name: problems}, {name: rows kept after the step})."""
+    (review D02). Returns ({name: times in ms}, {name: problems}, {name: rows kept after the step}). Version 4: the
+    untimed steps "back" use restore_js() (a given `js`, as in the unit tests, serves both)."""
+    rjs = js or restore_js()
     js = js or action_js()
     times, probs, kept = {}, {}, {}
     for seq in plan(kind, stage, mode):
         for rep in range(WARMUP + timed):
             for name, step in seq:
-                m = evaluate(js, [step, TIMEOUT_MS])
+                m = evaluate(rjs if name == "back" else js, [step, TIMEOUT_MS])
                 model.apply(step)
                 if m.get("reason"):
                     probs.setdefault(name, []).append(f"repeat {rep}: {m['reason']} {m.get('late', [])[:2]}")

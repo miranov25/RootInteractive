@@ -1,5 +1,6 @@
 """PHASE_5_4 T38: the speed protocol is frozen, its checks and its gate refuse what they must (Claude10.RI, 2026-12-14;
-version 3 of 2026-12-15, after the review of stage 1a v0.2: D01 to D04).
+version 3 of 2026-12-15, after the review of stage 1a v0.2: D01 to D04; version 4 of 2026-12-17, after the review
+of stage 1b v0.1: four matched pages and 3 loads, the manifest frozen again).
 
 In plain words: the speed test itself runs only when asked and takes long (test_headless_phase5_4_speed.py). These
 checks are quick and run with the ordinary tests:
@@ -34,9 +35,9 @@ from .dashboards import phase5_4_start_tree as ST
 
 FROZEN_MANIFEST = {
     "dashboards/phase5_4_speed.py":
-        "82f791117368f86ac4be11cfa02e099969a1ea7c0642d35051bb18e29d891f0a",
+        "fec54ccabc6650f7847309b317a0d6b0a29934e301a56e4aaadbda92f2af84ae",
     "test_headless_phase5_4_speed.py":
-        "19ffcef723dc39ec94814e78199424e06fc26f65b28d3a762751c0e69ad405c5",
+        "9b5732e2391da3bd486ba5e50c8a541228604e15d93378512f1d1904a21cc095",
     "dashboards/phase5_4_start_tree.py":
         "39078da53880837eab74c09c872445eb606a3e22a0fcd3f0a24edcb1542e862d",
     "dashboards/phase5_4_known_answer.py":
@@ -60,7 +61,8 @@ FROZEN_MANIFEST = {
     "conftest.py":
         "62dc275e0c954900673c17c3bd0f86ddd281f43db38f1c10d7081bd9f343a106",
 }
-FROZEN_SHA256 = "cd2f8e9266f4ad4f40a44aed5659f0c8f5ef65d5436094ae9b552645c9933165"
+# version 4 (2026-12-17); version 3 was cd2f8e9266f4ad4f40a44aed5659f0c8f5ef65d5436094ae9b552645c9933165
+FROZEN_SHA256 = "450dad6377090f44fd7fa66d9a62e82f7071b00cd83b737760375b6c1cdd864f"
 UNIT = pytest.mark.headless_unit
 
 
@@ -114,14 +116,16 @@ def test_t38_a_changed_driver_or_dependency_changes_the_digest(file, old, new):
 @UNIT
 @pytest.mark.feature("FILTER.range")
 def test_t38_the_inventory_of_a_complete_run():
-    """The series of a complete candidate run: the start commit 9 synthetic pages x (load, cut, reset, on, off) + 3
-    on the calibration page = 48; the stage 9 x 7 + 3 + 5 on the known-answer page = 71; the default +∅ 9. "On" and
-    "off" are separate series (review D01); the number of timed samples is unchanged (2304)."""
+    """The series of a complete candidate run of version 4: the start commit 3 synthetic pages x (load, cut, reset,
+    on, off) + 3 on the calibration page = 18; the stage 3 x 7 + 3 = 24; the default +∅ 3 (load, cut, reset on 1M
+    rows, 30 controls). "On" and "off" are separate series (review D01); 3 loads and 21 timed repeats per series:
+    783 samples (version 3: 48, 71, 9 series, 5 loads, 2304 samples)."""
     inv = sp.inventory()
     by = lambda role: sum(1 for k in inv if k[0] == role)
-    assert (by("start"), by("stage"), by("default")) == (48, 71, 9), (by("start"), by("stage"), by("default"))
-    assert all(n == (5 if k[2] == "load" else 21) for k, n in inv.items())
-    assert sum(inv.values()) == 2304
+    assert (by("start"), by("stage"), by("default")) == (18, 24, 3), (by("start"), by("stage"), by("default"))
+    assert all(n == (3 if k[2] == "load" else 21) for k, n in inv.items())
+    assert sum(inv.values()) == 783
+    assert ("start", "synthetic:200000:30", "off") in inv and ("stage", "calibration:1000000:-", "reset") in inv
     assert not any(k[2] == "on_off" for k in inv)
 
 
@@ -194,7 +198,7 @@ def _mutants():
         # review D01: the witnesses that a pooled on/off series hid
         ("a 2x slower switch off, all samples", series(lambda s: first("stage", "off")(s).update(
             samples=[100.0] * 21))),
-        ("a 1.6x slower switch off on one page", series(lambda s: first("stage", "off", "synthetic:600000:15")(s)
+        ("a 1.6x slower switch off on one page", series(lambda s: first("stage", "off", "synthetic:1000000:5")(s)
                                                         .update(samples=[80.0 + (k % 7) for k in range(21)]))),
         ("a slow tail of switch on", series(lambda s: first("stage", "on")(s).update(
             samples=[50.0] * 18 + [200.0] * 3))),

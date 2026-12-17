@@ -1,5 +1,6 @@
 """PHASE_5_4 T38: the speed of pages with range controls, the start commit and the stage in the same run (Claude10.RI,
-2026-12-13; version 3 of 2026-12-15, after the review of stage 1a v0.2).
+2026-12-13; version 3 of 2026-12-15, after the review of stage 1a v0.2; version 4 of 2026-12-17, after the review
+of stage 1b v0.1: four matched pages, 3 loads, and a progress line after each page).
 
 In plain words. The Architect's limit (A5): with the change a page takes at most 1.5 times the time of the start
 commit, in the median and in the 95th percentile; one valid complete measurement decides (decision of 2026-12-14,
@@ -52,9 +53,23 @@ TIMED = _ints("RI_PHASE5_4_SPEED_TIMED", [sp.TIMED])[0]
 OVERRIDDEN = (ROWS, CONTROLS, TIMED) != (sp.ROWS, sp.CONTROLS, sp.TIMED)
 MODE = os.environ.get("RI_PHASE5_4_SPEED_MODE", "diagnostic")
 BIG = max(ROWS)
-PAGES = ([("synthetic", r, c) for r in ROWS for c in CONTROLS]
-         + [("known_answer", BIG, None), ("calibration", BIG, None)])
-DEFAULT_PAGES = [("synthetic", BIG, c) for c in CONTROLS]
+if OVERRIDDEN:            # a try: every combination asked for, and the calibration page
+    PAGES = [("synthetic", r, c) for r in ROWS for c in CONTROLS] + [("calibration", BIG, None)]
+    DEFAULT_PAGES = [("synthetic", BIG, max(CONTROLS))]
+else:
+    PAGES, DEFAULT_PAGES = sp.pages(), list(sp.DEFAULT_PAGES)
+T0 = time.time()
+
+
+def _progress(what: str, out: list) -> None:
+    """Review H07 and the Architect's rule of 2026-12-15: a line as soon as a page is measured - each series with its
+    median and 95th percentile, the time since the start of the run, and the pages left."""
+    done = sum(1 for r in RUN["series"] if r["action"] == "load")
+    total = 2 * len(PAGES) + len(DEFAULT_PAGES) - sum(1 for k, _, _ in PAGES if k == "known_answer")
+    for r in out:
+        print(f"\nPROGRESS {r['role']:7s} {r['page']:22s} {r['action']:13s} n={r['n']:2d} median {r['median']:8.1f} "
+              f"p95 {r['p95']:8.1f} ms  {r['status']}", end="")
+    print(f"\nPROGRESS {what}: {done} of {total} page runs done, {time.time() - T0:.0f} s since the start", flush=True)
 RUN = {"stamp": time.strftime("%Y%m%d_%H%M%S"), "series": [], "start_versions": None}
 BASELINE_FILE = Path(__file__).with_name("phase5_4_speed_baseline_alma2.tsv")
 COLUMNS = ["date", "commit", "machine", "cpu", "chromium", "protocol", "mode", "overridden", "role", "page", "action",
@@ -224,7 +239,9 @@ def test_t38_the_start_commit_and_the_stage_on_one_page(headless_session, kind, 
         raise AssertionError(f"a candidate run needs the start tree ({ST.ENV})")
     out = []
     for role in roles:
-        out += _measure(headless_session, role, kind, rows, controls, "matched")
+        got = _measure(headless_session, role, kind, rows, controls, "matched")
+        _progress(f"{role} {sp.page_key(kind, rows, controls)}", got)
+        out += got
     bad = [f"{r['role']} {r['action']}: {r['note']}" for r in out if r["status"] != "VALID"]
     assert not bad, f"{sp.page_key(kind, rows, controls)}: " + " | ".join(bad)
 
@@ -237,6 +254,7 @@ def test_t38_the_default_keep_missing_on_one_page(headless_session, kind, rows, 
     if not sp.supports_missing():
         pytest.skip("the code under test has no +∅ (it is the start commit's)")
     out = _measure(headless_session, "stage", kind, rows, controls, "default")
+    _progress(f"default {sp.page_key(kind, rows, controls)}", out)
     bad = [f"{r['action']}: {r['note']}" for r in out if r["status"] != "VALID"]
     assert not bad, f"{sp.page_key(kind, rows, controls)} (+∅): " + " | ".join(bad)
 
