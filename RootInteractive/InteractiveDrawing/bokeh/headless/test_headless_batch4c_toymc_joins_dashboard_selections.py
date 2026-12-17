@@ -344,7 +344,7 @@ def test_node_the_switches_of_a_table_and_of_a_slider(node_session, tmp_path, ph
 
 
 @pytest.mark.node_joins
-def test_node_rows_without_a_parent_are_hidden_while_a_mask_of_the_parent_is_on(node_session, tmp_path):
+def test_node_rows_without_a_parent_are_shown_with_the_masks_of_their_parents_on_and_off(node_session, tmp_path):
     """The ToyMC with rows that have no parent: a track without a collision, a V0 without its positive track,
     cascades without a V0 or a bachelor. PHASE_5_4 (decision 3 of 2026-12-13): they are shown with every mask ON - the
     parent's columns are missing and the default +∅ keeps them - and with the parents' masks OFF (MEASURED: 114 tracks

@@ -562,7 +562,7 @@ ORPHAN_STATES = [("all ON", []), ("Collisions OFF", ["Collisions"]),
 @browser
 @pytest.mark.feature("JOIN.recursive")
 @pytest.mark.feature("JOIN.cdsjoin.outer")
-def test_j10_rows_without_a_parent_are_hidden_while_a_mask_of_the_parent_is_on(d3):
+def test_j10_rows_without_a_parent_are_shown_in_every_state(d3):
     """J10. The generator's rows without a parent (the last track, the last V0, the last three cascades). PHASE_5_4
     (decision 3 of 2026-12-13): their parent columns are missing and the default +∅ keeps them, so they are shown in
     every state - every mask ON, the Collisions mask OFF, the masks of the V0's parents OFF, all OFF - and the page
