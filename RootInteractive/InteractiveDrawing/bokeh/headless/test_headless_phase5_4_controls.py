@@ -1565,10 +1565,9 @@ def _rows_change(a) -> bool:
     return any(r != rows[0] for r in rows)
 
 
-DOWNSTREAM_CASES = [pytest.param(*a, id=a[0], marks=[pytest.mark.xfail(strict=True, raises=StaleSelection, reason=(
-                        "stage 2 (proposal 7.4): after a revision of the data the table's intersection of filters keeps "
-                        "its old rows; raised only after the control's own rows were checked"))] if _rows_change(a) else [])
-                    for a in ALIAS_CASES if a[2]]
+# PHASE_5_4 stage 2b: the intersection follows a revision of the data (7.4), so these cases, expected to fail until
+# stage 2 (marked xfail, strict, in stage 1), now pass; the StaleSelection check stays and would catch a return
+DOWNSTREAM_CASES = [pytest.param(*a, id=a[0]) for a in ALIAS_CASES if a[2]]
 
 
 @pytest.mark.node_widgets

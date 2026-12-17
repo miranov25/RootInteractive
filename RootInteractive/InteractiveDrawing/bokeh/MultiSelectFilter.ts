@@ -12,11 +12,19 @@ export namespace MultiSelectFilter {
     mask: p.Property<number>
     field:p.Property<string>
     how: p.Property<string>
+    missing: p.Property<string>
+    outside: p.Property<boolean>
+    missing_code: p.Property<number | null>
   }
 }
 
 export interface MultiSelectFilter extends MultiSelectFilter.Attrs {}
 
+// PHASE_5_4 stage 2 (proposal v0.4, 7.2, 7.3): a list control's rule. The modes (`how`) decide which rows are
+// "selected"; `outside` keeps the other rows instead; a row whose code is `missing_code` is missing and follows
+// `missing` ("include": kept, "reject": removed, "only": the missing rows alone). Without `missing_code` (raw bit
+// masks) no row is missing. Every rule property invalidates both caches; the bits and vectors handed out are new
+// arrays, never changed afterwards.
 export class MultiSelectFilter extends RIFilter {
   properties: MultiSelectFilter.Props
 
@@ -27,134 +35,133 @@ export class MultiSelectFilter extends RIFilter {
   static __name__ = "MultiSelectFilter"
 
   static {
-    this.define<MultiSelectFilter.Props>(({Ref, Int, Array, String, Any})=>({
+    this.define<MultiSelectFilter.Props>(({Ref, Int, Array, String, Any, Boolean, Nullable})=>({
       source:  [Ref(ColumnarDataSource)],
       selected:    [ Array(String), [] ],
       mapping:    [Any],
       mask: [Int, -1],
       field: [String],
-      how: [String, "any"]
+      how: [String, "any"],
+      missing: [String, "include"],
+      outside: [Boolean, false],
+      missing_code: [Nullable(Int), null],
     }))
   }
 
-  private cached_vector: boolean[]
-  private dirty_source: boolean
-  private dirty_widget: boolean
+  static MISSING_VALUES = ["include", "reject", "only"]
+
+  private cached_vector: boolean[] | null
+  private cached_bits: Int32Array | null
+  private connected_source?: ColumnarDataSource | null
 
   initialize(){
     super.initialize()
-    this.dirty_source = true
-    this.dirty_widget = true
+    MultiSelectFilter.check_missing(this.missing)
+    this.cached_vector = null
+    this.cached_bits = null
+  }
+
+  static check_missing(value: unknown): void {
+    if (!MultiSelectFilter.MISSING_VALUES.includes(value as string)) {
+      throw new Error("MultiSelectFilter: missing=" + String(value) + " is not one of 'include', 'reject', 'only'")
+    }
+  }
+
+  // an invalid `missing` is refused before anything changes, also when it is given as undefined (review R03)
+  override setv(changed: any, options?: any): void {
+    const has = changed instanceof Map ? changed.has("missing") : (changed != null && Object.prototype.hasOwnProperty.call(changed, "missing"))
+    if (has) MultiSelectFilter.check_missing(changed instanceof Map ? changed.get("missing") : changed.missing)
+    super.setv(changed, options)
   }
 
   connect_signals(): void {
     super.connect_signals()
+    const {selected, mapping, mask, field, how, missing, outside, missing_code, active, source} = this.properties
+    for (const prop of [selected, mapping, mask, field, how, missing, outside, missing_code, active]) {
+      this.connect(prop.change, () => this.invalidate())
+    }
+    this.connect(source.change, () => { this.invalidate(); this.connect_source() })
+    this.connect_source()
+  }
 
-    this.connect(this.properties.selected.change, this.mark_dirty_widget)
-    this.connect(this.source.change, this.mark_dirty_source)
+  private connect_source(): void {
+    const s = this.source
+    if (s === this.connected_source) return
+    this.connected_source = s
+    if (s != null) this.connect(s.change, () => { if (this.source === s) this.invalidate() })
+  }
+
+  private invalidate(): void {
+    this.cached_vector = null
+    this.cached_bits = null
   }
 
   mark_dirty_widget(){
-    this.dirty_widget = true
+    this.invalidate()
   }
 
   mark_dirty_source(){
-    this.dirty_source = true
+    this.invalidate()
+  }
+
+  // the rule, one function per row: 1 kept, 0 not
+  private rule(): (x: number) => boolean {
+    const {selected, mapping, how, missing, outside, missing_code} = this
+    const mask = this.mask
+    let sel: (x: number) => boolean
+    if (how == "whitelist") {
+      const codes = selected.map((a: string) => mapping[a]).filter((c: number) => c != null && c >= 0)
+      const top = codes.length ? Math.max(...codes) : -1
+      const lut = new Uint8Array(top + 1)
+      for (const c of codes) lut[c] = 1
+      sel = (x: number) => x >= 0 && x <= top && lut[x] === 1
+    } else {
+      const m = selected.map((a: string) => mapping[a]).reduce((acc: number, cur: number) => acc | cur, 0) & mask
+      if (how == "any") sel = (x: number) => (x & m) != 0
+      else if (how == "all") sel = (x: number) => (x & m) == m
+      else if (how == "neither") sel = (x: number) => (x & m) == 0
+      else if (how == "eq") sel = (x: number) => x == m
+      else sel = (_x: number) => false
+    }
+    if (missing_code == null) {
+      return outside ? (x: number) => !sel(x) : sel
+    }
+    const keepMissing = missing !== "reject"
+    const only = missing === "only"
+    return (x: number) => {
+      if (x === missing_code) return keepMissing
+      if (only) return false
+      return outside ? !sel(x) : sel(x)
+    }
+  }
+
+  private column(): ArrayLike<number> {
+    const col = this.source.get_column(this.field)
+    if (col == null) throw new Error("MultiSelectFilter " + (this.name ?? "") + ": the column '" + this.field + "' is not in its table")
+    return col as ArrayLike<number>
   }
 
   public as_bits(_arrOut: Int32Array | null): Int32Array | null {
-    const {selected, source, mapping, mask, field, how} = this
-    if(_arrOut == null){
-      _arrOut = new Int32Array(Math.ceil(this.source.get_length()! / 32))
+    if (this.cached_bits != null && _arrOut == null) return this.cached_bits
+    const col = this.column()
+    const n = col.length
+    const out = new Int32Array(Math.ceil(n / 32))
+    const keep = this.rule()
+    for (let i = 0; i < n; i++) {
+      if (keep(col[i])) out[i >> 5] |= (1 << (i & 31))
     }
-    _arrOut.fill(0)
-    let col = source.get_column(field) as number[]
-    const mask_new = selected.map((a: string) => mapping[a]).reduce((acc: number, cur: number) => acc | cur, 0) & mask
-    if (how == "whitelist"){
-      const accepted_codes = selected.map((a: string) => mapping[a])
-      for(let i=0; i <col.length; i++){
-        const x = col[i] as number
-        _arrOut[Math.floor(i / 32)] |= ((accepted_codes.indexOf(x) >= 0 ? 1 : 0) << (i % 32))
-      }
-    } else if (how == "any"){
-      for(let i=0; i <col.length; i++){
-        const x = col[i] as number
-        _arrOut[Math.floor(i / 32)] |= (((x & mask_new) != 0 ? 1 : 0) << (i % 32))
-      }
-    } else if(how == "all"){
-      for(let i=0; i <col.length; i++){
-        const x = col[i] as number
-        _arrOut[Math.floor(i / 32)] |= (((x & mask_new) == mask_new ? 1 : 0) << (i % 32))
-      }
-    } else if(how == "neither"){
-      for(let i=0; i <col.length; i++){
-        const x = col[i] as number
-        _arrOut[Math.floor(i / 32)] |= (((x & mask_new) == 0 ? 1 : 0) << (i % 32))
-      }
-    } else if(how == "eq"){
-      for(let i=0; i <col.length; i++){
-        const x = col[i] as number
-        _arrOut[Math.floor(i / 32)] |= ((x == mask_new ? 1 : 0) << (i % 32))
-      }
-    }
-    return _arrOut
+    if (_arrOut != null && _arrOut.length === out.length) { _arrOut.set(out); return _arrOut }
+    this.cached_bits = out
+    return out
   }
 
   public v_compute(): boolean[]{
-    const {dirty_source, dirty_widget, cached_vector, selected, source, mapping, mask, field, how} = this
-    if (!dirty_source && !dirty_widget){
-        return cached_vector
-    }
-    let col = source.get_column(field) as number[]
-    let new_vector: boolean[] = this.cached_vector
-    if (new_vector == null){
-        new_vector = Array(col.length)
-    } else {
-        new_vector.length = col.length
-    }
-    if (how == "whitelist"){
-        const accepted_codes = selected.map((a: string) => mapping[a])
-        for(let i=0; i <col.length; i++){
-            const x = col[i]
-            let isOK = false
-            for(let j=0; j <accepted_codes.length; j++){
-              if(accepted_codes[j] == x){
-                isOK = true
-                break
-              }
-            }
-            new_vector[i] = isOK
-        }        
-        this.dirty_source = false
-        this.dirty_widget = false
-        this.cached_vector = new_vector
-        return new_vector
-    }
-    const mask_new = selected.map((a: string) => mapping[a]).reduce((acc: number, cur: number) => acc | cur, 0) & mask
-    if (how == "any"){
-        for(let i=0; i <col.length; i++){
-          const x = col[i] as number
-          new_vector[i] = (x & mask_new) != 0
-        }
-    } else if(how == "all"){
-      for(let i=0; i <col.length; i++){
-        const x = col[i] as number
-        new_vector[i] = (x & mask_new) == mask_new
-      }
-    } else if(how == "neither"){
-      for(let i=0; i <col.length; i++){
-        const x = col[i] as number
-        new_vector[i] = (x & mask_new) == 0
-      }
-    } else if(how == "eq"){
-      for(let i=0; i <col.length; i++){
-        const x = col[i] as number
-        new_vector[i] = x == mask_new
-      }
-    }
-    this.dirty_source = false
-    this.dirty_widget = false
-    this.cached_vector = new_vector
-    return new_vector
+    if (this.cached_vector != null) return this.cached_vector
+    const col = this.column()
+    const keep = this.rule()
+    const out: boolean[] = Array(col.length)
+    for (let i = 0; i < col.length; i++) out[i] = keep(col[i])
+    this.cached_vector = out
+    return out
   }
 }

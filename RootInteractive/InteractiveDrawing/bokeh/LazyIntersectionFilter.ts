@@ -43,6 +43,32 @@ function from_bits_8(front: Int32Array | null, back: Int32Array | null, counter:
   return changed
 }
 
+// PHASE_5_4 stage 2 (B1, 7.4): one 32-bit count per row; front and back are the effective passes before and after
+// (null: every row passes); the count of a row is the number of filters that reject it
+function from_bits_32(front: Int32Array | null, back: Int32Array | null, counter: Int32Array): boolean{
+  let changed = false
+  const len = front ? front.length : back ? back.length : 0
+  for(let i=0; i<len; i++){
+    const f = front ? front[i] : -1
+    const b = back ? back[i] : -1
+    if(f === b) continue
+    changed = true
+    for(let j=0; j<32; j++){
+      counter[i*32+j] += ((f >>> j) & 1) - ((b >>> j) & 1)
+    }
+  }
+  return changed
+}
+
+// the effective pass of an inverted filter: its own bits complemented, in a new array (its own stay as they are)
+function complement(bits: Int32Array): Int32Array{
+  const out = new Int32Array(bits.length)
+  for(let i=0; i<bits.length; i++){
+    out[i] = ~bits[i]
+  }
+  return out
+}
+
 function decode_8(counter: Int32Array, out: any[]){
   for(let i=0; i<counter.length; i++){
     let c = counter[i]
@@ -94,8 +120,10 @@ export class LazyIntersectionFilter extends RIFilter {
   changed_indices: boolean
   changed_booleans: boolean
   _changed_values: boolean
-  _old_old_values: Int32Array | null
   _vectorize: boolean
+  // PHASE_5_4 stage 2 (W1, 7.4): the number of rows the counts were made for; when the table's length changes they
+  // are made again from every filter
+  counted_rows: number | null
 
   initialize(){
     super.initialize()
@@ -115,6 +143,35 @@ export class LazyIntersectionFilter extends RIFilter {
     for (let i=0; i < this.filters.length; i++) {
         this.connect(this.filters[i].change, ()=>this.change_filter(i))
     }
+    // PHASE_5_4 stage 2 (W1, 7.4): a table replaced or changed in length, also while every filter is off; the filters
+    // are read again later (lazily), after they have seen the change themselves
+    const sources = new Set<any>()
+    for (const f of this.filters as any[]) {
+      if (f.source != null) sources.add(f.source)
+    }
+    for (const s of sources) {
+      this.connect(s.change, () => this.change_source())
+    }
+  }
+
+  change_source(){
+    for(let i=0; i < this.filters.length; i++){
+      this.changed.add(i)
+    }
+    this.changed_indices = true
+    this.changed_booleans = true
+    this.change.emit()
+  }
+
+  // the counts for n rows, empty, and every filter to be counted again
+  rebuild(n: number){
+    const words = Math.ceil(n / 32)
+    this.counts = new Int32Array(this._vectorize ? words * 8 : words * 32)
+    this.old_values = []
+    for(let i=0; i < this.filters.length; i++){
+      this.changed.add(i)
+    }
+    this.counted_rows = n
   }
 
   change_filter(i: number){
@@ -144,96 +201,45 @@ export class LazyIntersectionFilter extends RIFilter {
     return this.counts
   }
 
-  update_from_bits(bits: Int32Array, old_values: Int32Array | null, invert: boolean ): Int32Array {
-    let mask = 1
-    if(old_values == null || old_values.length < Math.ceil(bits.length)){
-      old_values = new Int32Array(Math.ceil(bits.length))
-      for(let i=0; i < old_values.length; i++){
-        old_values[i] = -1
-      }
-    }
-    for(let i=0; i < bits.length; i++){
-      const value = bits[i]
-      const old_value_word = old_values[i]
-      this._changed_values ||= bits[i] !== old_values[i]
-      if(invert){
-        for(let j=0; j < 32; j++){
-          const new_value = (value & mask) === 0
-          const old_value = (old_value_word & mask) === 0
-          this.counts[i * 32 + j] -= new_value ? 1 : 0
-          this.counts[i * 32 + j] += old_value ? 1 : 0
-          mask = mask << 1
-          if (mask === 0) mask = 1
-        }
-      } else {
-        for(let j=0; j < 32; j++){
-          const new_value = (value & mask) !== 0
-          const old_value = (old_value_word & mask) !== 0
-          this.counts[i * 32 + j] -= new_value ? 1 : 0
-          this.counts[i * 32 + j] += old_value ? 1 : 0
-          mask = mask << 1
-          if (mask === 0) mask = 1
-        }
-      }
-    }
-    return old_values
-  }
-
   update_counts(){
+    // PHASE_5_4 stage 2 (B1, 7.4): for each filter the intersection keeps a snapshot of its effective pass (null: every
+    // row passes - the filter is off, whatever `invert` says; else its own rows, complemented once when `invert` is
+    // set). A change of any kind moves each row's count by (old pass - new pass), so any history of `active` and
+    // `invert` gives the right counts; a filter's own bits are never changed.
     const {filters} = this
     this._changed_values = false
+    const n = this.row_count()
+    const rebuilt = n != null && n !== this.counted_rows
+    if(rebuilt){
+      this.rebuild(n!)
+    }
     for(const x of this.changed){
-	      let mask = 1
-        if(filters[x].active){
-          if(this.old_values.length <= x){
-            this.old_values.length = x+1
-          }
-          // PHASE_5 Batch 1 (WG-D2): no shared output buffer - a filter caches the array it returns, and this
-          // filter keeps it as old_values[x]; a reused buffer made a later move compare an array with itself
-          let values_bits = filters[x].as_bits(null)
-          if(values_bits == null){
-            values_bits = pack_booleans(filters[x].v_compute(), null)
-          }
-          const counts = this.resize_counts(values_bits.length)
-          if(this._vectorize){
-              if(filters[x].invert){
-                this._changed_values = from_bits_8(values_bits, this.old_values[x], counts) || this._changed_values
-              } else {
-                this._changed_values = from_bits_8(this.old_values[x], values_bits, counts) || this._changed_values
-              }
-              [this._old_old_values, this.old_values[x]] = [this.old_values[x], values_bits]
-          } else {
-              this._old_old_values = this.update_from_bits(values_bits, this.old_values[x], filters[x].invert)
-              this.old_values[x] = values_bits
-          }
-        } else {
-          const old_values = this.old_values[x]
-          if(old_values == null){
-            continue
-          }
-          const counts = this.counts
-          if(this._vectorize){
-              if(filters[x].invert){
-                this._changed_values = from_bits_8(null, this.old_values[x], counts) || this._changed_values
-              } else {
-                this._changed_values = from_bits_8(this.old_values[x], null, counts) || this._changed_values
-              }
-              this.old_values[x] = null       // PHASE_5 Batch 1 (WG-D2): the array belongs to the filter's cache
-          } else {
-            const l = this.counts.length
-            for(let i=0; i < l; i++){
-              let old_count = counts[i]
-              counts[i] -= 1
-              counts[i] += old_values[i >> 5] & mask ? 1 : 0
-              this._changed_values ||= (!!old_count !== !!counts[i])
-              mask = mask << 1
-              if (mask === 0) mask = 1
-            }
-            this.old_values[x] = null       // PHASE_5 Batch 1 v0.2 (review C2): the array belongs to the filter's cache
-          }         
+      const f = filters[x]
+      let effective: Int32Array | null = null
+      if(f.active){
+        // PHASE_5 Batch 1 (WG-D2): no shared output buffer - a filter caches the array it returns
+        let values_bits = f.as_bits(null)
+        if(values_bits == null){
+          values_bits = pack_booleans(f.v_compute(), null)
         }
+        effective = f.invert ? complement(values_bits) : values_bits
+      }
+      const old = this.old_values[x] ?? null
+      if(old == null && effective == null){
+        continue
+      }
+      const words = effective != null ? effective.length : old!.length
+      const counts = this.resize_counts(words)
+      // PHASE_5 Batch 1 (B1): every filter is counted, also after an earlier one has changed
+      this._changed_values = (this._vectorize ? from_bits_8(old, effective, counts) : from_bits_32(old, effective, counts)) || this._changed_values;
+      if(this.old_values.length <= x){
+        this.old_values.length = x+1
+      }
+      this.old_values[x] = effective; // PHASE_5 Batch 1 v0.2 (review C2): the filter's array is kept, never written
     }
     this.changed.clear()
+    // counts made again for a new length: the selection changed, whatever the filters say
+    this._changed_values ||= rebuilt
   }
 
   public v_compute(): boolean[]{

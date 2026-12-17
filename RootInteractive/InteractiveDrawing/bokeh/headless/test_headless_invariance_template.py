@@ -707,15 +707,15 @@ def test_t16_a_parameter_in_a_variable_is_followed(d1):
 @browser
 @pytest.mark.feature("FILTER.text_query")
 def test_t17_a_query_that_cannot_be_built_keeps_the_selection(d1):
-    """T17. With real clicks and keys in the tab Custom: the first query switched on with its button, `return B < 8`
+    """T17. With real clicks and keys in the tab Custom: the first query switched on with its popup, `return B < 8`
     typed and applied with Enter (equal to pandas); `return B <` (cannot be built) applied with Enter: the rows stay
     exactly as before, the field is marked (class ri-problem) and its title shows the reason; `return B > 8`: equal
-    to pandas, the mark gone; the button again: all rows."""
+    to pandas, the mark gone; the popup's "off": all rows."""
     with d1.case("T17", allowed_errors=[r"cannot be built"]):
         p = d1.page
         p.click_tab("Custom")
-        p.element("off", 0, "button").click()
-        p.waited("T17 query 0 switched on with its button")
+        p.choose("off", 0, "on")                    # PHASE_5_4 stage 2: its popup replaced the "disable" button
+        p.waited("T17 query 0 switched on with its popup")
         assert p.values()[("off", 0)] is False, "the button did not switch the query on"
         r = p.read()
         d1.check(r, "T17 query 0 on with its text at load (return 1)")
@@ -740,8 +740,8 @@ def test_t17_a_query_that_cannot_be_built_keeps_the_selection(d1):
                 d1.check(r, f"T17 {text!r}")
                 assert "ri-problem" not in state["classes"], (text, state)
                 before = r["mask"]
-        p.element("off", 0, "button").click()
-        p.waited("T17 query 0 switched off with its button")
+        p.choose("off", 0, "off")
+        p.waited("T17 query 0 switched off with its popup")
         d1.queries.pop(0, None)
         d1.check(p.read(), "T17 query switched off")
         p.click_tab("Select")

@@ -9,6 +9,7 @@ export namespace ColumnFilter {
     source: p.Property<ColumnarDataSource>
     field:p.Property<string>
     value: p.Property<string | null>
+    outside: p.Property<boolean>
   }
 }
 
@@ -24,10 +25,11 @@ export class ColumnFilter extends RIFilter {
   static __name__ = "ColumnFilter"
 
   static {
-    this.define<ColumnFilter.Props>(({Ref, String, Nullable})=>({
+    this.define<ColumnFilter.Props>(({Ref, String, Nullable, Boolean})=>({
       source:  [Ref(ColumnarDataSource)],
       field: [String],
-      value: [Nullable(String), null]   // PHASE_5_2 stage 1: a row passes when String(column[i]) === value
+      value: [Nullable(String), null],   // PHASE_5_2 stage 1: a row passes when String(column[i]) === value
+      outside: [Boolean, false],         // PHASE_5_4 stage 2 (7.3): the opposite rows (the text query's ¬)
     }))
   }
 
@@ -44,6 +46,11 @@ export class ColumnFilter extends RIFilter {
 
     this.connect(this.source.change, this.mark_dirty_source)
     this.connect(this.properties.value.change, this.mark_dirty_source)
+    // PHASE_5_4 stage 2 (7.3): the rule's other properties invalidate the cache too; the change of the model itself
+    // is the one signal the table's intersection hears
+    this.connect(this.properties.outside.change, () => { this.dirty_source = true })
+    this.connect(this.properties.active.change, () => { this.dirty_source = true })
+    this.connect(this.properties.field.change, () => { this.dirty_source = true })
   }
 
   mark_dirty_source(){
@@ -59,12 +66,8 @@ export class ColumnFilter extends RIFilter {
         return cached_vector
     }
     let len = source.get_length() ?? 0
-    let new_vector: boolean[] = this.cached_vector
-    if (new_vector == null){
-        new_vector = Array(len).fill(true)
-    } else {
-        new_vector.length = len
-    }
+    // a new array each time: a vector handed out is never changed afterwards (6.6)
+    let new_vector: boolean[] = Array(len).fill(true)
     if(!this.active){
       return new_vector
     }
@@ -74,14 +77,14 @@ export class ColumnFilter extends RIFilter {
       this.cached_vector = new_vector
       return new_vector
     }
-    const {value} = this
+    const {value, outside} = this
     if(value == null){
       for(let i=0; i<col.length; i++){
-        new_vector[i] = !!col[i]
+        new_vector[i] = !!col[i] !== outside
       }
     } else {
       for(let i=0; i<col.length; i++){
-        new_vector[i] = String(col[i]) === value
+        new_vector[i] = (String(col[i]) === value) !== outside
       }
     }
     this.dirty_source = false

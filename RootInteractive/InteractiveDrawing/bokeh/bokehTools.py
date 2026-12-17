@@ -1612,6 +1612,22 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
             if rangeKind and optionWidget["callback"] == "selection":
                 proven = _provenWithoutMissing(fakeDf, varName, column[0]["type"], options.get("arrayCompression"))
                 popupState = _rangeControlState(variables[0], variables[1][0], optionWidget, pageMissing, proven)
+            # PHASE_5_4 stage 2 (7.1, 6.4 for lists): the list and bit-mask controls get the same popup and options
+            listKind = variables[0] in ("select", "multiSelect", "multiSelectBitmask")
+            if listKind and optionWidget["callback"] == "parameter":
+                bad = [k for k in ("missing", "outside") if k in optionWidget]
+                if bad:
+                    raise ValueError(f"{variables[0]} control {variables[1][0]!r} is a control of a parameter and selects "
+                                     f"no rows; the option {bad[0]!r} does not apply")
+            if listKind and optionWidget["callback"] == "selection":
+                if variables[0] == "multiSelectBitmask":
+                    if "missing" in optionWidget:
+                        raise ValueError(f"multiSelectBitmask control {variables[1][0]!r} has no missing-value setting; "
+                                         f"the option 'missing' does not apply")
+                    proven = True                     # raw integer masks: every integer is a valid value
+                else:
+                    proven = fakeDf is not None and not _listMissingMask(fakeDf[varName]).any()
+                popupState = _rangeControlState(variables[0], variables[1][0], optionWidget, pageMissing, proven)
             if variables[0] == 'slider':
                 localWidget = makeBokehSliderWidget(fakeDf, False, variables[1], paramDict, **optionWidget)
                 if optionWidget["callback"] == "selection":
@@ -1661,9 +1677,6 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                     sources.add((None, newColumn["name"]))
                 widgetFull = localWidget
             if variables[0] == 'multiSelectBitmask':
-                if "missing" in optionWidget:
-                    raise ValueError(f"multiSelectBitmask control {variables[1][0]!r} has no missing-value setting; the "
-                                     f"option 'missing' does not apply")
                 localWidget, widgetFilter = makeBokehMultiSelectBitmaskWidget(column[0], **optionWidget)
                 widgetFull = localWidget
             if variables[0] == 'toggle':
@@ -1712,7 +1725,20 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                         this.js_on_change("value", CustomJS(args={"other": other, "filter": widgetFilter, "relative_step": relativeStep,
                                                                   "index": index}, code=_SPINNER_JS))
                 widgetFull=localWidget=row([localWidgetMin, localWidgetMax])
-            if popupState is not None:
+            if popupState is not None and listKind:
+                missing, outside, off, label, _ = popupState
+                controlName = optionWidget.get("name", variables[1][0])
+                if getattr(widgetFilter, "_ri_only_missing", False) and not off:
+                    missing, label = "only", "∅"        # an old default "nan": only the missing rows (7.2)
+                    popupState = (missing, outside, off, label, popupState[4])
+                widgetFilter.update(name=controlName, outside=outside, **({} if variables[0] == "multiSelectBitmask"
+                                                                          else {"missing": missing}))
+                if off:
+                    widgetFilter.active = False
+                    localWidget.disabled = True
+                popup = _makeControlPopup(label, popupState, widgetFilter, [localWidget], controlName, texts=_LIST_TEXTS)
+                widgetFull = _listTitleRow(localWidget, popup)
+            elif popupState is not None:
                 spinners = [localWidgetMin, localWidgetMax] if variables[0] == "spinnerRange" else [localWidget]
                 degenerate = all(w.disabled for w in spinners)
                 widgetFilter.degenerate = degenerate      # the popup's "on" asks the filter (review H06)
@@ -1796,19 +1822,16 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
             memoized_columns[cds_used][widgetName] = {"type":"alias", "name":widgetName}
             widgetFilter = ColumnFilter(field=widgetName, name=widgetName)
             markTextFunctionField(localWidget, [transform])   # PHASE_5 Group 6c (TQ-D3)
-            if "toggleable" in optionWidget:
-                widgetToggle = Toggle(label="disable", active=True, width=70, sizing_mode="stretch_width")
+            # PHASE_5_4 stage 2 (7.1): the popup off / on / ¬ replaces the "disable" button; `toggleable` starts off
+            _, outside, off, label, _ = _rangeControlState("textQuery", widgetName, optionWidget, pageMissing, True)
+            widgetFilter.outside = outside
+            if off:
                 localWidget.disabled = True
                 localWidget.css_classes = list(localWidget.css_classes) + ["ri-off"]    # Group 6c: no colour while off
                 widgetFilter.active = False
-                widgetToggle.js_on_change("active", CustomJS(args={"widget":localWidget, "filter":widgetFilter}, code="""
-                    widget.disabled = this.active
-                    widget.css_classes = this.active ? [...widget.css_classes.filter((c) => c !== "ri-off"), "ri-off"]
-                                                     : widget.css_classes.filter((c) => c !== "ri-off")
-                    filter.active = !this.active
-                    widget.properties.value.change.emit()
-                """))
-                localWidget = layoutColumn([localWidget, widgetToggle], sizing_mode=optionLocal.get("sizing_mode", "inherit"))
+            popup = _makeControlPopup(label, ("include", outside, off, label, True), widgetFilter, [localWidget],
+                                      widgetName, texts=_QUERY_TEXTS)
+            localWidget = _listTitleRow(localWidget, popup)
             plotArray.append(localWidget)
             plotDict[widgetName] = localWidget
             if cds_used not in widgetDict:
@@ -2766,6 +2789,47 @@ _POPUP_TEXTS = {"off": "off: all rows", "on": "inside the range", "¬": "outside
                 "¬+∅": "outside the range, keep missing values", "¬−∅": "outside the range, remove missing values",
                 "∅": "only the rows with missing values"}
 _LOSSY_ACTIONS = ("relative", "delta", "sqrt_scaling")
+# PHASE_5_4 stage 2 (7.1): the texts of the list controls' and the text query's popups
+_LIST_TEXTS = {"off": "off: all rows", "on": "the selected values", "¬": "all except the selected values",
+               "+∅": "the selected values, keep missing values", "−∅": "the selected values, remove missing values",
+               "¬+∅": "all except the selected values, keep missing values",
+               "¬−∅": "all except the selected values, remove missing values",
+               "∅": "only the rows with missing values"}
+_QUERY_TEXTS = {"off": "off: all rows", "on": "the rows where the query is true",
+                "¬": "the rows where the query is false (this includes rows where a missing value makes the query false)"}
+
+
+def _listMissingMask(values) -> np.ndarray:
+    """PHASE_5_4 stage 2 (7.2): missing values of a list column, decided on the original values: a number that is not
+    finite (NaN, +inf, -inf); a text pandas calls missing (None, NaN). The texts "nan", "None", "inf", "" are values."""
+    a = np.asarray(values)
+    if a.dtype.kind == "f":
+        return ~np.isfinite(a)
+    if a.dtype.kind in "iub":
+        return np.zeros(len(a), dtype=bool)
+    return np.asarray(pd.isna(pd.Series(a, dtype=object)), dtype=bool)
+
+
+def _listEncoding(values, authorList=None):
+    """PHASE_5_4 stage 2 (7.2): (labels, codes, missingMask) of a list control: the entries are the distinct
+    non-missing values (sorted), or the author's list; each row's code is its entry's index, -1 for a missing value,
+    -2 for a value outside the author's list."""
+    a = np.asarray(values)
+    miss = _listMissingMask(a)
+    if authorList is None:
+        present = pd.unique(a[~miss])
+        try:
+            entries = sorted(present)
+        except TypeError:                       # mixed types: by their text
+            entries = sorted(present, key=str)
+    else:
+        entries = list(dict.fromkeys(authorList))
+    codes = np.full(len(a), -2, dtype=np.int32)
+    if len(entries):
+        pos = pd.Index(entries, dtype=object).get_indexer(pd.Index(a.tolist(), dtype=object))
+        codes[pos >= 0] = pos[pos >= 0]
+    codes[miss] = -1
+    return [str(e) for e in entries], codes, miss
 
 
 def _provenWithoutMissing(df, name, columnType, arrayCompression) -> bool:
@@ -2829,8 +2893,11 @@ def _filterState(popupState) -> dict:
 
 _POPUP_JS = """
 const v = this.item
+// the text query's field shows no colour while off (PHASE_5 Group 6c, class ri-off); other editors keep their classes
+const offClass = (w, off) => { if (w.type === 'TextAreaInput')
+  w.css_classes = off ? [...w.css_classes.filter(c => c !== 'ri-off'), 'ri-off'] : w.css_classes.filter(c => c !== 'ri-off') }
 if (v === 'off') {
-  for (const w of widgets) w.disabled = true
+  for (const w of widgets) { w.disabled = true; offClass(w, true) }
   popup.label = 'off'
   filter.active = false
   return
@@ -2840,9 +2907,9 @@ if (v === 'on') outside = false
 else if (v === '¬') outside = true
 else if (v === '∅') missing = 'only'
 else { outside = v.startsWith('¬'); missing = v.endsWith('+∅') ? 'include' : 'reject' }
-for (const w of widgets) w.disabled = filter.degenerate      // the data decide, as the browser last saw them
+for (const w of widgets) { w.disabled = !!filter.degenerate; offClass(w, false) }   // the data decide, as last seen
 popup.label = v
-filter.setv({active: true, missing, outside})
+filter.setv('missing' in filter.properties ? {active: true, missing, outside} : {active: true, outside})
 """
 
 
@@ -2888,10 +2955,33 @@ def _titleRow(kind, field, optionWidget, widgets, popup, body):
     return column([popup, body], sizing_mode="stretch_width", margin=(5, 0, 5, 0))
 
 
-def _makeControlPopup(label, popupState, widgetFilter, widgets, name=""):
+# PHASE_5_4 stage 2 (7.1): a list editor's title stops before the popup button that lies over its right end
+_LIST_TITLE_CSS = ("label{display:block;margin-right:44px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}")
+
+
+def _listTitleRow(widget, popup):
+    """PHASE_5_4 stage 2 (7.1): as _titleRow for a slider: the popup button lies over the right end of the editor's
+    title line (the text query has none: over the top right corner of its field), so the control is no taller."""
+    if isinstance(widget, TextAreaInput):
+        # the text query's field: in a row with the button, so that it fills the height of its row of controls as it
+        # did alone, and grows when its reason line is shown (PHASE_5 Group 6c); the button, after it, lies over its
+        # top right corner (a negative left margin as wide as the button)
+        popup.align = "start"
+        popup.margin = (5, 5, 0, -45)
+        return row([widget, popup], sizing_mode=widget.sizing_mode or "stretch_width")
+    widget.stylesheets = list(widget.stylesheets) + [InlineStyleSheet(css=_LIST_TITLE_CSS)]
+    widget.margin = (0, 5, 0, 5)
+    popup.align = "end"
+    popup.margin = (0, 5, -16, 0)
+    popup.stylesheets = list(popup.stylesheets) + [InlineStyleSheet(css=_POPUP_OVER_CSS)]
+    return column([popup, widget], sizing_mode="stretch_width", margin=(5, 0, 5, 0))
+
+
+def _makeControlPopup(label, popupState, widgetFilter, widgets, name="", texts=None):
     from RootInteractive.InteractiveDrawing.bokeh.PopupButton import PopupButton
+    texts = texts or _POPUP_TEXTS
     values = ["off", "on", "¬"] if popupState[4] else ["off", "+∅", "−∅", "¬+∅", "¬−∅", "∅"]
-    popup = PopupButton(label=label, menu=[(_POPUP_TEXTS[v], v) for v in values], width=40, height=16,
+    popup = PopupButton(label=label, menu=[(texts[v], v) for v in values], width=40, height=16,
                         sizing_mode="fixed", align="start", margin=(0, 5, 0, 0), name=f"popup:{name}",
                         stylesheets=[InlineStyleSheet(css=_POPUP_CSS)])
     popup.js_on_event("menu_item_click", CustomJS(args={"filter": widgetFilter, "widgets": list(widgets), "popup": popup},
@@ -2918,95 +3008,85 @@ filter.range = [lo, hi]
 """
 
 
+def _listColumnName(column: str, authorList) -> str:
+    """PHASE_5_4 stage 2 (7.2): the derived code column of a list control: one per column and list of choices (a
+    `select` and a `multiSelect` on one column share it, with the same codes); another list gets another name."""
+    if authorList is None:
+        return column + ".factor()"
+    import hashlib
+    key = hashlib.sha1(repr([str(x) for x in authorList]).encode()).hexdigest()[:8]
+    return f"{column}.factor({key})"
+
+
 def makeBokehSelectWidget(df: pd.DataFrame, params: list, paramDict: dict, default=None, **kwargs):
     options = {'size': 10}
     options.update(kwargs)
-    # optionsPlot = []
     if options['callback'] == 'parameter':
-        optionsPlot = paramDict[params[0]]["options"]
-    else:
-        if len(params) > 1:
-            dfCategorical = df[params[0]].astype(pd.CategoricalDtype(ordered=True, categories=params[1:]))
+        optionsPlot = [str(i) for i in paramDict[params[0]]["options"]]
+        if isinstance(default, int):
+            if not 0 <= default < len(optionsPlot):
+                raise IndexError("Default value out of range for select widget.")
+            value = optionsPlot[default]
+        elif default is None:
+            value = str(paramDict[params[0]]["value"])
         else:
-            dfCategorical = df[params[0]]
-        if IS_PANDAS_1:
-            codes, optionsPlot = pd.factorize(dfCategorical, sort=True, na_sentinel=None)
-        else:
-            codes, optionsPlot = pd.factorize(dfCategorical, sort=True, use_na_sentinel=False)
-        optionsPlot = optionsPlot.dropna().to_list()
-    optionsPlot = [str(i) for i in optionsPlot]
-    default_value = 0
+            value = optionsPlot[optionsPlot.index(str(default))]
+        return Select(title=params[0], value=value, options=optionsPlot, sizing_mode="stretch_width"), None, None
+    # PHASE_5_4 stage 2 (7.2): the entries and codes from the original values; missing values are no entry
+    name = options.get("name", params[0])
+    authorList = list(params[1:]) if len(params) > 1 else None
+    labels, codes, miss = _listEncoding(df[params[0]], authorList)
+    onlyMissing = False
     if isinstance(default, int):
-        if 0 <= default < len(optionsPlot):
-            default_value = default
-        else:
-            raise IndexError("Default value out of range for select widget.")
-    elif default is None and options['callback'] == 'parameter':
-        default_value = optionsPlot.index(str(paramDict[params[0]]["value"]))
+        if not 0 <= default < len(labels):
+            raise IndexError(f"select control {name!r}: default={default} is out of the range of its "
+                             f"{len(labels)} entries")
+        value = labels[default]
     elif default is None:
-        default_value = 0
+        value = labels[0] if labels else ""
+    elif str(default) in labels:
+        value = str(default)
+    elif str(default) == "nan" and miss.any():
+        # the old pseudo-entry "nan" (the missing values): the control starts at "only the missing rows"
+        logging.getLogger(__name__).info("select control %r: default='nan' is translated to the state '∅' (only "
+                                         "the rows with missing values)", name)
+        value, onlyMissing = "", True
     else:
-        default_value = optionsPlot.index(str(default))
-    widget_local = Select(title=params[0], value=optionsPlot[default_value], options=optionsPlot, sizing_mode="stretch_width")
-    filterLocal = None
-    newColumn = None
-    js_callback_code="""
-        target.selected = [this.value]
-        target.change.emit()
-    """
-    if options['callback'] == 'parameter':
-        return widget_local, filterLocal, newColumn
-
-    mapping = {}
-    for i, val in enumerate(optionsPlot):
-        mapping[val] = i
-    filterLocal = MultiSelectFilter(selected=[optionsPlot[default_value]], field=params[0]+".factor()", how="whitelist", mapping=mapping)
-    widget_local.js_on_change("value", CustomJS(args={"target":filterLocal}, code=js_callback_code))
-    newColumn = {"name": params[0]+".factor()", "type": "server_derived_column", "value": codes.astype(np.int32)}
+        raise ValueError(f"select control {name!r}: default={default!r} is not one of its entries {labels[:10]}")
+    widget_local = Select(title=params[0], value=value, options=labels, sizing_mode="stretch_width")
+    mapping = {label: i for i, label in enumerate(labels)}
+    field = _listColumnName(params[0], authorList)
+    filterLocal = MultiSelectFilter(selected=[value] if value != "" else [], field=field, how="whitelist",
+                                    mapping=mapping, missing_code=-1)
+    filterLocal._ri_only_missing = onlyMissing
+    widget_local.js_on_change("value", CustomJS(args={"target": filterLocal}, code="""
+        target.selected = this.value === "" ? [] : [this.value]
+    """))
+    newColumn = {"name": field, "type": "server_derived_column", "value": codes}
     return widget_local, filterLocal, newColumn
 
 
 def makeBokehMultiSelectWidget(df: pd.DataFrame, params: list, paramDict: dict, **kwargs):
-    # print("makeBokehMultiSelectWidget",params,kwargs)
     options = {'size': 4}
     options.update(kwargs)
-    # optionsPlot = []
     if options['callback'] == 'parameter':
         optionsPlot = [str(i) for i in paramDict[params[0]]["options"]]
         optionsSelected = [str(i) for i in paramDict[params[0]]["value"]]
-    else:
-        if len(params) > 1:
-            dfCategorical = df[params[0]].astype(pd.CategoricalDtype(ordered=True, categories=params[1:]))
-        else:
-            dfCategorical = df[params[0]]
-        if IS_PANDAS_1:
-            codes, optionsPlot = pd.factorize(dfCategorical, sort=True, na_sentinel=None)
-        else:
-            codes, optionsPlot = pd.factorize(dfCategorical, sort=True, use_na_sentinel=False)
-        optionsPlot = optionsPlot.to_list()
-        for i, val in enumerate(optionsPlot):
-            optionsPlot[i] = str(val)
-        optionsSelected = optionsPlot
-    widget_local = MultiSelect(title=params[0], value=optionsSelected, options=optionsPlot, size=options['size'], sizing_mode="stretch_width")
-    if options['callback'] == 'parameter':
+        widget_local = MultiSelect(title=params[0], value=optionsSelected, options=optionsPlot, size=options['size'],
+                                   sizing_mode="stretch_width")
         return widget_local, None, None
-    filterLocal = None
-    newColumn = None
-    if len(optionsPlot) < 31:
-        mapping = {}
-        for i, val in enumerate(optionsPlot):
-            mapping[val] = 2**i
-        # print(optionsPlot)
-        filterLocal = MultiSelectFilter(selected=optionsPlot, field=params[0]+".factor()", how="any", mapping=mapping)
-        widget_local.js_link("value", filterLocal, "selected")
-        newColumn = {"name": params[0]+".factor()", "type": "server_derived_column", "value": (2**codes).astype(np.int32)}
-    else:
-        mapping = {}
-        for i, val in enumerate(optionsPlot):
-            mapping[val] = i
-        filterLocal = MultiSelectFilter(selected=optionsPlot, field=params[0]+".factor()", how="whitelist", mapping=mapping)
-        widget_local.js_link("value", filterLocal, "selected")
-        newColumn = {"name": params[0]+".factor()", "type": "server_derived_column", "value": codes.astype(np.int32)}
+    # PHASE_5_4 stage 2 (7.2): one encoding for every list (codes; -1 missing, -2 off the author's list), read by a
+    # whitelist through a lookup table: no synthetic "nan" entry, and a select on the same column shares the codes
+    authorList = list(params[1:]) if len(params) > 1 else None
+    labels, codes, _ = _listEncoding(df[params[0]], authorList)
+    widget_local = MultiSelect(title=params[0], value=list(labels), options=labels, size=options['size'],
+                               sizing_mode="stretch_width")
+    field = _listColumnName(params[0], authorList)
+    mapping = {label: i for i, label in enumerate(labels)}
+    filterLocal = MultiSelectFilter(selected=list(labels), field=field, how="whitelist", mapping=mapping,
+                                    missing_code=-1)
+    widget_local.js_link("value", filterLocal, "selected")
+    newColumn = {"name": field, "type": "server_derived_column", "value": codes}
     return widget_local, filterLocal, newColumn
 
 

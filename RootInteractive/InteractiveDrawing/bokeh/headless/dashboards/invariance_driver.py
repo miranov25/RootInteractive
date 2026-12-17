@@ -37,17 +37,24 @@ window.__g7 = {
     const c = this.all().filter(pred);
     if (c.length !== 1) throw new Error(what + ': ' + c.length + ' models found, exactly one expected');
     return c[0] },
+  // PHASE_5_4 stage 2 (7.1): a text query is switched off and on by its popup (items "off" and "on"), which replaced
+  // its "disable" toggle; the driver keeps the toggle's meaning: `active` true is off. The popup model gets that
+  // property here, in the driver only: reading it reads the popup's label, setting it chooses the item, as a click
   switchOf(k) {
-    return this.one(m => m.type === 'Toggle' && m.label === 'disable' &&
-      ((m.js_property_callbacks['change:active'] || [])[0]?.args?.filter?.name === 'customSelect' + k),
-      'the on/off switch of text query ' + k) },
+    const p = this.one(m => m.name === 'popup:customSelect' + k, 'the popup of text query ' + k);
+    if (!Object.getOwnPropertyDescriptor(p, 'active')) {
+      Object.defineProperty(p, 'active', {configurable: true,
+        get() { return this.label === 'off' },
+        set(v) { const {MenuItemClick} = Bokeh.require('core/bokeh_events'); this.trigger_event(new MenuItemClick(v ? 'off' : 'on')) }});
+    }
+    return p },
   widget(kind, key) {
     if (kind === 'range') return this.one(m => m.type === 'RangeSlider' && m.title === key, 'range slider ' + key);
     if (kind === 'list') return this.one(m => m.type === 'MultiSelect' && m.title === key, 'list ' + key);
     if (kind === 'select') return this.one(m => m.type === 'Select' && m.title === key, 'select ' + key);
     if (kind === 'spinner') return this.one(m => m.type === 'Spinner' && m.title === key, 'spinner ' + key);
     if (kind === 'text') return this.one(m => m.type === 'TextAreaInput' && m.name === key, 'text field ' + key);
-    if (kind === 'query') return this.switchOf(key).js_property_callbacks['change:active'][0].args.widget;
+    if (kind === 'query') return this.switchOf(key).js_event_callbacks['menu_item_click'][0].args.widgets[0];
     if (kind === 'off') return this.switchOf(key);
     if (kind === 'tabs') return this.one(m => m.type === 'LazyTabs' && m.tabs.length > 0 && m.tabs[0].title === key,
                                          'the tabs whose first tab is ' + key);
@@ -505,6 +512,18 @@ class Page:
               "upper": "v => v.shadow_el.querySelector('.noUi-handle-upper')",
               "button": "v => v.shadow_el.querySelector('button') ?? v.el.querySelector('button')"}[part]
         return self.pg.evaluate_handle(f"([k, x]) => ({js})(window.__g7.view(k, x))", [kind, key]).as_element()
+
+    def choose(self, kind: str, key, value: str):
+        """PHASE_5_4 stage 2: a real click on the popup button of `kind` `key` (a text query: "off"), then on its menu
+        item `value` ("off", "on", ...)."""
+        self.element(kind, key, "button").click()
+        item = self.pg.evaluate_handle(
+            """([k, x, value]) => { const v = window.__g7.view(k, x), m = v.shadow_el.querySelector('.bk-menu');
+                 const i = v.model.menu.findIndex(e => (Array.isArray(e) ? e[1] : e) === value);
+                 return m && i >= 0 ? m.children[i] : null }""", [kind, key, value]).as_element()
+        if item is None:
+            raise AssertionError(f"no menu item {value!r} in the popup of {kind} {key}")
+        item.click()
 
     def click_tab(self, title: str, which: Optional[str] = None):
         """A real click on the tab `title`; `which` = "first" or "last" when two sets of tabs hold that title (the

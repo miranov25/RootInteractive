@@ -336,14 +336,15 @@ FEATURE_TAXONOMY = {
     # PHASE_4_6 C2 (GPT27.RI candidate, revised by GPT26.RI, integrated by Claude20.RI): headless/test_headless_display.py
     "FILTER.text_query": {
         "name": "Text query (textQuery widget, ColumnFilter)",
-        "description": "Rows selected by a typed JavaScript condition over the table's columns, toggleable, with "
-                       "real typing in Chromium",
+        "description": "Rows selected by a typed JavaScript condition over the table's columns, with real typing in "
+                       "Chromium; its popup: off, the rows where it is true, the rows where it is false (PHASE_5_4 "
+                       "stage 2)",
         "priority": "P1",
         "backends": ["node", "browser"],
         "layer": "integration",
         "proof": "headless/test_headless_display.py",
     },
-    # PHASE_5_4 stage 2a: the list controls, planned until stage 2b gives them the popup and the missing-value rule
+    # PHASE_5_4 stage 2: the list controls, with the popup and the missing-value rule
     "FILTER.select": {
         "name": "Select filter",
         "description": "Row selection by a one-value list control (select, MultiSelectFilter on a derived column): "
@@ -353,8 +354,7 @@ FEATURE_TAXONOMY = {
         "priority": "P1",
         "backends": ["node"],
         "layer": "integration",
-        "proof": None,
-        "planned": True,
+        "proof": "headless/test_headless_phase5_4_list_rule.py",
     },
     "FILTER.multiSelect": {
         "name": "Multi-select filter",
@@ -363,8 +363,7 @@ FEATURE_TAXONOMY = {
         "priority": "P1",
         "backends": ["node"],
         "layer": "integration",
-        "proof": None,
-        "planned": True,
+        "proof": "headless/test_headless_phase5_4_list_rule.py",
     },
     "FILTER.multiSelectBitmask": {
         "name": "Bit-mask filter",
@@ -373,17 +372,17 @@ FEATURE_TAXONOMY = {
         "priority": "P1",
         "backends": ["node"],
         "layer": "integration",
-        "proof": None,
-        "planned": True,
+        "proof": "headless/test_headless_phase5_4_list_rule.py",
     },
     "FILTER.intersection": {
         "name": "Filter intersection",
-        "description": "Intersection of several filters on one table (LazyIntersectionFilter)",
+        "description": "Intersection of several filters on one table (LazyIntersectionFilter): filters inverted from "
+                       "code in any history, one byte or one number per row, nested intersections, a table whose "
+                       "length changes (PHASE_5_4 stage 2)",
         "priority": "P1",
         "backends": ["node"],                # PHASE_5 Batch 1 (A4 review F2): every test of it runs in Node
         "layer": "integration",
-        "proof": None,
-        "planned": True,
+        "proof": "headless/test_headless_phase5_4_intersection.py",
     },
 
     # =========================================================================
