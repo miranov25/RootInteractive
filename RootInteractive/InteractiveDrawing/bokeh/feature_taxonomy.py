@@ -343,6 +343,39 @@ FEATURE_TAXONOMY = {
         "layer": "integration",
         "proof": "headless/test_headless_display.py",
     },
+    # PHASE_5_4 stage 2a: the list controls, planned until stage 2b gives them the popup and the missing-value rule
+    "FILTER.select": {
+        "name": "Select filter",
+        "description": "Row selection by a one-value list control (select, MultiSelectFilter on a derived column): "
+                       "the popup states off, keep or remove the missing rows, all except the selected value, only "
+                       "the missing rows; missingness from the original values; off-list values kept apart "
+                       "(PHASE_5_4 stage 2)",
+        "priority": "P1",
+        "backends": ["node"],
+        "layer": "integration",
+        "proof": None,
+        "planned": True,
+    },
+    "FILTER.multiSelect": {
+        "name": "Multi-select filter",
+        "description": "Row selection by a several-value list control (multiSelect): the states of FILTER.select, in "
+                       "the one-bit and the code encoding (PHASE_5_4 stage 2)",
+        "priority": "P1",
+        "backends": ["node"],
+        "layer": "integration",
+        "proof": None,
+        "planned": True,
+    },
+    "FILTER.multiSelectBitmask": {
+        "name": "Bit-mask filter",
+        "description": "Row selection on raw integer bit masks (multiSelectBitmask) in the modes any, all, whitelist, "
+                       "neither, eq; the popup states off, on and all except (PHASE_5_4 stage 2)",
+        "priority": "P1",
+        "backends": ["node"],
+        "layer": "integration",
+        "proof": None,
+        "planned": True,
+    },
     "FILTER.intersection": {
         "name": "Filter intersection",
         "description": "Intersection of several filters on one table (LazyIntersectionFilter)",
