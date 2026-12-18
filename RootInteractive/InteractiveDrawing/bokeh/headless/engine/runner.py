@@ -140,7 +140,8 @@ window.__riH = {
   invariants() {                    // PHASE_5 Batch 1 (review C1); v0.2 (review F3): strictly observing, fail-closed.
     // Checked after every settled step (and in Node after every evaluation), on every page:
     // (1) no intersection filter selects a position at or past its table's last row;
-    // (2) no unweighted histogram counts more entries than its table has rows.
+    // (2) no unweighted histogram counts more entries than its table has rows;
+    // (3) PHASE_5_4 stage 4: no statistics model reports a problem of its self-consistency checks (RIStatistics.ts).
     // Only current results are judged (a result marked out of date is skipped on purpose). A current result whose
     // table length the page does not know yet is reported in lastUnchecked, with the reason ("not checked", never a
     // silent pass). An error while reading a current result is a violation, never ignored.
@@ -182,6 +183,9 @@ window.__riH = {
           let total = 0;
           for (const x of bc) if (Number.isFinite(x)) total += x;
           if (total > k.n) out.push(label + ' counts ' + total + ' entries from a table of ' + k.n + ' rows');
+        } else if (m.type === 'RIStatistics') {
+          const p = m.ri_problems;
+          if (p != null && p.length) out.push('statistics check: ' + p.slice(0, 3).join('; ') + (p.length > 3 ? ' (and ' + (p.length - 3) + ' more)' : ''));
         }
       } catch (e) {
         out.push('the general check could not read ' + label + ': ' + (e && e.message ? e.message : String(e)));

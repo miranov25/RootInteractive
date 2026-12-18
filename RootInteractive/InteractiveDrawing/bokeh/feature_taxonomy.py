@@ -385,6 +385,18 @@ FEATURE_TAXONOMY = {
         "layer": "integration",
         "proof": "headless/test_headless_phase5_4_statistics.py",
     },
+    # PHASE_5_4 stage 4a: the self-consistency checks, planned until stage 4b runs them
+    "FILTER.statistics_checks": {
+        "name": "Self-consistency checks of the statistics",
+        "description": "The row counts computed a second way and compared after each refresh: basic checks on every "
+                       "page, full checks as a debug mode and in the tests, none when off; a problem is written to the "
+                       "console, marked on the table line and fails a test (PHASE_5_4 stage 4)",
+        "priority": "P1",
+        "backends": ["node"],
+        "layer": "integration",
+        "proof": None,
+        "planned": True,
+    },
     "FILTER.intersection": {
         "name": "Filter intersection",
         "description": "Intersection of several filters on one table (LazyIntersectionFilter): filters inverted from "

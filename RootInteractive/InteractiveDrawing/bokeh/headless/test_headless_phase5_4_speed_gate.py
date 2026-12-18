@@ -33,6 +33,9 @@ import pytest
 from .dashboards import phase5_4_speed as sp
 from .dashboards import phase5_4_start_tree as ST
 
+# Re-frozen in PHASE_5_4 stage 4a (Claude10.RI 2026-12-18): conftest.py (the statistics checks: "full" in the tests,
+# "basic" - the shipped default - in the speed tests, "off" in the fault-injection tests) and engine/runner.py (invariant
+# 3: a statistics problem fails a test) changed; the pages, actions, statistics and gate of the protocol did not.
 FROZEN_MANIFEST = {
     "dashboards/phase5_4_speed.py":
         "fec54ccabc6650f7847309b317a0d6b0a29934e301a56e4aaadbda92f2af84ae",
@@ -53,16 +56,16 @@ FROZEN_MANIFEST = {
     "dashboards/benchmark_interaction.py":
         "96e47e96caaa5a38a4c09698f8081ea351b391ff7de46a83025a70ea3a90883f",
     "engine/runner.py":
-        "9c50ae279970f12b25e5ef027788cacff2476130c720c389817754bfb5754d74",
+        "a59e93df9b2d26b8dbc14275199a9c7772b1aad9e84e4c2e9fa952d1e8ac418f",
     "engine/vendor.py":
         "7b0ae862cae924c0ea7ec67fdefdc2db205ba309e63ac134f3d873350104dd3b",
     "engine/compile_cache.py":
         "3674331d39f46eb891093091f29f425d1384b8528ab17340bfb8c4d1e3ea9e11",
     "conftest.py":
-        "62dc275e0c954900673c17c3bd0f86ddd281f43db38f1c10d7081bd9f343a106",
+        "4dedaed09613f61c5176bcfcf4f1871e395093a537d32872313e4f08356d2446",
 }
 # version 4 (2026-12-17); version 3 was cd2f8e9266f4ad4f40a44aed5659f0c8f5ef65d5436094ae9b552645c9933165
-FROZEN_SHA256 = "450dad6377090f44fd7fa66d9a62e82f7071b00cd83b737760375b6c1cdd864f"
+FROZEN_SHA256 = "3e7884079076a802915197d724cb45f5779b84892e5c187b5a0d75f9deb6fa07"
 UNIT = pytest.mark.headless_unit
 
 
