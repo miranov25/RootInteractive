@@ -1,4 +1,4 @@
-# Invariance tests of RootInteractive pages: catalogue and register crosswalk (PHASE_5_4 iteration 2a)
+# Invariance tests of RootInteractive pages: catalogue and register crosswalk (PHASE_5_4 iterations 2a, 2b)
 
 Claude10.RI, 2026-12-18. Combined implementation proposal v0.1 (MD5 `17842f3a…`), approved 6/6 on 2026-12-18
 (GPT42.RI consolidated approval, binding checklist items 1–7).
@@ -51,14 +51,15 @@ Claude10.RI, 2026-12-18. Combined implementation proposal v0.1 (MD5 `17842f3a…
 
 ## Register crosswalk
 
-Iteration 2 means 2a (tests, this commit) and then 2b (fixes). "Strict" means a strict expected failure with the
-item's exact signature until its fix.
+Iteration 2 means 2a (the tests) and then 2b (the fixes). In 2a each item of iteration 2 was a strict expected
+failure with its exact signature; in 2b the defect is fixed and the test is an ordinary passing test that names the
+defect if it comes back ("fixed in 2b").
 
 Owner: Claude10.RI unless named.
 
 | Item | Short | Test | Iteration | Disposition |
 |---|---|---|---|---|
-| Stage 1 A1 | NumPy int8 limits overflow | `test_a1_explicit_int8_limits_do_not_overflow` (register file) | 2 | strict |
+| Stage 1 A1 | NumPy int8 limits overflow | `test_a1_explicit_int8_limits_do_not_overflow` (register file) | 2 | fixed in 2b |
 | Stage 1 A2 | infinite step, span ±1e308, bins=1 | — | 3 | kept as registered (slider already disabled) |
 | Stage 1 A3 | invalid `missing` from JavaScript half-applied | — | 3 | kept as registered |
 | Stage 1 A4 | editor keeps old limits after a column change | — | 3 | kept as registered |
@@ -66,30 +67,30 @@ Owner: Claude10.RI unless named.
 | Stage 1 B2 | capability outcome record | `feature_taxonomy.py` (FILTER.invariance_missing planned) | 3 | record at closure |
 | Stage 1 B3 | stage 1b take-back logs | final packet | 3 | evidence |
 | Stage 1 C1–C4 | wording | — | 3 | wording |
-| Stage 2 item 1 | "" taken for no selection (select) | `test_s2_1_…_in_a_select`; D4 `test_d4_the_page_at_load_equals_the_reference` | 2 | strict (the multiSelect control case passes) |
-| Stage 2 item 2 | signed whitelist value lost | `test_s2_2_a_negative_raw_value_in_a_whitelist_is_kept` | 2 | strict; the sparse 2**30 allocation witness is measured with the fix in 2b |
-| Stage 2 item 3 | typed lists [1] / ['1'] share a column | `test_s2_3_…[int_first, text_first]` | 2 | strict (a named refusal is an accepted fix) |
-| Stage 2 item 4 | restricted select default | `test_s2_4_…` | 2 | strict |
-| Stage 2 item 5 | stale rows after a source revision | D4 `test_d4_a_replaced_table_is_followed` (Claude20's 0 → 33 case, reconstructed and labelled); `test_s2_5_a_query_follows_a_replaced_column` (control case, passes) | 2 | strict on D4; the source-reference rebinding witness (GPT43) is taken with the fix in 2b |
-| Stage 2 item 6 | phantom missing choice (author's inf) | `test_s2_6_no_choice_for_a_missing_value` | 2 | strict |
+| Stage 2 item 1 | "" taken for no selection (select) | `test_s2_1_…_in_a_select`; D4 `test_d4_the_page_at_load_equals_the_reference` | 2 | fixed in 2b (the multiSelect control case passed already) |
+| Stage 2 item 2 | signed whitelist value lost | `test_s2_2_a_negative_raw_value_in_a_whitelist_is_kept` | 2 | fixed in 2b: exact membership for raw values, no table indexed by the value (so no 2**30 allocation) |
+| Stage 2 item 3 | typed lists [1] / ['1'] share a column | `test_s2_3_…[int_first, text_first]` | 2 | fixed in 2b: own columns for typed lists; the values 1 and '1' in one list refused by name (`test_s2_3_two_values_with_the_same_text_are_refused_by_name`) |
+| Stage 2 item 4 | restricted select default | `test_s2_4_…` | 2 | fixed in 2b |
+| Stage 2 item 5 | stale rows after a source revision | D4 `test_d4_a_replaced_table_is_followed` (Claude20's 0 → 33 case, reconstructed and labelled); `test_s2_5_a_query_follows_a_replaced_column` (control case, passes) | 2 | fixed in 2b (a filter is counted only once its pass covers the table); the source-reference rebinding witness (GPT43) is still to be taken |
+| Stage 2 item 6 | phantom missing choice (author's inf) | `test_s2_6_no_choice_for_a_missing_value` | 2 | fixed in 2b |
 | Stage 2 item 7 | intersection-test helpers accept empty counts | — | 2b (test-side) | the helpers of `test_headless_phase5_4_intersection.py` get the strict checks of `invariance_compare.py` |
 | Stage 2 item 8 | numeric list encoding at build (7.1 s at 6M rows) | — | 2b if possible (Claude3's wish), else 3 | short matched 1M-row diagnostic |
 | Stage 2 item 9 | small-category list loop | — | 2b if possible, else 3 | list-loop diagnostic |
-| Stage 2 item 10 | query editor empty | `test_s2_10_the_query_editor_shows_the_active_query` | 2 | strict |
+| Stage 2 item 10 | query editor empty | `test_s2_10_the_query_editor_shows_the_active_query` | 2 | fixed in 2b |
 | Stage 2 item 11 | wording, receipts | — | 3 | documents |
 | Stage 3 item 1 | missing count stale after a marker change | `test_headless_phase5_4_consistency.py` (stage 4) | done in 4b | regression kept; S4-01 is the remaining cache case |
-| Stage 3 item 2 | "Is active" column | `test_s3_2_the_selection_table_has_no_is_active_column` | 2 | strict |
-| Stage 3 item 3 | lines in the first tab | D4 `test_d4_each_table_line_is_in_the_tab_of_its_own_controls` | 2 | strict |
+| Stage 3 item 2 | "Is active" column | `test_s3_2_the_selection_table_has_no_is_active_column` | 2 | fixed in 2b |
+| Stage 3 item 3 | lines in the first tab | D4 `test_d4_each_table_line_is_in_the_tab_of_its_own_controls` | 2 | fixed in 2b |
 | Stage 3 item 4 | null model ids cached | ids check of stage 4 | done in 4b | the association part goes with S4-03 |
 | Stage 3 item 5 | two equal-length tables, known answer | D4 sweeps of `other.a2` and "other table unchanged" in every sweep | 2a (test) | passes; the parent/child relation part goes with the D3 work in 2b |
 | Stage 3 item 6 | cache scans and invalidation | stage 4 tests | done in 4b | see S4-01 |
 | Stage 3 item 7 | truncated snapshot lists | — | 2b (test-side) | the stage 3 helpers adopt `invariance_compare` |
 | Stage 3 item 8 | longest numbers, layout | — | 3 | layout check |
-| S4-01 | shared column changed in place | `test_s4_01_…` | 2 | strict (basic mode; full mode finds it) |
-| S4-02 | short selection vector not found | `test_s4_02_…` | 2 | strict |
-| S4-03 | wrong model association | driver association check (lines and texts read by name); D4 fault 6 caught | 2 | detection in the tests now; the page-side validation is fixed in 2b |
-| S4-04 | stale unmarked line | `test_s4_04_…` | 2 | strict |
-| S4-05 | problem lost before the test ends | `test_s4_05_…` | 2 | strict |
+| S4-01 | shared column changed in place | `test_s4_01_…` | 2 | fixed in 2b; the 2a test did not share the array (assigning new data copies it): corrected in 2b |
+| S4-02 | short selection vector not found | `test_s4_02_…` | 2 | fixed in 2b |
+| S4-03 | wrong model association | driver association check (lines and texts read by name); D4 fault 6 caught | 2 | detection in the tests; the page-side validation of model types and pairings is still open (iteration 3 or 2c) |
+| S4-04 | stale unmarked line | `test_s4_04_…` | 2 | fixed in 2b |
+| S4-05 | problem lost before the test ends | `test_s4_05_…` | 2 | fixed in 2b |
 | S4-06 | stronger focused tests | this crosswalk; strict comparisons | 2 | in 2a and 2b |
 | S4-07 | redundant scans in basic | — | 3 | before the gate |
 | S4-08 | modes and exemptions | — | 2–3 | preflight |

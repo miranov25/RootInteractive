@@ -249,18 +249,38 @@ def _withLegendLine(widgetList, tableLines=()):
 
     pending = list(tableLines)
 
-    def legend():
+    def legend(lines):
         div = Div(text=LEGEND_TEXT, name="ri_legend", sizing_mode="stretch_width", margin=(2, 5, 0, 5),
                   stylesheets=[InlineStyleSheet(css=":host{line-height:16px;font-size:12px}")])
-        if not pending:
+        if not lines:
             return div
-        lines = list(pending)
-        pending.clear()
-        return row(lines + [div], sizing_mode="stretch_width")
+        return row(list(lines) + [div], sizing_mode="stretch_width")
+
+    def popups_of(line):
+        """PHASE_5_4 iteration 2b (stage 3 item 3): the popups of the controls of the line's own table, from the
+        statistics model the line carries (its tags)."""
+        st = next((t for t in line.tags if type(t).__name__ == "RIStatistics"), None)
+        if st is None or line.id not in st.table_lines:
+            return set()
+        t = st.table_lines.index(line.id)
+        return {st.popups[k] for k in range(len(st.control_tables)) if st.control_tables[k] == t and st.popups[k]}
+
     panels = [m for m in widgetList.select({"type": TabPanel})]
     if panels:
-        for panel in panels:
-            if list(panel.child.select({"type": PopupButton})):
-                panel.child = column([legend(), panel.child], sizing_mode="stretch_width")
+        withPopups = [p for p in panels if list(p.child.select({"type": PopupButton}))]
+        # each table line goes to the first tab that holds a control of its own table; a line whose controls are in
+        # no tab (laid out elsewhere) goes to the first tab with controls, as before
+        own = {id(p): [] for p in withPopups}
+        for line in pending:
+            ids = popups_of(line)
+            target = next((p for p in withPopups if any(b.id in ids for b in p.child.select({"type": PopupButton}))),
+                          withPopups[0] if withPopups else None)
+            if target is not None:
+                own[id(target)].append(line)
+        pending.clear()
+        for panel in withPopups:
+            panel.child = column([legend(own[id(panel)]), panel.child], sizing_mode="stretch_width")
         return widgetList
-    return column([legend(), widgetList], sizing_mode="stretch_width")
+    lines = list(pending)
+    pending.clear()
+    return column([legend(lines), widgetList], sizing_mode="stretch_width")

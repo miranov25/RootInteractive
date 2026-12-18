@@ -191,6 +191,15 @@ window.__riH = {
         out.push('the general check could not read ' + label + ': ' + (e && e.message ? e.message : String(e)));
       }
     }
+    // PHASE_5_4 iteration 2b (S4-05): a problem the statistics checks found during the step and a later refresh
+    // cleared is still a violation; the list is read once (emptied here). A test that puts a fault in on purpose empties
+    // it itself after taking the fault out.
+    const seen = globalThis.__RI_STATISTICS_SEEN;
+    if (seen != null && seen.length) {
+      const gone = seen.filter(p => !out.some(o => o.includes(p)));
+      if (gone.length) out.push('statistics check, found during the step and cleared before its end: ' + gone.slice(0, 3).join('; ') + (gone.length > 3 ? ' (and ' + (gone.length - 3) + ' more)' : ''));
+      globalThis.__RI_STATISTICS_SEEN = [];
+    }
     this.lastUnchecked = unchecked;
     return out;
   },

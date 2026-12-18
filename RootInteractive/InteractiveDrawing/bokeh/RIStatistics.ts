@@ -168,7 +168,7 @@ export class RIStatistics extends Model {
   // stage 4 (the stage 3 review, items 1 and 6): the missing counts per column array and rule; a column shared by
   // two controls is scanned once; a table's change forgets only that table's columns
   private _ri_missing?: WeakMap<any, MissingCounts>
-  private _ri_columns_of?: Map<any, Set<any>>
+  private _ri_columns_of?: Map<any, Map<string, any>>
   // the models found by their ids (null: not in the document)
   private _ri_m?: {filters: any[], popups: any[], texts: any[], lines: any[], intersections: any[], source: any}
   private _ri_reported?: string
@@ -220,11 +220,15 @@ export class RIStatistics extends Model {
       if (s == null || this._ri_sources!.has(s)) continue
       this._ri_sources!.add(s)
       const slot = () => { this.forget_columns(s); this.schedule() }
-      this.connect(s.change, slot)
-      const data = s.properties?.data
-      if (data != null) this.connect(data.change, slot)
-      if (s.streaming != null) this.connect(s.streaming, slot)
-      if (s.patching != null) this.connect(s.patching, slot)
+      // PHASE_5_4 iteration 2b (S4-01): also the tables it reads through (an alias table reads its source's columns):
+      // a change notified on the table that holds the arrays forgets the counts of the filter's own table
+      for (let m = s, depth = 0; m != null && depth < 8; m = m.source, depth++) {
+        this.connect(m.change, slot)
+        const data = m.properties?.data
+        if (data != null) this.connect(data.change, slot)
+        if (m.streaming != null) this.connect(m.streaming, slot)
+        if (m.patching != null) this.connect(m.patching, slot)
+      }
     }
   }
 
@@ -232,7 +236,7 @@ export class RIStatistics extends Model {
   private forget_columns(s: any): void {
     const columns = this._ri_columns_of!.get(s)
     if (columns == null) return
-    for (const col of columns) this._ri_missing!.delete(col)
+    for (const col of columns.values()) this._ri_missing!.delete(col)
     columns.clear()
   }
 
@@ -290,13 +294,21 @@ export class RIStatistics extends Model {
     const col = f.source?.get_column(f.field)
     if (col == null) return null
     if (fresh) return RIStatistics.count_missing(col, rule)
+    // PHASE_5_4 iteration 2b (S4-01): every table that reads a column array is registered with it on every use, not
+    // only by the table that counted it first: a change of any of them forgets the count (two tables reading one array
+    // changed in place, the second one notified, kept the old count). One array per field and table is held: a field's
+    // new array replaces the old one, which is forgotten (no old arrays kept alive)
+    let columns = this._ri_columns_of!.get(f.source)
+    if (columns == null) this._ri_columns_of!.set(f.source, columns = new Map())
+    const held = columns.get(f.field)
+    if (held !== col) {
+      if (held != null) this._ri_missing!.delete(held)
+      columns.set(f.field, col)
+    }
     let entry = this._ri_missing!.get(col)
     if (entry == null || entry.length !== col.length) {
       entry = {length: col.length, counts: new Map()}
       this._ri_missing!.set(col, entry)
-      let columns = this._ri_columns_of!.get(f.source)
-      if (columns == null) this._ri_columns_of!.set(f.source, columns = new Set())
-      columns.add(col)
     }
     let c = entry.counts.get(rule)
     if (c == null) {
@@ -373,14 +385,21 @@ export class RIStatistics extends Model {
       const counts: Int32Array | null = x.counts ?? null
       const r: Uint8Array | Int32Array | null = counts == null ? null
         : x._vectorize ? new Uint8Array(counts.buffer, counts.byteOffset, counts.length * 4) : counts
-      let selected = 0, sum_r = 0, ones = 0, vec_wrong = 0, vec_first = -1
+      let selected = 0, sum_r = 0, ones = 0, vec_wrong = 0, vec_first = -1, over = 0
       const one = this.only_here ? new Int32Array(words) : null
+      // PHASE_5_4 iteration 2b (S4-02): the representations must cover the table (padding past it is legal): a selection
+      // vector or counts shorter than the table were not seen before (a vector cut to half its length, no problem)
+      if (checking && (vec == null || vec.length < n))
+        problem(t, `shape: ${tname}: the selection vector has ${vec == null ? "no" : vec.length} values for ${n} rows`)
+      if (checking && r != null && r.length < n && x.old_values.some((p: any) => p != null))
+        problem(t, `shape: ${tname}: the counts cover ${r.length} of ${n} rows`)
       if (r == null) {
         selected = n
       } else {
         const m = Math.min(n, r.length)
         for (let i = 0; i < m; i++) {
           const c = r[i]
+          if (checking && c > x.filters.length) over++
           if (c === 0) selected++
           else {
             sum_r += c
@@ -417,6 +436,8 @@ export class RIStatistics extends Model {
         problem(t, `[1] rejections: ${tname}: the rows' counts add up to ${sum_r}, the filters reject ${rejected_sum}`)
       if (vec_wrong)
         problem(t, `[2] selection: ${tname}: ${vec_wrong} rows differ between the counts and the selection vector (first row ${vec_first})`)
+      if (over)
+        problem(t, `bounds: ${tname}: ${over} rows are rejected by more filters than the table has (${x.filters.length})`)
       let only_sum = 0, only_all = this.only_here
       for (let k = 0; k < filters.length; k++) {
         if (control_tables[k] !== t || filters[k] == null || sel[k] == null) { if (control_tables[k] === t) only_all = false; continue }
@@ -476,7 +497,12 @@ export class RIStatistics extends Model {
       RIStatistics.set_text(texts[k], RIStatistics.title_text(sel[k]!, miss[k], !filters[k].active))
     }
     for (let t = 0; t < intersections.length; t++) {
-      if (table_sel[t] == null) continue
+      if (table_sel[t] == null) {
+        // PHASE_5_4 iteration 2b (S4-04): a table that cannot be counted (its intersection is not in the page, its
+        // length is unknown) shows that, marked; its old count is never left standing
+        RIStatistics.set_text(lines[t], `\u26a0 ${this.table_names[t]}: not available`)
+        continue
+      }
       RIStatistics.set_text(lines[t], (bad_tables.has(t) ? "\u26a0 " : "") +
                             `${this.table_names[t]}: ${grouped(table_sel[t]!)} / ${grouped(table_all[t]!)} selected`)
     }
@@ -523,5 +549,12 @@ export class RIStatistics extends Model {
     const g = globalThis as any
     if (problems.length) g.__RI_STATISTICS_PROBLEMS = problems
     else if (g.__RI_STATISTICS_PROBLEMS != null) g.__RI_STATISTICS_PROBLEMS = []
+    // PHASE_5_4 iteration 2b (S4-05): every problem found is also kept until someone reads it (the test harness does,
+    // after each step), so a problem that a later refresh clears is not lost; a test that puts a fault in on purpose
+    // empties this list itself after taking the fault out (its acknowledgement). At most 50 are kept.
+    if (problems.length) {
+      const seen: string[] = g.__RI_STATISTICS_SEEN ?? (g.__RI_STATISTICS_SEEN = [])
+      for (const p of problems) if (seen.length < 50 && !seen.includes(p)) seen.push(p)
+    }
   }
 }

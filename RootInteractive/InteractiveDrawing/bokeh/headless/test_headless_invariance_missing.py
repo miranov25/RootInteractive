@@ -394,7 +394,7 @@ def test_d4_real_clicks_on_a_popup_and_keys_on_a_slider(d4):
     """A real mouse click on the popup button of t2 and on its menu item ¬−∅, and the arrow key pressed 8 times on the
     lower handle of the range a (8 steps of 0.125: from 3.0 to 4.0): the page then equals the reference, as when the
     states are set through the models."""
-    t2, a = M.BY_NAME["t2"], M.BY_NAME["a"]
+    t2 = M.BY_NAME["t2"]
     with d4.page.case("real input") as page:
         states = d4.background("combined", t2)
         page.choose("popup", "t2", "¬−∅")
@@ -473,7 +473,6 @@ def _encode(page, frame, codes_at_load) -> dict:
 
 
 @browser
-@pytest.mark.xfail(strict=True, raises=drv.KnownDefect, reason="stage 2 review item 5 (P0), Claude20's witness")
 def test_d4_a_replaced_table_is_followed(d4):
     """Approval 3.2 and register stage 2 item 5: the main table replaced through its data, in the sequence N, N' (the
     same length, other values), 33 rows, 0 rows, 33 rows again (Claude20's case, reconstructed from his description:
@@ -492,10 +491,6 @@ def test_d4_a_replaced_table_is_followed(d4):
                                                      "other": base["other"]}),
              ("N", base)]
     bad, extra_after_empty = {}, {}
-    # what the defect leaves at the end: the broken intersection makes the restore's settle fail on the self-check,
-    # the arrays differ from the load, and the page wrote its check failures to the console
-    explains = [r"^array ri:", r"^array hist:", r"^page error: .*RIStatistics check failed",
-                r"^the restore failed: .*RI invariant violated: statistics check"]
     with page.case("replacement") as p:
         states = d4.background("combined", M.BY_NAME["d"])
         emptied = False
@@ -523,15 +518,13 @@ def test_d4_a_replaced_table_is_followed(d4):
                 if emptied and np.setdiff1d(want, got).size == 0 and np.setdiff1d(got, want).size:
                     extra_after_empty[label] = int(np.setdiff1d(got, want).size)
             emptied = emptied or len(t["main"]) == 0
-        drv.known_defect(bool(bad) and set(bad) == set(extra_after_empty) and set(bad) <= {"33 again (Claude20, reconstructed)", "N"},
-                         S2_5_D4 + f"; here extra rows after the emptied table grew again: {extra_after_empty}",
-                         explains)
+        drv.regression(bool(extra_after_empty), S2_5_D4 + f"; here extra rows after the emptied table grew again: "
+                       f"{extra_after_empty}")
         assert not bad, f"problems in {len(bad)} steps: " + "; ".join(f"{k}: {v[:2]}" for k, v in bad.items())
 
 
 # ============================================================================================== registered defects
 @browser
-@pytest.mark.xfail(strict=True, raises=drv.KnownDefect, reason=S2_1)
 def test_d4_the_page_at_load_equals_the_reference(d4):
     """The page as it opens: every control in its default state (+∅; on for the bit mask and the query) at its value at
     load; the rows of both tables, the histograms and the statistics equal the reference. Today the select t1 starts
@@ -549,7 +542,7 @@ def test_d4_the_page_at_load_equals_the_reference(d4):
         t1 = d4.t["main"]["t1"].to_numpy()
         empty_rows = d4.t["main"]["rid"].to_numpy()[np.array([x == "" for x in t1.tolist()])]
         lost = np.setdiff1d(want, got)
-        drv.known_defect(values["t1"] == "" and lost.size and np.isin(lost, empty_rows).all()
+        drv.regression(values["t1"] == "" and lost.size and np.isin(lost, empty_rows).all()
                          and np.setdiff1d(got, want).size == 0,
                          S2_1 + f"; here {lost.size} rows lost, all with t1 = \"\"")
         C.same_rows(got, want, "at load, main")
@@ -572,13 +565,12 @@ TABS_JS = r"""() => {
 
 
 @browser
-@pytest.mark.xfail(strict=True, raises=drv.KnownDefect, reason=S3_3)
 def test_d4_each_table_line_is_in_the_tab_of_its_own_controls(d4):
     """Stage 3 item 3: the line of a table is shown in the tab that holds its controls: main in 'Main table', other in
     'Other table' (D4's widget layout)."""
     with d4.page.case("lines in tabs") as p:
         got = p.pg.evaluate(TABS_JS)
-        drv.known_defect(got["line_other"] == ["Main table"] and got["popup_other"] == ["Other table"],
+        drv.regression(got["line_other"] == ["Main table"] and got["popup_other"] == ["Other table"],
                          S3_3 + f"; here {got}")
         assert got["line_main"] == got["popup_a"] and got["line_other"] == got["popup_other"], got
 

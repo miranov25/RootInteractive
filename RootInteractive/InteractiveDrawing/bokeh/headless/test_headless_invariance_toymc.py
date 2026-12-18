@@ -768,6 +768,9 @@ def test_j18_a_text_query_on_a_join_selects_its_rows(d3_query):
     expected = H.counts([pt], [nbins], [(lo, hi)], mask=keep)
     with page.case("J18", allowed_errors=J18_ALLOWED):
         field = page.pg.locator("textarea").first
+        # PHASE_5_4 iteration 2b (stage 2 item 10): the editor shows its active query at load ("return true"), no
+        # longer an empty field; it is set back to what it held
+        at_load = field.input_value()
         try:
             field.click()
             field.fill("return trk_pt > 1 && coll_vz > 0")
@@ -783,9 +786,9 @@ def test_j18_a_text_query_on_a_join_selects_its_rows(d3_query):
             assert "ri-problem" not in mine[0][2], f"J18: the field is red: {mine[0][1]!r}"
             drv.same_values(got, expected, "J18 hTrkPt under the query on TrkJ")
         finally:
-            # the field is not a control of the module's list: emptied again with the real keys, as at load, so that
-            # the end of the test, which reads every control back (group 8), finds the page as it was
-            field.fill("")
+            # the field is not a control of the module's list: set back with the real keys to its text at load, so
+            # that the end of the test, which reads every control back (group 8), finds the page as it was
+            field.fill(at_load)
             field.press("Enter")
             page.waited("J18 the field emptied again")
 

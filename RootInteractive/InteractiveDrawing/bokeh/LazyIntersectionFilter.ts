@@ -124,6 +124,7 @@ export class LazyIntersectionFilter extends RIFilter {
   // PHASE_5_4 stage 2 (W1, 7.4): the number of rows the counts were made for; when the table's length changes they
   // are made again from every filter
   counted_rows: number | null
+  pending_filters: number = 0      // filters not counted yet: their pass does not cover the table (iteration 2b)
 
   initialize(){
     super.initialize()
@@ -213,6 +214,11 @@ export class LazyIntersectionFilter extends RIFilter {
     if(rebuilt){
       this.rebuild(n!)
     }
+    // PHASE_5_4 iteration 2b (stage 2 item 5, Claude20's case): a filter whose pass does not cover the table's rows has
+    // not seen the table's new length yet (its own change comes later); it is counted then, not now with a pass of
+    // another table
+    const words_expected = n == null ? null : Math.ceil(n / 32)
+    const pending: number[] = []
     for(const x of this.changed){
       const f = filters[x]
       let effective: Int32Array | null = null
@@ -223,6 +229,12 @@ export class LazyIntersectionFilter extends RIFilter {
           values_bits = pack_booleans(f.v_compute(), null)
         }
         effective = f.invert ? complement(values_bits) : values_bits
+      }
+      // (a text query's vector may hold one word more than the table needs: floor(n/32) + 1, PHASE_5 WG-D3)
+      if(effective != null && words_expected != null &&
+         (effective.length < words_expected || effective.length > words_expected + 1)){
+        pending.push(x)
+        continue
       }
       const old = this.old_values[x] ?? null
       if(old == null && effective == null){
@@ -238,6 +250,10 @@ export class LazyIntersectionFilter extends RIFilter {
       this.old_values[x] = effective; // PHASE_5 Batch 1 v0.2 (review C2): the filter's array is kept, never written
     }
     this.changed.clear()
+    for(const x of pending){
+      this.changed.add(x)
+    }
+    this.pending_filters = pending.length
     // counts made again for a new length: the selection changed, whatever the filters say
     this._changed_values ||= rebuilt
   }
@@ -274,7 +290,7 @@ export class LazyIntersectionFilter extends RIFilter {
       }
     }
     this.cached_vector = new_vector
-    this.changed_booleans = false
+    this.changed_booleans = this.pending_filters > 0      // read again until every filter has been counted
     return new_vector
   }
 
@@ -310,7 +326,7 @@ export class LazyIntersectionFilter extends RIFilter {
       }
     }    
     this.cached_indices = indicesAll
-    this.changed_indices = false
+    this.changed_indices = this.pending_filters > 0
     return indicesAll
   }
 }

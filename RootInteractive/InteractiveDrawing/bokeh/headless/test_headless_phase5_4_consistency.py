@@ -86,7 +86,11 @@ FAULT_JS = _wrap(r"""
   const global_problems = (window.__RI_STATISTICS_PROBLEMS || []).slice();
   undo();
   await refresh();
-  return {before, during, line, global_problems, where, after: st.ri_problems.slice(),
+  // iteration 2b (S4-05): the fault was put in on purpose and found: acknowledged here, so the harness's check of the
+  // problems seen during the step judges only what this test did not expect
+  const acknowledged = (window.__RI_STATISTICS_SEEN || []).slice();
+  window.__RI_STATISTICS_SEEN = [];
+  return {before, during, line, global_problems, where, after: st.ri_problems.slice(), acknowledged,
           line_after: named('ri_table_line:main').text, runs: st.check_runs - runs0, n};""")
 
 

@@ -110,11 +110,20 @@ export class MultiSelectFilter extends RIFilter {
     const mask = this.mask
     let sel: (x: number) => boolean
     if (how == "whitelist") {
-      const codes = selected.map((a: string) => mapping[a]).filter((c: number) => c != null && c >= 0)
-      const top = codes.length ? Math.max(...codes) : -1
-      const lut = new Uint8Array(top + 1)
-      for (const c of codes) lut[c] = 1
-      sel = (x: number) => x >= 0 && x <= top && lut[x] === 1
+      const codes = selected.map((a: string) => mapping[a]).filter((c: number) => c != null)
+      if (missing_code == null) {
+        // PHASE_5_4 iteration 2b (stage 2 item 2): raw values (a bit-mask control): every integer is valid, signed or
+        // sparse: exact membership, no table indexed by the value (selecting -1 kept no row; 2**30 asked for 1 GiB)
+        const set = new Set<number>(codes)
+        sel = (x: number) => set.has(x)
+      } else {
+        // codes of a list control: 0 .. entries - 1
+        const dense = codes.filter((c: number) => c >= 0)
+        const top = dense.length ? Math.max(...dense) : -1
+        const lut = new Uint8Array(top + 1)
+        for (const c of dense) lut[c] = 1
+        sel = (x: number) => x >= 0 && x <= top && lut[x] === 1
+      }
     } else {
       const m = selected.map((a: string) => mapping[a]).reduce((acc: number, cur: number) => acc | cur, 0) & mask
       if (how == "any") sel = (x: number) => (x & m) != 0

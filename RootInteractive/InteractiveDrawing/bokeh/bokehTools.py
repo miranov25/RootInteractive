@@ -1531,7 +1531,8 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                 TableColumn(title="Field", field="field"),
                 TableColumn(title="Widget type", field="type"),
                 TableColumn(title="Value", field="value"),
-                TableColumn(title="Is active", field="active"),
+                # PHASE_5_4 iteration 2b (stage 3 item 2): no column "Is active": the column State shows the popup's
+                # live state (the data field "active" stays, for the code that reads it)
                 # PHASE_5_4 stage 3 (8.3): the name, the popup's state and the exact numbers of each control; one row
                 # "all controls" per table
                 TableColumn(title="Control", field="control"),
@@ -1836,6 +1837,9 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
             # selection stayed, and the next query logged a TypeError.
             queryParameters = {j: paramDict[j]["value"] for j in paramDict}
             queryText = optionWidget.get("value", "return true")
+            # PHASE_5_4 iteration 2b (stage 2 item 10): the editor shows the query that is active (it was empty)
+            if not localWidget.value:
+                localWidget.value = queryText
             transform = CustomJSNAryFunction(parameters=queryParameters, fields=[], func=queryText if queryText.strip() else "return true")
             localWidget.js_on_change("value", CustomJS(args={"mapper":transform}, code="""
                 mapper.func = this.value.trim() === "" ? "return true" : this.value
@@ -2752,6 +2756,9 @@ def sliderLimits(df, params: list, kind: str = "range", **kwargs):
         start, end = params[1], params[2]
         if not (_isNumber(start) and _isNumber(end) and math.isfinite(start) and math.isfinite(end)):
             raise ValueError(f"{who}: the explicit limits {start!r}, {end!r} must be finite numbers")
+        # PHASE_5_4 iteration 2b (register A1): NumPy numbers are made Python floats first; subtracted in their own
+        # type (int8 -128 .. 127) the difference overflowed into a reversed range or a negative step
+        start, end = float(start), float(end)
         if start > end:
             raise ValueError(f"{who}: the explicit limits {start!r}, {end!r} are reversed")
         if len(params) > 3 and not (_isNumber(params[3]) and math.isfinite(params[3]) and params[3] > 0):
@@ -2922,7 +2929,25 @@ def _listEncoding(values, authorList=None):
         except TypeError:                       # mixed types: by their text
             entries = sorted(present, key=str)
     else:
-        entries = list(dict.fromkeys(authorList))
+        # PHASE_5_4 iteration 2b (stage 2 item 6): a missing value in the author's list (None, NaN, +-inf) is no entry:
+        # its rows are the missing rows of the popup's states, never a choice; the texts 'inf', 'nan', 'None', '' stay
+        def _isMissingEntry(e):
+            return e is None or (isinstance(e, (float, np.floating)) and not np.isfinite(e))
+        dropped = [e for e in authorList if _isMissingEntry(e)]
+        if dropped:
+            logging.getLogger(__name__).info("list control on column %r: %r in the author's list are missing values, "
+                                             "not entries; their rows are selected by the popup's states",
+                                             getattr(values, "name", None), dropped)
+        entries = [e for e in dict.fromkeys(authorList) if not _isMissingEntry(e)]
+    # PHASE_5_4 iteration 2b (stage 2 item 3): an entry is chosen by its text; two different values with the same text
+    # (the number 1 and the text '1') could not be told apart: refused by name
+    texts = {}
+    for e in entries:
+        t = str(e)
+        if t in texts and texts[t] is not e and type(texts[t]) is not type(e):
+            raise ValueError(f"list control on column {getattr(values, 'name', None)!r}: the values {texts[t]!r} and "
+                             f"{e!r} are both shown as {t!r} and cannot be told apart; give one list of one type")
+        texts[t] = e
     codes = np.full(len(a), -2, dtype=np.int32)
     if len(entries):
         pos = pd.Index(entries, dtype=object).get_indexer(pd.Index(a.tolist(), dtype=object))
@@ -3157,7 +3182,9 @@ def _listColumnName(column: str, authorList) -> str:
     if authorList is None:
         return column + ".factor()"
     import hashlib
-    key = hashlib.sha1(repr([str(x) for x in authorList]).encode()).hexdigest()[:8]
+    # PHASE_5_4 iteration 2b (stage 2 item 3): the type of each choice is part of the key: [1] and ['1'] select other
+    # rows and must not share (and overwrite) one column
+    key = hashlib.sha1(repr([(type(x).__name__, str(x)) for x in authorList]).encode()).hexdigest()[:8]
     return f"{column}.factor({key})"
 
 
@@ -3186,7 +3213,10 @@ def makeBokehSelectWidget(df: pd.DataFrame, params: list, paramDict: dict, defau
                              f"{len(labels)} entries")
         value = labels[default]
     elif default is None:
-        value = labels[0] if labels else ""
+        # PHASE_5_4 iteration 2b (stage 2 item 4): with the author's list, the first entry that the column holds (as
+        # before stage 2b); the first entry when none is present
+        present = [k for k in range(len(labels)) if (codes == k).any()] if authorList is not None else []
+        value = labels[present[0]] if present else (labels[0] if labels else "")
     elif str(default) in labels:
         value = str(default)
     elif str(default) == "nan" and miss.any():
@@ -3199,11 +3229,15 @@ def makeBokehSelectWidget(df: pd.DataFrame, params: list, paramDict: dict, defau
     widget_local = Select(title=params[0], value=value, options=labels, sizing_mode="stretch_width")
     mapping = {label: i for i, label in enumerate(labels)}
     field = _listColumnName(params[0], authorList)
-    filterLocal = MultiSelectFilter(selected=[value] if value != "" else [], field=field, how="whitelist",
+    # PHASE_5_4 iteration 2b (stage 2 item 1): the empty text "" is an entry like any other; a select selects nothing
+    # only when its value is not one of its entries (a column without entries, or the old "nan" default)
+    filterLocal = MultiSelectFilter(selected=[value] if value in mapping else [], field=field, how="whitelist",
                                     mapping=mapping, missing_code=-1)
     filterLocal._ri_only_missing = onlyMissing
     widget_local.js_on_change("value", CustomJS(args={"target": filterLocal}, code="""
-        target.selected = this.value === "" ? [] : [this.value]
+        const m = target.mapping
+        const known = m instanceof Map ? m.has(this.value) : Object.prototype.hasOwnProperty.call(m, this.value)
+        target.selected = known ? [this.value] : []
     """))
     newColumn = {"name": field, "type": "server_derived_column", "value": codes}
     return widget_local, filterLocal, newColumn
