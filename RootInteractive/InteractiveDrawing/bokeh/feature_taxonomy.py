@@ -396,6 +396,20 @@ FEATURE_TAXONOMY = {
         "layer": "integration",
         "proof": "headless/test_headless_phase5_4_consistency.py",
     },
+    # PHASE_5_4 iteration 2a: the invariance page D4 and the register tests (tests first; status planned until 2b)
+    "FILTER.invariance_missing": {
+        "name": "Invariance tests of the missing values and popups",
+        "description": "Page D4 (20,011 rows, one control of each kind with its popup, two tables of the same length): "
+                       "every popup state in the isolated and the combined mode against a numpy reference (row ids, "
+                       "histograms, profile, title numbers, table lines, selection table) and against itself (the "
+                       "partition and the missing algebra, row by row and bin by bin; restore); a replaced table; real "
+                       "clicks and keys (PHASE_5_4 iteration 2a)",
+        "priority": "P0",
+        "status": "planned",
+        "backends": ["browser"],
+        "layer": "invariance",
+        "proof": "headless/test_headless_invariance_missing.py",
+    },
     "FILTER.intersection": {
         "name": "Filter intersection",
         "description": "Intersection of several filters on one table (LazyIntersectionFilter): filters inverted from "

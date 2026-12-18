@@ -53,6 +53,9 @@ Build a page yourself (the tests build it the same way, in a child process):
     python -m RootInteractive.InteractiveDrawing.bokeh.headless.dashboards.invariance_dashboards toymc \\
         --collisions 9200 --output /tmp/invariance_toymc.html
 
+    python -m RootInteractive.InteractiveDrawing.bokeh.headless.dashboards.invariance_dashboards missing \\
+        --rows 20011 --output /tmp/invariance_missing.html     # D4, PHASE_5_4 (invariance_missing.py)
+
 It writes the page and, next to it, <page>.manifest.json: the table's checksum, the page's checksum, the versions.
 """
 from __future__ import annotations
@@ -339,8 +342,14 @@ def main(argv=None) -> int:
     m.add_argument("--seed", type=int, default=TOYMC_SEED)
     m.add_argument("--text-query", action="store_true", help="the small page of test J18: text queries on joins")
     m.add_argument("--output", required=True)
+    d4 = sub.add_parser("missing", help="D4 (PHASE_5_4): missing values and popups, one control of each kind")
+    d4.add_argument("--rows", type=int, default=20_011)
+    d4.add_argument("--output", required=True)
     a = ap.parse_args(argv)
-    if a.dashboard == "toymc":
+    if a.dashboard == "missing":
+        from . import invariance_missing
+        m = invariance_missing.build_page(Path(a.output), a.rows)
+    elif a.dashboard == "toymc":
         m = build_toymc_page(Path(a.output), a.collisions, a.seed, text_query=a.text_query)
     else:
         m = build_template_page(Path(a.output), a.rows, weights=(a.dashboard == "weights"))

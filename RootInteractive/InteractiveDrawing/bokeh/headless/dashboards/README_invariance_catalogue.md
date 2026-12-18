@@ -1,0 +1,110 @@
+# Invariance tests of RootInteractive pages: catalogue and register crosswalk (PHASE_5_4 iteration 2a)
+
+Claude10.RI, 2026-12-18. Combined implementation proposal v0.1 (MD5 `17842f3a…`), approved 6/6 on 2026-12-18
+(GPT42.RI consolidated approval, binding checklist items 1–7).
+
+## In plain words
+
+- An **invariant** is a statement that must hold on any data, checked on the page itself. For example, for one
+  control with the others fixed: inside without missing + outside without missing + only missing = off, row by row
+  and bin by bin.
+- An invariant cannot see a result that is wrong in the same way in every state. So the D4 tests also compare every
+  state with an **independent reference**: numpy on the original typed data and the requested settings.
+- A check is reported as **pass**, **fail**, **trivial** (a part is empty, so nothing is proven) or **not
+  applicable** (the rule does not apply, for example monotony with signed weights). A required check that did not run
+  fails.
+- The first proposal's probe run on four example pages (Claude3.RI) gave **42** checks, not 46. Five of them were
+  histogram checks on a page without histograms. That run was exploratory evidence, not 42 independent scientific
+  validations.
+
+## The nine families
+
+| Family | Statements | Where tested now | Deferred, and why |
+|---|---|---|---|
+| S, selection | S1 off keeps all; S2 partition; S3 missing algebra; S4 AND of filters per table; S5 order of cuts; S6 restore; S7 narrower cut is a subset; S8 equivalent controls | D4: S1–S4, S6, S7 in every popup state, isolated and combined (`test_headless_invariance_missing.py`); S5, S8 in D1 (T06, T07, T09, T10) | — |
+| F, figures add up | F1 partition of counts, weighted sums, profile entries; F2 facets and groups; F3 projections; F4 several Y | D4: F1 (counts, nonnegative and signed weights, rows by id, profile entries); F3 in D1 (T12, T13) | F2, F4: compiled pages, PHASE_3 (Claude3.RI / Claude20.RI) |
+| B, binning | B1 total conserved; B2 merging; B3 edges fixed | D4: B1, B3 and the number of bins really changing; B2 in D1 (T11) | — |
+| A, alias arithmetic | A+B = B+A and others, on bounded domains | D1 (T01–T05, T15, T16) | no new case in 2a; a derived-column revision case only if the closing register needs one |
+| W, weights | weight 1, weight c, indicator weight | D2; D4 adds a signed-weight counterexample to monotony | — |
+| J, joins | a child follows its parent's cut | D3 (J01–J11) | popup states on a joined page: the D3 page has no RootInteractive controls (its sliders are the generator's own); planned with the stage 3 item 3/5 work in 2b |
+| R, representation | R3 row order; R4 a replaced table | D4: a table replaced (N, N′, 33, 0, 33, N) | R1/R2 compression: existing compression tests and PHASE_5_5 |
+| C, counters | C1 line; C2 title; C3 missing; C4 the full self-check | D4: in every state, the title texts, the lines and the selection table against the reference, with the full self-check on | — |
+| K, compiler | K1 compile twice; K2 style changes; K3 dfdraw reference | — | PHASE_3 compiled invariance group (Claude3.RI / Claude20.RI) |
+
+## Page D4 and the tools
+
+- `invariance_missing.py` holds the page, its data and the reference:
+  - 20,011 rows, so the last 32-row word holds 11 rows;
+  - a stable row id `rid` and hand-built witness rows;
+  - one control of each kind: range, slider, spinner pair, select, multiSelect, bit mask and text query, plus a range
+    on a second table of the same length.
+- `invariance_compare.py` holds the strict comparisons. Shapes are checked first; rows are compared as sets of ids;
+  the four result kinds are recorded in a ledger.
+- `invariance_sweep.py` holds the sweep of one control's popup states. The tests and the command share it.
+- `ri_invariance_check.py` is the command for any page with statistics (decision D-1 a: a test tool, nothing shipped
+  in the pages). Exit codes: 0 nothing failed, 1 a failure, 2 nothing could be checked.
+- The driver (`invariance_driver.py`) has new pieces:
+  - the control kinds `popup` and `vslider`;
+  - `riRead`, which reads every table, line, control and association through the statistics model, and lines and
+    texts by their own names;
+  - restore checks that include the popups.
+
+## Register crosswalk
+
+Iteration 2 means 2a (tests, this commit) and then 2b (fixes). "Strict" means a strict expected failure with the
+item's exact signature until its fix.
+
+Owner: Claude10.RI unless named.
+
+| Item | Short | Test | Iteration | Disposition |
+|---|---|---|---|---|
+| Stage 1 A1 | NumPy int8 limits overflow | `test_a1_explicit_int8_limits_do_not_overflow` (register file) | 2 | strict |
+| Stage 1 A2 | infinite step, span ±1e308, bins=1 | — | 3 | kept as registered (slider already disabled) |
+| Stage 1 A3 | invalid `missing` from JavaScript half-applied | — | 3 | kept as registered |
+| Stage 1 A4 | editor keeps old limits after a column change | — | 3 | kept as registered |
+| Stage 1 B1 | the one speed gate | final gate | 3 | unchanged |
+| Stage 1 B2 | capability outcome record | `feature_taxonomy.py` (FILTER.invariance_missing planned) | 3 | record at closure |
+| Stage 1 B3 | stage 1b take-back logs | final packet | 3 | evidence |
+| Stage 1 C1–C4 | wording | — | 3 | wording |
+| Stage 2 item 1 | "" taken for no selection (select) | `test_s2_1_…_in_a_select`; D4 `test_d4_the_page_at_load_equals_the_reference` | 2 | strict (the multiSelect control case passes) |
+| Stage 2 item 2 | signed whitelist value lost | `test_s2_2_a_negative_raw_value_in_a_whitelist_is_kept` | 2 | strict; the sparse 2**30 allocation witness is measured with the fix in 2b |
+| Stage 2 item 3 | typed lists [1] / ['1'] share a column | `test_s2_3_…[int_first, text_first]` | 2 | strict (a named refusal is an accepted fix) |
+| Stage 2 item 4 | restricted select default | `test_s2_4_…` | 2 | strict |
+| Stage 2 item 5 | stale rows after a source revision | D4 `test_d4_a_replaced_table_is_followed` (Claude20's 0 → 33 case, reconstructed and labelled); `test_s2_5_a_query_follows_a_replaced_column` (control case, passes) | 2 | strict on D4; the source-reference rebinding witness (GPT43) is taken with the fix in 2b |
+| Stage 2 item 6 | phantom missing choice (author's inf) | `test_s2_6_no_choice_for_a_missing_value` | 2 | strict |
+| Stage 2 item 7 | intersection-test helpers accept empty counts | — | 2b (test-side) | the helpers of `test_headless_phase5_4_intersection.py` get the strict checks of `invariance_compare.py` |
+| Stage 2 item 8 | numeric list encoding at build (7.1 s at 6M rows) | — | 2b if possible (Claude3's wish), else 3 | short matched 1M-row diagnostic |
+| Stage 2 item 9 | small-category list loop | — | 2b if possible, else 3 | list-loop diagnostic |
+| Stage 2 item 10 | query editor empty | `test_s2_10_the_query_editor_shows_the_active_query` | 2 | strict |
+| Stage 2 item 11 | wording, receipts | — | 3 | documents |
+| Stage 3 item 1 | missing count stale after a marker change | `test_headless_phase5_4_consistency.py` (stage 4) | done in 4b | regression kept; S4-01 is the remaining cache case |
+| Stage 3 item 2 | "Is active" column | `test_s3_2_the_selection_table_has_no_is_active_column` | 2 | strict |
+| Stage 3 item 3 | lines in the first tab | D4 `test_d4_each_table_line_is_in_the_tab_of_its_own_controls` | 2 | strict |
+| Stage 3 item 4 | null model ids cached | ids check of stage 4 | done in 4b | the association part goes with S4-03 |
+| Stage 3 item 5 | two equal-length tables, known answer | D4 sweeps of `other.a2` and "other table unchanged" in every sweep | 2a (test) | passes; the parent/child relation part goes with the D3 work in 2b |
+| Stage 3 item 6 | cache scans and invalidation | stage 4 tests | done in 4b | see S4-01 |
+| Stage 3 item 7 | truncated snapshot lists | — | 2b (test-side) | the stage 3 helpers adopt `invariance_compare` |
+| Stage 3 item 8 | longest numbers, layout | — | 3 | layout check |
+| S4-01 | shared column changed in place | `test_s4_01_…` | 2 | strict (basic mode; full mode finds it) |
+| S4-02 | short selection vector not found | `test_s4_02_…` | 2 | strict |
+| S4-03 | wrong model association | driver association check (lines and texts read by name); D4 fault 6 caught | 2 | detection in the tests now; the page-side validation is fixed in 2b |
+| S4-04 | stale unmarked line | `test_s4_04_…` | 2 | strict |
+| S4-05 | problem lost before the test ends | `test_s4_05_…` | 2 | strict |
+| S4-06 | stronger focused tests | this crosswalk; strict comparisons | 2 | in 2a and 2b |
+| S4-07 | redundant scans in basic | — | 3 | before the gate |
+| S4-08 | modes and exemptions | — | 2–3 | preflight |
+| S4-09 | documentation | — | 3 | documents |
+
+## Faults put into the page (approval 3.3)
+
+Each fault is put into the open D4 page and must be caught in the isolated and in the combined mode where it applies.
+The `test_d4_a_fault_put_into_the_page_is_caught` cases are:
+1. an outside range loses a row;
+2. "remove missing" keeps a missing row;
+3. a negated list drops a row;
+4. a histogram loses an entry;
+5. a histogram has a wrong edge;
+6. lines are attached to the wrong tables;
+7. a bin slider is not connected.
+
+All seven are caught. The same classes are taken back in the code with the fixes in 2b (take-back log).
