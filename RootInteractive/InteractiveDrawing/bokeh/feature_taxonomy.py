@@ -374,6 +374,18 @@ FEATURE_TAXONOMY = {
         "layer": "integration",
         "proof": "headless/test_headless_phase5_4_list_rule.py",
     },
+    # PHASE_5_4 stage 3a: the statistics, planned until stage 3b shows them
+    "FILTER.statistics": {
+        "name": "Selection statistics",
+        "description": "How many rows each control and each table keeps: one line per table with controls of its own, "
+                       "the numbers on each control's title row, the selection table's Missing, Selected, Rejected and "
+                       "Only here; the option controlCounts (PHASE_5_4 stage 3)",
+        "priority": "P1",
+        "backends": ["node", "browser"],
+        "layer": "integration",
+        "proof": None,
+        "planned": True,
+    },
     "FILTER.intersection": {
         "name": "Filter intersection",
         "description": "Intersection of several filters on one table (LazyIntersectionFilter): filters inverted from "
