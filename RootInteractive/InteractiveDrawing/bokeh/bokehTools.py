@@ -1277,6 +1277,10 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
     controlCounts = options.get("controlCounts", True)
     if not isinstance(controlCounts, (bool, np.bool_)):
         raise ValueError(f"the page-wide option controlCounts={controlCounts!r} must be True or False")
+    # PHASE_5_4 stage 4: the self-consistency checks of the statistics ("basic" by default; "full" for debugging)
+    statisticsCheck = options.get("statisticsCheck", STATISTICS_CHECK_DEFAULT)
+    if statisticsCheck not in STATISTICS_CHECK_MODES:
+        raise ValueError(f"the page-wide option statisticsCheck={statisticsCheck!r} must be one of {STATISTICS_CHECK_MODES}")
     if pageMissing not in ("include", "reject"):
         raise ValueError(f"the page-wide option missing={pageMissing!r} is not one of 'include', 'reject'")
     if query is not None:
@@ -2474,7 +2478,10 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                 else:
                     iWidget["filter"].source = cdsOrig    
                 intersectionFilter.filters.append(iWidget["filter"])
-        if len(intersectionFilter.filters) > 0:
+        # PHASE_5_4 stage 4: the statistics count a table only when its intersection is part of the page (a figure or a
+        # histogram of the table uses it); else no model id would name it (found by the checks on a joined page)
+        onPage = len(intersectionFilter.filters) > 0 and (bool(histoList) or bool(cdsSel))
+        if onPage:
             tableIntersections[iName] = intersectionFilter
         if cdsSel is not None:
             for iFilter, iCdsSel in cdsSel.items():
@@ -2562,7 +2569,7 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
         i.source = selectionCDS
         i.view = CDSView()
     _makeStatistics(widgetDict, tableIntersections, controlCounts, selectionCDS if selectionTables else None,
-                    tableRows if selectionTables else {}, selectionTables, plotDict)
+                    tableRows if selectionTables else {}, selectionTables, plotDict, statisticsCheck)
     if isinstance(options['layout'], list) or isinstance(options['layout'], dict):
         pAll = processBokehLayoutArray(options['layout'], plotArray, plotDict)
     if options['doDraw']:
@@ -2571,7 +2578,8 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
     return pAll, makeCdsSel(cdsDict, paramDict, cds_name), plotArray, colorMapperDict, cdsDict.get(None, {}).get("cdsOrig"), histoList, cdsHistoSummary, [], paramDict, aliasDict, plotDict
 
 
-def _makeStatistics(widgetDict, tableIntersections, controlCounts, tableSource, tableRows, selectionTables, plotDict):
+def _makeStatistics(widgetDict, tableIntersections, controlCounts, tableSource, tableRows, selectionTables, plotDict,
+                    checkMode=None):
     """PHASE_5_4 stage 3 (proposal v0.4, section 8): one RIStatistics model for the page, when anything shows the
     numbers (the title rows and table lines with controlCounts, or a selection table); none otherwise - then nothing is
     computed. Each table line is registered in plotDict under its name, for the tab's legend line."""
@@ -2597,7 +2605,8 @@ def _makeStatistics(widgetDict, tableIntersections, controlCounts, tableSource, 
         control_names=[w.get("name") or w["filter"].field for _, w in controls], control_tables=[t for t, _ in controls],
         filters=[w["filter"].id for _, w in controls], popups=[ident(w.get("popup")) for _, w in controls],
         texts=[ident(w.get("stats")) for _, w in controls], table_rows=[w.get("row", -1) for _, w in controls],
-        table_source=ident(tableSource), only_here=tableSource is not None)
+        table_source=ident(tableSource), only_here=tableSource is not None,
+        check_mode=checkMode or STATISTICS_CHECK_DEFAULT)
     # the model is part of the page through every element that shows its numbers (any of them may be laid out alone);
     # it holds only ids, so nothing else becomes reachable from these elements
     for m in [x for x in lines if x is not None] + [w.get("stats") for _, w in controls if w.get("stats") is not None] \
@@ -3021,6 +3030,13 @@ _POPUP_OVER_CSS = ":host{z-index:1}"
 _SPINNER_TITLE_CSS = (":host{min-width:0} .bk-input-group{min-width:0;max-width:100%} label{display:block;max-width:100%;"
                       "min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}")
 LEGEND_TEXT = "∅ = missing (NaN, ±inf; no value in text) · +∅ kept · −∅ removed · ∅ only · ¬ outside / all except"
+
+# PHASE_5_4 stage 4: the self-consistency checks of the statistics (RIStatistics.ts explains them). "basic" reuses what
+# the statistics compute anyway and is on in every page; "full" counts everything again (debugging; the test harness
+# sets STATISTICS_CHECK_DEFAULT to "full" for the pages built by the tests, except the speed tests); "off" checks nothing.
+# A page chooses with its option statisticsCheck; in a browser, RI_STATISTICS_CHECK = "full" in the console overrides.
+STATISTICS_CHECK_MODES = ("off", "basic", "full")
+STATISTICS_CHECK_DEFAULT = "basic"
 
 # PHASE_5_4 stage 3 (8.3): a control's numbers "sel 812k ∅3.1k" on its title row, at the left of the popup button,
 # in a box of fixed width (the longest text, "sel 999k ∅999k", fits whole); the title stops before them

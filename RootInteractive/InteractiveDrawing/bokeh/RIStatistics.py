@@ -1,4 +1,4 @@
-from bokeh.core.properties import Bool, Int, List, String
+from bokeh.core.properties import Bool, Enum, Int, List, String
 from bokeh.model import Model
 
 
@@ -25,3 +25,5 @@ class RIStatistics(Model):
     table_rows = List(Int, help="each control's row in the selection table, -1 when none")
     table_source = String("", help="the id of the selection table's data, or ''")
     only_here = Bool(False, help="compute 'only here' (needed only by a selection table)")
+    check_mode = Enum("basic", "off", "full", help="the self-consistency checks (stage 4): 'basic' (default) reuses what "
+                      "is computed anyway, 'full' counts everything again (debugging, tests), 'off' checks nothing")

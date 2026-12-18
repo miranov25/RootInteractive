@@ -18,6 +18,28 @@
 // The model holds the ids of the models it reads and writes, not references to them, and finds them in its document
 // at the first refresh: a reference would make every control, popup and table reachable from any element that shows
 // a number, and `select` on a part of the layout would then return models of the whole page.
+//
+// Self-consistency checks (PHASE_5_4 stage 4; Claude10.RI 2026-12-18; the stage 3 review, section 5). The numbers
+// can be computed in two independent ways; after each refresh they are compared. `check_mode`, or a value of
+// `RI_STATISTICS_CHECK` set in the browser's console ("off", "basic", "full"), chooses the level:
+//   off   nothing is checked;
+//   basic (the default) what the refresh has computed anyway, in the same pass over the rows:
+//         - every model id names a model of the page (a control without its filter is a named problem);
+//         - shapes and bounds: each pass has one word per 32 rows; 0 <= selected <= N; only here <= rejected; an off
+//           control keeps N; the table keeps no more rows than any of its controls;
+//         - [1] the sum of r(i) over the rows equals the sum of the filters' rejected rows;
+//         - [2] the rows with r(i) = 0 are the rows of the table's selection vector (cached_vector);
+//         - [3] the "only here" counts add up to the rows with r(i) = 1;
+//         - [6] a control set to "missing only", on, not inverted and not "outside", keeps as many rows as are
+//           missing;
+//   full  (debug, and in the test harness) also, with new arrays, never the intersection's own:
+//         - [4] r(i) counted again, row by row, from each filter's current pass;
+//         - [5] the pass the intersection remembers for each filter equals the filter's current pass;
+//         - "only here" counted again row by row; the missing count scanned again without the cache.
+// The unused rows of the last 32-row word never count. A check never changes a count, a pass or a selection.
+// A problem is written once to the console ("RIStatistics check failed: ..."), kept in `ri_problems` (the test
+// harness fails a test on it) and marked by "⚠" on the table's line; all of this is cleared when a later refresh
+// finds no problem.
 import {Model} from "model"
 import type * as p from "core/properties"
 
@@ -37,6 +59,7 @@ export namespace RIStatistics {
     table_rows: p.Property<number[]>
     table_source: p.Property<string>
     only_here: p.Property<boolean>
+    check_mode: p.Property<string>
   }
 }
 
@@ -79,7 +102,11 @@ function grouped(n: number): string {
   return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, "\u202f")
 }
 
-type MissingCache = {column: any, length: number, value: number | null}
+// what was counted in one column: its length when counted, and the count per rule ("range": not finite; "code:-1": the
+// list code of missing values)
+type MissingCounts = {length: number, counts: Map<string, number>}
+
+const CHECK_PREFIX = "RIStatistics check failed: "
 
 export class RIStatistics extends Model {
   properties: RIStatistics.Props
@@ -105,6 +132,7 @@ export class RIStatistics extends Model {
       table_rows:     [Array(Int), []],
       table_source:   [String, ""],
       only_here:      [Boolean, false],
+      check_mode:     [String, "basic"],
     }))
   }
 
@@ -137,14 +165,27 @@ export class RIStatistics extends Model {
   // no field initializers: connect_signals() runs inside the base constructor, before they would run
   private _ri_pending?: boolean
   private _ri_sources?: Set<any>
-  private _ri_missing?: Map<any, MissingCache>
+  // stage 4 (the stage 3 review, items 1 and 6): the missing counts per column array and rule; a column shared by
+  // two controls is scanned once; a table's change forgets only that table's columns
+  private _ri_missing?: WeakMap<any, MissingCounts>
+  private _ri_columns_of?: Map<any, Set<any>>
   // the models found by their ids (null: not in the document)
   private _ri_m?: {filters: any[], popups: any[], texts: any[], lines: any[], intersections: any[], source: any}
+  private _ri_reported?: string
+  // what the last check found (empty: nothing), how often the checks ran, how often a column was scanned for its
+  // missing values (read by the tests)
+  ri_problems: string[]
+  check_runs: number
+  missing_scans: number
 
   connect_signals(): void {
     super.connect_signals()
     this._ri_sources = new Set()
-    this._ri_missing = new Map()
+    this._ri_missing = new WeakMap()
+    this._ri_columns_of = new Map()
+    this.ri_problems = []
+    this.check_runs = 0
+    this.missing_scans = 0
     this.schedule()                      // the first load (8.2), also with every control off
   }
 
@@ -178,13 +219,21 @@ export class RIStatistics extends Model {
       const s = f?.source
       if (s == null || this._ri_sources!.has(s)) continue
       this._ri_sources!.add(s)
-      const slot = () => { this._ri_missing!.clear(); this.schedule() }
+      const slot = () => { this.forget_columns(s); this.schedule() }
       this.connect(s.change, slot)
       const data = s.properties?.data
       if (data != null) this.connect(data.change, slot)
       if (s.streaming != null) this.connect(s.streaming, slot)
       if (s.patching != null) this.connect(s.patching, slot)
     }
+  }
+
+  // a table changed (its data revised, streamed, patched, or changed in place): its columns are counted again
+  private forget_columns(s: any): void {
+    const columns = this._ri_columns_of!.get(s)
+    if (columns == null) return
+    for (const col of columns) this._ri_missing!.delete(col)
+    columns.clear()
   }
 
   // once per burst of changes, after every listener of the change (the intersection's own) has run
@@ -200,27 +249,61 @@ export class RIStatistics extends Model {
       try {
         this.refresh()
       } catch (e) {
-        console.warn("RIStatistics: the numbers could not be computed: " + String((e as any)?.message ?? e))
+        // never swallowed: a refresh that fails is a problem the test harness sees, and every table line says so
+        this.publish([`refresh: the numbers could not be computed: ${String((e as any)?.message ?? e)}`])
+        for (const line of this._ri_m!.lines) {
+          if (line != null && !String(line.text).startsWith("\u26a0")) line.text = "\u26a0 " + line.text
+        }
       }
     })
   }
 
-  // the missing values of a control's column, whatever its state (null: "n/a")
-  private missing_of(f: any): number | null {
-    const coded = "missing_code" in f.properties
-    if (coded ? f.missing_code == null : !("range" in f.properties)) return null
+  // the level of the checks: the console's RI_STATISTICS_CHECK, else the page's check_mode
+  mode(): string {
+    const g = (globalThis as any).RI_STATISTICS_CHECK
+    return g === "off" || g === "basic" || g === "full" ? g : this.check_mode
+  }
+
+  // the rule of a control's missing values ("range", "code:<code>"), or null: "n/a"
+  private static missing_rule(f: any): string | null {
+    if ("missing_code" in f.properties) return f.missing_code == null ? null : "code:" + f.missing_code
+    return "range" in f.properties ? "range" : null
+  }
+
+  private static count_missing(col: any, rule: string): number {
+    let c = 0
+    if (rule === "range") {
+      for (let i = 0; i < col.length; i++) { const x = col[i]; if ((x - x) !== 0) c++ }
+    } else {
+      const code = Number(rule.slice(5))
+      for (let i = 0; i < col.length; i++) if (col[i] === code) c++
+    }
+    return c
+  }
+
+  // the missing values of a control's column, whatever its state (null: "n/a"). Cached per column array and rule:
+  // a new code of missing values (the stage 3 review, item 1) or a new column array is counted again; a slider move
+  // is not. `fresh` scans without the cache (the full check).
+  private missing_of(f: any, fresh: boolean = false): number | null {
+    const rule = RIStatistics.missing_rule(f)
+    if (rule == null) return null
     const col = f.source?.get_column(f.field)
     if (col == null) return null
-    const cached = this._ri_missing!.get(f)
-    if (cached != null && cached.column === col && cached.length === col.length) return cached.value
-    let c = 0
-    if (coded) {
-      const code = f.missing_code
-      for (let i = 0; i < col.length; i++) if (col[i] === code) c++
-    } else {
-      for (let i = 0; i < col.length; i++) { const x = col[i]; if ((x - x) !== 0) c++ }
+    if (fresh) return RIStatistics.count_missing(col, rule)
+    let entry = this._ri_missing!.get(col)
+    if (entry == null || entry.length !== col.length) {
+      entry = {length: col.length, counts: new Map()}
+      this._ri_missing!.set(col, entry)
+      let columns = this._ri_columns_of!.get(f.source)
+      if (columns == null) this._ri_columns_of!.set(f.source, columns = new Set())
+      columns.add(col)
     }
-    this._ri_missing!.set(f, {column: col, length: col.length, value: c})
+    let c = entry.counts.get(rule)
+    if (c == null) {
+      c = RIStatistics.count_missing(col, rule)
+      this.missing_scans++
+      entry.counts.set(rule, c)
+    }
     return c
   }
 
@@ -228,26 +311,70 @@ export class RIStatistics extends Model {
     if (m != null && (m as any).text !== text) (m as any).text = text
   }
 
+  // a filter's current effective pass, made again from the filter (full check): null when every row passes
+  private static fresh_pass(f: any, words: number): Int32Array | null {
+    if (!f.active) return null
+    let bits: Int32Array | null = f.as_bits(null)
+    if (bits == null) {
+      const v = f.v_compute()
+      bits = new Int32Array(words)
+      for (let i = 0; i < v.length && (i >> 5) < words; i++) if (v[i]) bits[i >> 5] |= 1 << (i & 31)
+    }
+    if (!f.invert) return bits
+    const out = new Int32Array(bits.length)
+    for (let i = 0; i < bits.length; i++) out[i] = ~bits[i]
+    return out
+  }
+
+  // does row i pass (rows past the array's end do not)?
+  private static passes(pass: Int32Array | null, i: number): boolean {
+    if (pass == null) return true
+    const w = i >> 5
+    return w < pass.length && ((pass[w] >>> (i & 31)) & 1) === 1
+  }
+
   refresh(): void {
     const {control_tables} = this
     const {filters, intersections, popups, texts, lines} = this._ri_m!
+    const mode = this.mode()
+    const checking = mode !== "off", full = mode === "full"
+    const problems: string[] = []
+    const bad_tables = new Set<number>()
+    const problem = (t: number, text: string) => { problems.push(text); if (t >= 0) bad_tables.add(t) }
+    const cname = (k: number) => `table ${this.table_names[control_tables[k]]}, control ${this.control_names[k]}`
     const sel: (number | null)[] = new globalThis.Array(filters.length).fill(null)
     const rej: (number | null)[] = new globalThis.Array(filters.length).fill(null)
     const only: (number | null)[] = new globalThis.Array(filters.length).fill(null)
     const miss: (number | null)[] = filters.map((f) => f == null ? null : this.missing_of(f))
     const table_sel: (number | null)[] = [], table_all: (number | null)[] = []
+    if (checking) {
+      this.check_runs++
+      // every id names a model of the page (the stage 3 review, item 4)
+      for (let k = 0; k < filters.length; k++) {
+        if (filters[k] == null) problem(control_tables[k], `ids: ${cname(k)}: its filter (model ${this.filters[k]}) is not in the page`)
+        if (this.texts[k] && texts[k] == null) problem(control_tables[k], `ids: ${cname(k)}: its numbers (model ${this.texts[k]}) are not in the page`)
+        if (this.popups[k] && popups[k] == null) problem(control_tables[k], `ids: ${cname(k)}: its popup (model ${this.popups[k]}) is not in the page`)
+      }
+      for (let t = 0; t < intersections.length; t++) {
+        if (intersections[t] == null) problem(t, `ids: table ${this.table_names[t]}: its intersection (model ${this.intersections[t]}) is not in the page`)
+        if (this.table_lines[t] && lines[t] == null) problem(t, `ids: table ${this.table_names[t]}: its line (model ${this.table_lines[t]}) is not in the page`)
+      }
+      if (this.table_source && this._ri_m!.source == null) problem(-1, `ids: the selection table's data (model ${this.table_source}) is not in the page`)
+    }
     for (let t = 0; t < intersections.length; t++) {
       const x = intersections[t]
       if (x == null) { table_sel.push(null); table_all.push(null); continue }
-      x.v_compute()                       // the counts and the effective passes, brought up to date
+      const vec: boolean[] = x.v_compute()     // the counts and the effective passes, brought up to date
       const n: number | null = x.row_count()
       table_sel.push(null); table_all.push(n)
       if (n == null) continue
+      const tname = `table ${this.table_names[t]}`
+      const words = Math.ceil(n / 32)
       const counts: Int32Array | null = x.counts ?? null
       const r: Uint8Array | Int32Array | null = counts == null ? null
         : x._vectorize ? new Uint8Array(counts.buffer, counts.byteOffset, counts.length * 4) : counts
-      let selected = 0
-      const one = this.only_here ? new Int32Array(Math.ceil(n / 32)) : null
+      let selected = 0, sum_r = 0, ones = 0, vec_wrong = 0, vec_first = -1
+      const one = this.only_here ? new Int32Array(words) : null
       if (r == null) {
         selected = n
       } else {
@@ -255,7 +382,13 @@ export class RIStatistics extends Model {
         for (let i = 0; i < m; i++) {
           const c = r[i]
           if (c === 0) selected++
-          else if (c === 1 && one != null) one[i >> 5] |= 1 << (i & 31)
+          else {
+            sum_r += c
+            if (c === 1) { ones++; if (one != null) one[i >> 5] |= 1 << (i & 31) }
+          }
+          if (checking && vec != null && i < vec.length && (vec[i] ? 1 : 0) !== (c === 0 ? 1 : 0)) {
+            if (vec_wrong++ === 0) vec_first = i
+          }
         }
         selected += n - m                 // rows no filter has counted yet are kept
       }
@@ -268,17 +401,86 @@ export class RIStatistics extends Model {
         rej[k] = n - sel[k]!
         if (one != null) only[k] = pass == null ? 0 : count_rejected(one, pass, n)
       }
+      if (!checking) continue
+      // basic checks of this table
+      let rejected_sum = 0
+      for (let j = 0; j < x.filters.length; j++) {
+        const pass: Int32Array | null = x.old_values[j] ?? null
+        if (pass == null) continue
+        if (pass.length !== words) {
+          problem(t, `shape: ${tname}: the pass of filter ${x.filters[j]?.name ?? j} has ${pass.length} words for ${n} rows (${words} expected)`)
+          continue
+        }
+        rejected_sum += n - count_bits(pass, n)
+      }
+      if (rejected_sum !== sum_r)
+        problem(t, `[1] rejections: ${tname}: the rows' counts add up to ${sum_r}, the filters reject ${rejected_sum}`)
+      if (vec_wrong)
+        problem(t, `[2] selection: ${tname}: ${vec_wrong} rows differ between the counts and the selection vector (first row ${vec_first})`)
+      let only_sum = 0, only_all = this.only_here
+      for (let k = 0; k < filters.length; k++) {
+        if (control_tables[k] !== t || filters[k] == null || sel[k] == null) { if (control_tables[k] === t) only_all = false; continue }
+        const f = filters[k]
+        const s = sel[k]!
+        if (!(Number.isInteger(s) && s >= 0 && s <= n)) problem(t, `bounds: ${cname(k)}: selected ${s} is not within 0 .. ${n}`)
+        if (!f.active && s !== n) problem(t, `bounds: ${cname(k)}: the control is off but keeps ${s} of ${n} rows`)
+        if (f.active && selected > s) problem(t, `bounds: ${cname(k)}: the table keeps ${selected} rows, more than this control (${s})`)
+        if (only[k] != null) {
+          if (only[k]! > rej[k]!) problem(t, `bounds: ${cname(k)}: only here ${only[k]} is more than rejected ${rej[k]}`)
+          only_sum += only[k]!
+        }
+        if (f.active && !f.invert && !f.outside && f.missing === "only" && miss[k] != null && s !== miss[k])
+          problem(t, `[6] missing only: ${cname(k)}: keeps ${s} rows, ${miss[k]} are missing`)
+      }
+      if (only_all && x.filters.length === filters.filter((f, k) => f != null && control_tables[k] === t).length && only_sum !== ones)
+        problem(t, `[3] only here: ${tname}: the controls' only-here counts add up to ${only_sum}, ${ones} rows are rejected by one control`)
+      if (!full) continue
+      // full checks: everything counted again with new arrays
+      const recount = new Int32Array(n)
+      for (let j = 0; j < x.filters.length; j++) {
+        const f = x.filters[j]
+        const fresh = RIStatistics.fresh_pass(f, words)
+        const kept: Int32Array | null = x.old_values[j] ?? null
+        let differ = 0, first = -1
+        for (let i = 0; i < n; i++) {
+          const p = RIStatistics.passes(fresh, i)
+          if (!p) recount[i]++
+          if (p !== RIStatistics.passes(kept, i)) { if (differ++ === 0) first = i }
+        }
+        if (differ)
+          problem(t, `[5] snapshot: ${tname}: filter ${f?.name ?? j}: the remembered pass differs from the current one in ${differ} rows (first row ${first})`)
+      }
+      let wrong = 0, first = -1, got = 0, want = 0
+      for (let i = 0; i < n; i++) {
+        const c = r == null || i >= r.length ? 0 : r[i]
+        if (c !== recount[i]) { if (wrong++ === 0) { first = i; got = c; want = recount[i] } }
+      }
+      if (wrong)
+        problem(t, `[4] recount: ${tname}: ${wrong} rows have a wrong count (first row ${first}: ${got}, counted again ${want})`)
+      for (let k = 0; k < filters.length; k++) {
+        if (control_tables[k] !== t || filters[k] == null) continue
+        const j = x.filters.indexOf(filters[k])
+        const fresh = j >= 0 ? RIStatistics.fresh_pass(filters[k], words) : null
+        if (only[k] != null) {
+          let c = 0
+          for (let i = 0; i < n; i++) if (recount[i] === 1 && !RIStatistics.passes(fresh, i)) c++
+          if (c !== only[k]) problem(t, `[3] only here: ${cname(k)}: ${only[k]} shown, ${c} counted again`)
+        }
+        const m = this.missing_of(filters[k], true)
+        if (m !== miss[k]) problem(t, `[6] missing: ${cname(k)}: ${miss[k]} shown, ${m} counted again without the cache`)
+      }
     }
-    // the title rows and the table lines
+    // the title rows and the table lines ("⚠" while a check finds a problem in the table)
     for (let k = 0; k < filters.length; k++) {
       if (sel[k] == null) continue
       RIStatistics.set_text(texts[k], RIStatistics.title_text(sel[k]!, miss[k], !filters[k].active))
     }
     for (let t = 0; t < intersections.length; t++) {
       if (table_sel[t] == null) continue
-      RIStatistics.set_text(lines[t],
+      RIStatistics.set_text(lines[t], (bad_tables.has(t) ? "\u26a0 " : "") +
                             `${this.table_names[t]}: ${grouped(table_sel[t]!)} / ${grouped(table_all[t]!)} selected`)
     }
+    this.publish(problems)
     // the selection table: exact numbers, the popup's state, and one row "all controls" per table
     const source = this._ri_m!.source
     if (source == null) return
@@ -308,5 +510,18 @@ export class RIStatistics extends Model {
       if (old == null || old.length !== cols[name].length || cols[name].some((v, i) => v !== old[i])) changed = true
     }
     if (changed) source.data = {...data, ...cols}
+  }
+
+  // the problems of this refresh: written to the console when they change, kept for the test harness and the console
+  private publish(problems: string[]): void {
+    this.ri_problems = problems
+    const key = problems.join("\n")
+    if (key !== (this._ri_reported ?? "")) {
+      for (const p of problems) console.error(CHECK_PREFIX + p)
+      this._ri_reported = key
+    }
+    const g = globalThis as any
+    if (problems.length) g.__RI_STATISTICS_PROBLEMS = problems
+    else if (g.__RI_STATISTICS_PROBLEMS != null) g.__RI_STATISTICS_PROBLEMS = []
   }
 }
