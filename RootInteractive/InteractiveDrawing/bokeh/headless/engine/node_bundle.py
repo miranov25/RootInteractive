@@ -28,7 +28,7 @@ EXPECTED_MODELS = (
     "BokehVisJSGraph3D", "CDSAlias", "CDSCompress", "CDSJoin", "CDSStack", "ClientLinearFitter", "ColumnFilter",
     "ConcatenatedString", "CustomJSNAryFunction", "DownsamplerCDS", "HistoNdCDS", "HistoNdProfile", "HistoStatsCDS",
     "HistogramCDS", "LazyIntersectionFilter", "LazyTabs", "MultiSelectFilter", "OrtFunction", "PopupButton", "RIFilter",
-    "RangeFilter",
+    "RIStatistics", "RangeFilter", "StatsText",
 )
 BOKEH_BUNDLES = ("bokeh.min.js", "bokeh-widgets.min.js", "bokeh-tables.min.js")
 

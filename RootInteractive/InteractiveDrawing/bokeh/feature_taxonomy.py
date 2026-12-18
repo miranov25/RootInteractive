@@ -374,7 +374,7 @@ FEATURE_TAXONOMY = {
         "layer": "integration",
         "proof": "headless/test_headless_phase5_4_list_rule.py",
     },
-    # PHASE_5_4 stage 3a: the statistics, planned until stage 3b shows them
+    # PHASE_5_4 stage 3: the statistics (RIStatistics.ts)
     "FILTER.statistics": {
         "name": "Selection statistics",
         "description": "How many rows each control and each table keeps: one line per table with controls of its own, "
@@ -383,8 +383,7 @@ FEATURE_TAXONOMY = {
         "priority": "P1",
         "backends": ["node", "browser"],
         "layer": "integration",
-        "proof": None,
-        "planned": True,
+        "proof": "headless/test_headless_phase5_4_statistics.py",
     },
     "FILTER.intersection": {
         "name": "Filter intersection",

@@ -562,7 +562,8 @@ SELECTION_TABLE_JS = """() => {
   const t = window.__riH.models().filter(m => m.type === 'DataTable');
   if (t.length !== 1) throw new Error('selection table found ' + t.length + ' times');
   const d = t[0].source.data;
-  return Object.fromEntries(Array.from(d.field, (f, i) => [f, d.value[i]]));
+  // PHASE_5_4 stage 3 (8.3): the table also has one row "all controls" per table, which shows no widget value
+  return Object.fromEntries(Array.from(d.field, (f, i) => [f, d.value[i]]).filter((_, i) => d.type[i] !== 'all controls'));
 }"""
 
 

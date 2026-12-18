@@ -42,7 +42,7 @@ def test_inventory_is_complete_and_the_check_can_fail(node_session):
     assert node_session.missing_models == [], f"models not registered in Node: {node_session.missing_models}"
     got = node_session.request("registered", names=["HistogramCDS", "NoSuchModel"])["result"]
     assert got == ["HistogramCDS"]                                   # negative control: an absent class is reported
-    assert len(node_bundle.EXPECTED_MODELS) == 21                    # PHASE_5_4: PopupButton added
+    assert len(node_bundle.EXPECTED_MODELS) == 23                    # PHASE_5_4: PopupButton; stage 3: RIStatistics, StatsText
 
 
 # ---------------------------------------------------------------------------------------------- B: the three rules

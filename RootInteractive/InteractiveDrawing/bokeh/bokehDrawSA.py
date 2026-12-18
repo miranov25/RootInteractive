@@ -181,7 +181,7 @@ class bokehDrawSA(object):
         #self.Widgets = self.initWidgets(widgetString)
         if isinstance(self.widgetLayout, list) or isinstance(self.widgetLayout, dict):
             widgetList=processBokehLayoutArray(self.widgetLayout, self.plotArray[nFigures:], self.plotDict)
-            widgetList = _withLegendLine(widgetList)
+            widgetList = _withLegendLine(widgetList, [v for k, v in self.plotDict.items() if k.startswith("ri_table_line:")])
         self.pAll=gridplotRow([self.figure, widgetList], sizing_mode=self.options.get('sizing_mode', 'scale_width'))
         self.widgetList=widgetList
         #self.pAll=column([self.figure,widgetList],sizing_mode=self.options['sizing_mode'])
@@ -237,18 +237,26 @@ def constructVariables(query, varX, varY, varColor, widgetString, verbosity, **k
     return variableList
 
 
-def _withLegendLine(widgetList):
-    """PHASE_5_4 6.3: one short legend line in every tab of controls, when the page has a range control's popup."""
-    from bokeh.layouts import column
+def _withLegendLine(widgetList, tableLines=()):
+    """PHASE_5_4 6.3: one short legend line in every tab of controls, when the page has a range control's popup.
+    Stage 3 (8.3): the table lines ("main: 789 400 / 1 000 000 selected") at the start of the first legend line."""
+    from bokeh.layouts import column, row
     from bokeh.models import Div, InlineStyleSheet, TabPanel
     from RootInteractive.InteractiveDrawing.bokeh.PopupButton import PopupButton
     from RootInteractive.InteractiveDrawing.bokeh.bokehTools import LEGEND_TEXT
     if widgetList is None or not list(widgetList.select({"type": PopupButton})):
         return widgetList
 
+    pending = list(tableLines)
+
     def legend():
-        return Div(text=LEGEND_TEXT, name="ri_legend", sizing_mode="stretch_width", margin=(2, 5, 0, 5),
-                   stylesheets=[InlineStyleSheet(css=":host{line-height:16px;font-size:12px}")])
+        div = Div(text=LEGEND_TEXT, name="ri_legend", sizing_mode="stretch_width", margin=(2, 5, 0, 5),
+                  stylesheets=[InlineStyleSheet(css=":host{line-height:16px;font-size:12px}")])
+        if not pending:
+            return div
+        lines = list(pending)
+        pending.clear()
+        return row(lines + [div], sizing_mode="stretch_width")
     panels = [m for m in widgetList.select({"type": TabPanel})]
     if panels:
         for panel in panels:

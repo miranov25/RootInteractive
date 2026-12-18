@@ -32,6 +32,8 @@ from RootInteractive.InteractiveDrawing.bokeh.MultiSelectFilter import MultiSele
 from RootInteractive.InteractiveDrawing.bokeh.LazyTabs import LazyTabs
 from RootInteractive.InteractiveDrawing.bokeh.RangeFilter import RangeFilter
 from RootInteractive.InteractiveDrawing.bokeh.PopupButton import PopupButton  # noqa: F401  (PHASE_5_4: registers the model)
+from RootInteractive.InteractiveDrawing.bokeh.StatsText import StatsText  # noqa: F401  (PHASE_5_4 stage 3: registers the model)
+from RootInteractive.InteractiveDrawing.bokeh.RIStatistics import RIStatistics  # noqa: F401  (PHASE_5_4 stage 3)
 from RootInteractive.InteractiveDrawing.bokeh.ColumnFilter import ColumnFilter
 from RootInteractive.InteractiveDrawing.bokeh.BandPolygons import BandPolygons
 from RootInteractive.InteractiveDrawing.bokeh.HistogramQuantiles import HistogramQuantiles
@@ -1271,6 +1273,10 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
     }
     options.update(kwargs)
     pageMissing = options.get("missing", "include")
+    # PHASE_5_4 stage 3 (8.3): the title-row numbers and the table lines (the selection table counts in any case)
+    controlCounts = options.get("controlCounts", True)
+    if not isinstance(controlCounts, (bool, np.bool_)):
+        raise ValueError(f"the page-wide option controlCounts={controlCounts!r} must be True or False")
     if pageMissing not in ("include", "reject"):
         raise ValueError(f"the page-wide option missing={pageMissing!r} is not one of 'include', 'reject'")
     if query is not None:
@@ -1522,8 +1528,18 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                 TableColumn(title="Widget type", field="type"),
                 TableColumn(title="Value", field="value"),
                 TableColumn(title="Is active", field="active"),
+                # PHASE_5_4 stage 3 (8.3): the name, the popup's state and the exact numbers of each control; one row
+                # "all controls" per table
+                TableColumn(title="Control", field="control"),
+                TableColumn(title="State", field="state"),
+                TableColumn(title="Missing", field="missing"),
+                TableColumn(title="Selected", field="selected"),
+                TableColumn(title="Rejected", field="rejected"),
+                TableColumn(title="Only here", field="only_here"),
             ]
             widget = DataTable(columns=columns, sizing_mode=optionLocal.get("sizing_mode", "inherit"))
+            if "name" in optionLocal:                # PHASE_5_4 stage 3: the table can be found by its name
+                widget.name = optionLocal["name"]
             selectionTables.append(widget)
             plotArray.append(widget)
             if "name" in optionLocal:
@@ -1588,6 +1604,7 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                 optionWidget = variables[2].copy()
             fakeDf = None
             widgetFilter = None
+            filterField = variables[1][0]
             if "callback" not in optionLocal:
                 if variables[1][0] in paramDict:
                     optionWidget["callback"] = "parameter"
@@ -1597,13 +1614,21 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                     column, cds_names, memoized_columns, used_names_local = getOrMakeColumns(variables[1][0], None, cdsDict, paramDict, jsFunctionDict, memoized_columns, aliasDict, cdsFullGetter=getOrMakeCdsFull)
                     varName = column[0]["name"]
                     if column[0]["type"] == "column":
-                        fakeDf = {varName: dfQuery[varName]}
+                        # PHASE_5_4 stage 3 (T25): a control on another table's column ("tr.pt") takes the values of
+                        # that table, under both names (the control's and the table's own)
+                        ownData = dfQuery if cds_names[0] is None else cdsDict[cds_names[0]]["data"]
+                        fakeDf = {varName: ownData[varName]}
+                        if variables[1][0] != varName:
+                            fakeDf[variables[1][0]] = fakeDf[varName]
+                        if cds_names[0] is not None:
+                            filterField = varName       # the filter reads the column in its own table
                     elif column[0]["type"] == "server_derived_column":
                         fakeDf = {varName: column[0]["value"]}
                     if variables[0] != 'multiSelect':
                         sources.update(used_names_local)
             rangeKind = variables[0] in ("slider", "range", "spinnerRange")
             popupState = None
+            popup = statsText = controlName = None        # PHASE_5_4 stage 3: kept with the control for the statistics
             if rangeKind and optionWidget["callback"] == "parameter":
                 bad = [k for k in ("missing", "outside") if k in optionWidget]
                 if bad:
@@ -1631,7 +1656,7 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
             if variables[0] == 'slider':
                 localWidget = makeBokehSliderWidget(fakeDf, False, variables[1], paramDict, **optionWidget)
                 if optionWidget["callback"] == "selection":
-                    widgetFilter = RangeFilter(range=(localWidget.value-.5*localWidget.step, localWidget.value+.5*localWidget.step), field=variables[1][0], name=variables[1][0],
+                    widgetFilter = RangeFilter(range=(localWidget.value-.5*localWidget.step, localWidget.value+.5*localWidget.step), field=filterField, name=variables[1][0],
                                                **_filterState(popupState))
                     if getattr(localWidget, "_ri_limits_flag", "") == "browser":
                         _browserLimits(widgetFilter, [localWidget], "slider", optionWidget)
@@ -1649,7 +1674,7 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                     # C4: no slider position is ever swallowed; arrow keys can stop a few float spacings short of it).
                     openEnds = len(variables[1]) == 1 and optionWidget.get("type", "auto") in ("auto", "minmax", "unique")
                     initialRange = [float("-inf"), float("inf")] if openEnds else list(localWidget.value)
-                    widgetFilter = RangeFilter(range=initialRange, field=variables[1][0], name=variables[1][0], **_filterState(popupState))
+                    widgetFilter = RangeFilter(range=initialRange, field=filterField, name=variables[1][0], **_filterState(popupState))
                     if getattr(localWidget, "_ri_limits_flag", "") == "browser":
                         _browserLimits(widgetFilter, [localWidget], "range", optionWidget)
                     localWidget.js_on_change("value", CustomJS(args={"target": widgetFilter, "open_ends": openEnds}, code="""
@@ -1718,7 +1743,7 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                 if optionWidget["callback"] == "parameter":
                     pass
                 else:
-                    widgetFilter = RangeFilter(range=[start, end], field=variables[1][0], name=variables[1][0], **_filterState(popupState))
+                    widgetFilter = RangeFilter(range=[start, end], field=filterField, name=variables[1][0], **_filterState(popupState))
                     if flag == "browser":
                         _browserLimits(widgetFilter, [localWidgetMin, localWidgetMax], "spinner", optionWidget)
                     for index, (this, other) in enumerate(((localWidgetMin, localWidgetMax), (localWidgetMax, localWidgetMin))):
@@ -1737,7 +1762,8 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                     widgetFilter.active = False
                     localWidget.disabled = True
                 popup = _makeControlPopup(label, popupState, widgetFilter, [localWidget], controlName, texts=_LIST_TEXTS)
-                widgetFull = _listTitleRow(localWidget, popup)
+                statsText = _statsText(controlName) if controlCounts else None
+                widgetFull = _listTitleRow(localWidget, popup, statsText)
             elif popupState is not None:
                 spinners = [localWidgetMin, localWidgetMax] if variables[0] == "spinnerRange" else [localWidget]
                 degenerate = all(w.disabled for w in spinners)
@@ -1749,7 +1775,8 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                         w.disabled = True
                 controlName = optionWidget.get("name", variables[1][0])
                 popup = _makeControlPopup(label, popupState, widgetFilter, spinners, controlName)
-                widgetFull = _titleRow(variables[0], variables[1][0], optionWidget, spinners, popup, widgetFull)
+                statsText = _statsText(controlName) if controlCounts else None
+                widgetFull = _titleRow(variables[0], variables[1][0], optionWidget, spinners, popup, widgetFull, statsText)
             if "toggleable" in optionWidget and popupState is None:
                 widgetToggle = Toggle(label="disable", active=True, width=70, sizing_mode="stretch_width")
                 if widgetFilter is not None:
@@ -1784,7 +1811,8 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                 cds_used = cds_names[0]
                 if cds_used not in widgetDict:
                     widgetDict[cds_used] = {"widgetList":[]}
-                widgetDictLocal = {"widget": localWidget, "type": variables[0], "key": varName, "filter": widgetFilter, "isIndex": optionWidget.get("index", False)}
+                widgetDictLocal = {"widget": localWidget, "type": variables[0], "key": varName, "filter": widgetFilter, "isIndex": optionWidget.get("index", False),
+                                   "name": controlName, "popup": popup, "stats": statsText}
                 widgetDict[cds_used]["widgetList"].append(widgetDictLocal)
             continue
         elif variables[0] == "textQuery":
@@ -1831,12 +1859,14 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                 widgetFilter.active = False
             popup = _makeControlPopup(label, ("include", outside, off, label, True), widgetFilter, [localWidget],
                                       widgetName, texts=_QUERY_TEXTS)
-            localWidget = _listTitleRow(localWidget, popup)
+            statsText = _statsText(widgetName) if controlCounts else None
+            localWidget = _listTitleRow(localWidget, popup, statsText)
             plotArray.append(localWidget)
             plotDict[widgetName] = localWidget
             if cds_used not in widgetDict:
                 widgetDict[cds_used] = {"widgetList":[]}
-            widgetDict[cds_used]["widgetList"].append({"widget": localWidget, "type": variables[0], "key": widgetName, "filter": widgetFilter})
+            widgetDict[cds_used]["widgetList"].append({"widget": localWidget, "type": variables[0], "key": widgetName, "filter": widgetFilter,
+                                                       "name": widgetName, "popup": popup, "stats": statsText})
             continue
         elif variables[0] == "text":
             optionWidget = {"title": variables[1][0]}
@@ -2416,6 +2446,7 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                                                                                             """)])
         cdsFull.columnDependencies = list(aliasArrayLocal)
 
+    tableIntersections = {}       # PHASE_5_4 stage 3: each table's intersection of its controls' filters
     for iName, iCds in cdsDict.items():
         if "cdsFull" not in iCds:
             continue
@@ -2443,6 +2474,8 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                 else:
                     iWidget["filter"].source = cdsOrig    
                 intersectionFilter.filters.append(iWidget["filter"])
+        if len(intersectionFilter.filters) > 0:
+            tableIntersections[iName] = intersectionFilter
         if cdsSel is not None:
             for iFilter, iCdsSel in cdsSel.items():
                 filterNew = iCds.get("filters", {}).get(iFilter, None)
@@ -2505,18 +2538,75 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                             """))
                     else:
                         widgetValues.append("true")
+                iWidget["row"] = i            # PHASE_5_4 stage 3: the control's row, for its numbers
                 i += 1
-        selectionTableData={"type":widgetTypes, "cdsName":widgetNames, "field":widgetFields, "value":widgetValues, "active":widgetActive}
+        # PHASE_5_4 stage 3 (8.3): one row "all controls" per table with controls, after the controls' rows
+        controlColumn = [w.get("name") or w["filter"].field for widgets in widgetDict.values() for w in widgets["widgetList"]]
+        tableRows = {}
+        for iCds in widgetDict:
+            if iCds in tableIntersections:
+                tableRows[iCds] = i
+                i += 1
+                widgetTypes.append("all controls")
+                widgetNames.append(iCds if iCds is not None else "")
+                widgetFields.append("")
+                widgetValues.append("")
+                widgetActive.append("")
+                controlColumn.append("")
+        blank = [""] * len(widgetTypes)
+        selectionTableData={"type":widgetTypes, "cdsName":widgetNames, "field":widgetFields, "value":widgetValues, "active":widgetActive,
+                            "control": controlColumn, "state": list(blank), "missing": list(blank), "selected": list(blank),
+                            "rejected": list(blank), "only_here": list(blank)}
         selectionCDS.data = selectionTableData
     for i in selectionTables:
         i.source = selectionCDS
         i.view = CDSView()
+    _makeStatistics(widgetDict, tableIntersections, controlCounts, selectionCDS if selectionTables else None,
+                    tableRows if selectionTables else {}, selectionTables, plotDict)
     if isinstance(options['layout'], list) or isinstance(options['layout'], dict):
         pAll = processBokehLayoutArray(options['layout'], plotArray, plotDict)
     if options['doDraw']:
         show(pAll)
     # PHASE_5 Group 4 (R-4): the main table's model exists only if something on the page uses the main table
     return pAll, makeCdsSel(cdsDict, paramDict, cds_name), plotArray, colorMapperDict, cdsDict.get(None, {}).get("cdsOrig"), histoList, cdsHistoSummary, [], paramDict, aliasDict, plotDict
+
+
+def _makeStatistics(widgetDict, tableIntersections, controlCounts, tableSource, tableRows, selectionTables, plotDict):
+    """PHASE_5_4 stage 3 (proposal v0.4, section 8): one RIStatistics model for the page, when anything shows the
+    numbers (the title rows and table lines with controlCounts, or a selection table); none otherwise - then nothing is
+    computed. Each table line is registered in plotDict under its name, for the tab's legend line."""
+    if not tableIntersections or not (controlCounts or tableSource is not None):
+        return None
+    from RootInteractive.InteractiveDrawing.bokeh.RIStatistics import RIStatistics
+    tables, controls = [], []
+    for iCds, widgets in widgetDict.items():
+        intersection = tableIntersections.get(iCds)
+        if intersection is None:
+            continue
+        t = len(tables)
+        tables.append((iCds, intersection))
+        for w in widgets["widgetList"]:
+            if w.get("filter") is not None and w["filter"] in intersection.filters:
+                controls.append((t, w))
+    names = ["main" if iCds is None else str(iCds) for iCds, _ in tables]
+    lines = [_tableLine(name) if controlCounts else None for name in names]
+    ident = lambda m: m.id if m is not None else ""
+    stats = RIStatistics(
+        table_names=names, intersections=[x.id for _, x in tables], table_lines=[ident(x) for x in lines],
+        all_rows=[tableRows.get(iCds, -1) for iCds, _ in tables],
+        control_names=[w.get("name") or w["filter"].field for _, w in controls], control_tables=[t for t, _ in controls],
+        filters=[w["filter"].id for _, w in controls], popups=[ident(w.get("popup")) for _, w in controls],
+        texts=[ident(w.get("stats")) for _, w in controls], table_rows=[w.get("row", -1) for _, w in controls],
+        table_source=ident(tableSource), only_here=tableSource is not None)
+    # the model is part of the page through every element that shows its numbers (any of them may be laid out alone);
+    # it holds only ids, so nothing else becomes reachable from these elements
+    for m in [x for x in lines if x is not None] + [w.get("stats") for _, w in controls if w.get("stats") is not None] \
+            + list(selectionTables):
+        m.tags = list(m.tags) + [stats]
+    for line in lines:
+        if line is not None:
+            plotDict[line.name] = line
+    return stats
 
 
 def addHisto2dGlyph(fig, histoHandle, marker, options):
@@ -2932,8 +3022,28 @@ _SPINNER_TITLE_CSS = (":host{min-width:0} .bk-input-group{min-width:0;max-width:
                       "min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}")
 LEGEND_TEXT = "∅ = missing (NaN, ±inf; no value in text) · +∅ kept · −∅ removed · ∅ only · ¬ outside / all except"
 
+# PHASE_5_4 stage 3 (8.3): a control's numbers "sel 812k ∅3.1k" on its title row, at the left of the popup button,
+# in a box of fixed width (the longest text, "sel 999k ∅999k", fits whole); the title stops before them
+_STATS_WIDTH = 84
+_STATS_CSS = (":host{font-size:10px;line-height:16px;white-space:nowrap;text-align:right;color:#444;"
+              "pointer-events:none;z-index:1;overflow:hidden}")
+_STATS_TITLE_MARGIN = 44 + _STATS_WIDTH + 10
+_TABLE_LINE_CSS = ":host{line-height:16px;font-size:12px;white-space:nowrap;font-weight:bold}"
 
-def _titleRow(kind, field, optionWidget, widgets, popup, body):
+
+def _statsText(name):
+    from RootInteractive.InteractiveDrawing.bokeh.StatsText import StatsText
+    return StatsText(text="", name=f"ri_stats:{name}", render_as_text=True, width=_STATS_WIDTH, height=16,
+                     sizing_mode="fixed", stylesheets=[InlineStyleSheet(css=_STATS_CSS)])
+
+
+def _tableLine(table):
+    from RootInteractive.InteractiveDrawing.bokeh.StatsText import StatsText
+    return StatsText(text="", name=f"ri_table_line:{table}", render_as_text=True, margin=(2, 10, 0, 5),
+                     stylesheets=[InlineStyleSheet(css=_TABLE_LINE_CSS)])
+
+
+def _titleRow(kind, field, optionWidget, widgets, popup, body, stats=None):
     """PHASE_5_4 6.2 (the compact title row the Architect chose, 2026-12-13): the control's title on one row with the
     popup button at its right; the slider or the spinner pair below. Stage 1b v0.2 (review H07): the slider's own
     title line is that row (Bokeh writes the value into it in place), and the button lies over its right end; per
@@ -2943,23 +3053,36 @@ def _titleRow(kind, field, optionWidget, widgets, popup, body):
         popup.margin = (5, 5, 0, 0)
         for w in widgets:
             w.stylesheets = list(w.stylesheets) + [InlineStyleSheet(css=_SPINNER_TITLE_CSS)]
-        return row(list(widgets) + [popup], sizing_mode="stretch_width")
+        if stats is not None:            # stage 3: the numbers between the spinners and the button
+            stats.margin = (5, 5, 0, 0)
+        return row(list(widgets) + ([stats] if stats is not None else []) + [popup], sizing_mode="stretch_width")
     w = widgets[0]
     w.stylesheets = list(w.stylesheets) + [InlineStyleSheet(css=_SLIDER_TITLE_CSS)]
+    if stats is not None:
+        w.stylesheets = list(w.stylesheets) + [InlineStyleSheet(css=f".bk-slider-title{{margin-right:{_STATS_TITLE_MARGIN}px}}")]
     # the column takes the slider's outer margin of 5 px above and below, so that it is exactly as tall as the slider
     # was alone; the button (Bokeh draws a dropdown positioned, so above the slider that follows it) takes no height
     w.margin = (0, 5, 0, 5)
     popup.align = "end"
     popup.margin = (0, 5, -16, 0)
     popup.stylesheets = list(popup.stylesheets) + [InlineStyleSheet(css=_POPUP_OVER_CSS)]
-    return column([popup, body], sizing_mode="stretch_width", margin=(5, 0, 5, 0))
+    return column(_withStats(stats, [popup, body]), sizing_mode="stretch_width", margin=(5, 0, 5, 0))
+
+
+def _withStats(stats, children):
+    """PHASE_5_4 stage 3 (8.3): the numbers lie over the title line as the button does, at its left; no height."""
+    if stats is None:
+        return children
+    stats.align = "end"
+    stats.margin = (0, 50, -16, 0)
+    return [stats] + children
 
 
 # PHASE_5_4 stage 2 (7.1): a list editor's title stops before the popup button that lies over its right end
 _LIST_TITLE_CSS = ("label{display:block;margin-right:44px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}")
 
 
-def _listTitleRow(widget, popup):
+def _listTitleRow(widget, popup, stats=None):
     """PHASE_5_4 stage 2 (7.1): as _titleRow for a slider: the popup button lies over the right end of the editor's
     title line (the text query has none: over the top right corner of its field), so the control is no taller."""
     if isinstance(widget, TextAreaInput):
@@ -2968,13 +3091,17 @@ def _listTitleRow(widget, popup):
         # top right corner (a negative left margin as wide as the button)
         popup.align = "start"
         popup.margin = (5, 5, 0, -45)
-        return row([widget, popup], sizing_mode=widget.sizing_mode or "stretch_width")
+        if stats is not None:            # stage 3: the numbers at the right of the field, after the button
+            stats.margin = (5, 5, 0, 0)
+        return row([widget, popup] + ([stats] if stats is not None else []), sizing_mode=widget.sizing_mode or "stretch_width")
     widget.stylesheets = list(widget.stylesheets) + [InlineStyleSheet(css=_LIST_TITLE_CSS)]
+    if stats is not None:
+        widget.stylesheets = list(widget.stylesheets) + [InlineStyleSheet(css=f"label{{margin-right:{_STATS_TITLE_MARGIN}px}}")]
     widget.margin = (0, 5, 0, 5)
     popup.align = "end"
     popup.margin = (0, 5, -16, 0)
     popup.stylesheets = list(popup.stylesheets) + [InlineStyleSheet(css=_POPUP_OVER_CSS)]
-    return column([popup, widget], sizing_mode="stretch_width", margin=(5, 0, 5, 0))
+    return column(_withStats(stats, [popup, widget]), sizing_mode="stretch_width", margin=(5, 0, 5, 0))
 
 
 def _makeControlPopup(label, popupState, widgetFilter, widgets, name="", texts=None):
