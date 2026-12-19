@@ -130,6 +130,17 @@ HELPERS = LIST_HELPERS + r"""
     o.legend = models.filter(m => m.name === 'ri_legend').length;
     return o;
   };
+  // PHASE_5_4 iteration 2c (review item 2C-08): a fault put into the page on purpose is acknowledged here, after it was
+  // taken out: `patterns` are regular expressions of the problems that fault was expected to cause. The harness's
+  // list of problems seen during the step (window.__RI_STATISTICS_SEEN, iteration 2b) is then emptied.
+  // REGISTERED (2C-08, until iteration 2c-b): every problem seen is removed, so an unrelated problem seen at the same
+  // time is lost with it; 2c-b removes only the matching ones, keeps the others for the harness (the test then fails)
+  // and reports a pattern that matched nothing. Returns {acknowledged, unexpected, unmatched}.
+  const acknowledge = (patterns) => {
+    const seen = (globalThis.__RI_STATISTICS_SEEN || []).slice();
+    globalThis.__RI_STATISTICS_SEEN = [];
+    return {acknowledged: seen, unexpected: [], unmatched: []};
+  };
   const act = async step => {
     if (step.popup) await choose(popup(step.popup), step.value);
     else if (step.widget) {
@@ -404,9 +415,9 @@ def _many(k: int, n: int) -> tuple:
 @pytest.mark.feature("FILTER.statistics")
 @_node
 @pytest.mark.parametrize("k,n", [pytest.param(k, 33, marks=pytest.mark.slow) for k in (255, 256, 257)]   # ~19 s each
-                         + [(3, 0), (3, 1), (3, 31), (3, 32), (3, 33), (3, 255), (3, 256), (3, 257)])
+                         + [(3, 0), (3, 1), (3, 31), (3, 32), (3, 33), (3, 64), (3, 255), (3, 256), (3, 257)])
 def test_t20_both_counting_forms_and_lengths_across_the_32_row_words(node_session, tmp_path, k, n):
-    """T20 (8.1): k range controls on a table of n rows: every control "¬" (each rejects every row), then the first
+    """T20 (8.1; n = 64 added in iteration 2c for review item 2C-02): k range controls on a table of n rows: every control "¬" (each rejects every row), then the first
     half back to "on" (overlapping), then every control off. The table line and the selection table equal numpy; the
     padding rows of the last 32-row word are never counted."""
     df, spec, widgets = _many(k, n)

@@ -316,8 +316,10 @@ SHORT_JS = _stats_wrap(r"""
   const during = st.ri_problems.slice();
   x.cached_vector = kept;
   await settle([], () => st.schedule());
-  window.__RI_STATISTICS_SEEN = [];                     // the fault was put in on purpose (acknowledged, S4-05)
-  return {during, after: st.ri_problems.slice(), n: x.row_count(), short: Math.floor(v.length / 2)}""")
+  // the fault was put in on purpose: only the problems it causes are acknowledged (S4-05; iteration 2c, item 2C-08)
+  const ack = acknowledge(['^shape: table main: the selection vector has \\d+ values for \\d+ rows$',
+                           '^\\[2\\] selection: table main: \\d+ rows differ between the counts and the selection vector']);
+  return {during, after: st.ri_problems.slice(), n: x.row_count(), short: Math.floor(v.length / 2), ack}""")
 
 
 @pytest.mark.feature("FILTER.statistics_checks")
@@ -330,6 +332,7 @@ def test_s4_02_a_short_selection_vector_is_found(node_session, tmp_path):
     assert "error" not in got, got
     drv.regression(got["during"] == [], S4_02 + f"; here a vector of {got['short']} for {got['n']} rows: no problem")
     assert got["during"] and got["after"] == [], got
+    assert got["ack"]["unexpected"] == [] and got["ack"]["unmatched"] == [], got["ack"]
 
 
 # ============================================================================================== S4-04
@@ -345,8 +348,9 @@ LOST_JS = _stats_wrap(r"""
   const during = {line: line(), problems: st.ri_problems.slice()};
   st._ri_m = null; st.intersections = ids;
   await settle([], () => st.schedule());
-  window.__RI_STATISTICS_SEEN = [];                     // the fault was put in on purpose (acknowledged, S4-05)
-  return {before, during, after: line(), problems_after: st.ri_problems.slice()}""")
+  // the fault was put in on purpose: only the problem it causes is acknowledged (S4-05; iteration 2c, item 2C-08)
+  const ack = acknowledge(['^ids: table main: its intersection \\(model no-such-model\\) is not in the page$']);
+  return {before, during, after: line(), problems_after: st.ri_problems.slice(), ack}""")
 
 
 @pytest.mark.feature("FILTER.statistics_checks")
@@ -361,6 +365,7 @@ def test_s4_04_a_line_without_its_table_is_marked(node_session, tmp_path):
     drv.regression(d["line"] == got["before"] and not d["line"].startswith("⚠"),
                      S4_04 + f"; here the line stays {d['line']!r} with problems {d['problems'][:2]}")
     assert d["problems"] and d["line"] != got["before"] and got["problems_after"] == [], got
+    assert got["ack"]["unexpected"] == [] and got["ack"]["unmatched"] == [], got["ack"]
 
 
 # ============================================================================================== S4-05

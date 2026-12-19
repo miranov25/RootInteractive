@@ -613,11 +613,58 @@ FAULTS = {
     "a bin slider not connected": (None, r"""const h = g.one(m => m.type === 'HistogramCDS' && m.name === 'hx', 'hx');
         const setv = h.setv.bind(h);
         h.setv = (attrs, opts) => { if (attrs && 'nbins' in attrs) { attrs = {...attrs}; delete attrs.nbins } return setv(attrs, opts) }"""),
+    # 8. iteration 2c (2C-05): an interior upper edge of a histogram moved (the next bin's lower edge is right)
+    "a histogram with a wrong interior upper edge": ("a", r"""const h = g.one(m => m.type === 'HistogramCDS' && m.name === 'hx', 'hx');
+        const orig = h.get_column.bind(h);
+        h.get_column = (c) => { const v = orig(c); if (c !== 'bin_top' || v == null) return v;
+          const w = Array.from(v); w[1] += 1e-9; return w }"""),
+    # 9. iteration 2c (2C-05): the same in the profile
+    "a profile with a wrong interior upper edge": ("a", r"""const h = g.one(m => m.type === 'HistoNdProfile' && m.name === 'hxy_1', 'hxy_1');
+        const orig = h.get_column.bind(h);
+        h.get_column = (c) => { const v = orig(c); if (c !== 'bin_top_0' || v == null) return v;
+          const w = Array.from(v); w[1] += 1e-9; return w }"""),
+}
+# iteration 2c (2C-05): the faults the comparisons miss today (registered; caught with 2c-b)
+W05_EDGES = ("2C-05 (P0): an interior upper bin edge that does not meet the next lower edge passes: the page's edges are "
+             "rebuilt from the lower edges and the last upper edge only (histogram and profile)")
+MISSED_TODAY = {"a histogram with a wrong interior upper edge", "a profile with a wrong interior upper edge"}
+
+# iteration 2c (2C-08): the reason for which each fault must be caught (a regular expression on the failure message);
+# a failure for another reason (a page error, a page that did not settle, a missing model) is not the fault caught.
+FAULT_REASONS = {
+    "outside range loses a row": r"rows = reference|rows of main|partition",
+    "remove missing keeps a missing row": r"rows = reference|rows of main|partition",
+    "negated list drops a row": r"rows = reference|rows of main|partition",
+    "a histogram loses an entry": r"histogram hx",
+    "a histogram with a wrong edge": r"histogram hx.*edges|edges of axis|strictly increasing",
+    "lines of the wrong tables": r"association: table (main|other)|the line of (main|other)",
+    "a bin slider not connected": r"the number of bins|changed nothing",
+    "a histogram with a wrong interior upper edge": r"histogram hx.*(edges|upper)|upper edge",
+    "a profile with a wrong interior upper edge": r"profile hxy_1.*(edges|upper)|upper edge",
+}
+# a failure message each fault really produced (iteration 2a/2b runs), for the test of `_was_caught`
+FAULT_SAMPLES = {
+    "outside range loses a row": "a (combined) (parts {...}): 48 problems: a (combined): state ¬+∅: rows = reference: a "
+                                 "(combined), ¬+∅, rows of main: the page selects 41 rows, the reference 42",
+    "a histogram loses an entry": "a (isolated) (parts {...}): 9 problems: a (isolated): state off: histogram hx = "
+                                  "reference: a (isolated), off, histogram hx, count: 1 of 16 values differ",
+    "a histogram with a wrong edge": "a (isolated) (parts {...}): 6 problems: a (isolated): state off: histogram hx = "
+                                     "reference: a (isolated), off, histogram hx, the edges of axis 0: 1 of 17 values differ",
+    "lines of the wrong tables": "other.a2 (isolated) (parts {...}): 18 problems: other.a2 (isolated): state off: no "
+                                 "self-check problem: association: table main: its line is model p1732",
+    "a bin slider not connected": "nb 32: the number of bins: the action changed nothing (still [16])",
 }
 
 
+def _was_caught(fault: str, message) -> bool:
+    """Iteration 2c (2C-08): is `message` the failure the fault should cause? REGISTERED (until 2c-b): any failure
+    counts, also one for an unrelated reason."""
+    return message is not None
+
+
 @browser
-@pytest.mark.parametrize("fault", list(FAULTS))
+@pytest.mark.parametrize("fault", [pytest.param(f, marks=pytest.mark.xfail(strict=True, raises=drv.KnownDefect))
+                                   if f in MISSED_TODAY else f for f in FAULTS])
 def test_d4_a_fault_put_into_the_page_is_caught(d4, fault):
     """Each fault, put into the open page, makes the checks fail, in the isolated and in the combined mode where the
     fault is in a control's states (the background must not hide it), else in the bins test; the page is opened again
@@ -635,7 +682,7 @@ def test_d4_a_fault_put_into_the_page_is_caught(d4, fault):
                     else test_d4_the_number_of_bins_changes_the_bins_not_the_total(d4)
                 caught["bins"] = None
             except (AssertionError, C.ComparisonError) as exc:
-                caught["bins"] = str(exc)[:200]
+                caught["bins"] = str(exc)
         else:
             for mode in ("isolated", "combined"):
                 if mode == "combined":                  # the page may have been opened again after the first mode
@@ -645,12 +692,14 @@ def test_d4_a_fault_put_into_the_page_is_caught(d4, fault):
                     _sweep(d4, control, mode)
                     caught[mode] = None
                 except (AssertionError, C.ComparisonError) as exc:
-                    caught[mode] = str(exc)[:200]
+                    caught[mode] = str(exc)
     finally:
         page.reopen()
         page.notes.clear()
-    missed = [m for m, v in caught.items() if v is None]
-    assert not missed, f"the fault '{fault}' was not caught in: {missed} (caught: {caught})"
+    missed = [m for m, v in caught.items() if not _was_caught(fault, v)]
+    shown = {m: (v or "")[:200] for m, v in caught.items()}
+    drv.known_defect(fault in MISSED_TODAY and bool(missed), W05_EDGES + f"; here '{fault}' missed in {missed}")
+    assert not missed, f"the fault '{fault}' was not caught (for its own reason) in: {missed} (caught: {shown})"
 
 
 # ============================================================================================== the command for real pages
@@ -668,3 +717,187 @@ def test_d4_the_command_for_real_pages_reports_coverage_and_fails_on_a_fault(d4,
     _control, js = FAULTS["outside range loses a row"]
     bad = R.check_page(headless_session, html, only=["a"], before_js="() => { const g = window.__g7; " + js + " }")
     assert bad["status"] == "failed" and bad["failed"] > 0, bad
+
+
+# ============================================================================================== iteration 2c-a
+# The browser witnesses of the iteration 2 consolidated review (GPT42.RI, 2026-12-19, closing items 2C-01, 2C-03,
+# 2C-04, 2C-13); the others are in test_headless_phase5_4_closure.py. A strict expected failure until 2c-b.
+KD = pytest.mark.xfail(strict=True, raises=drv.KnownDefect,
+                       reason="iteration 2 review closing item: a strict expected failure until iteration 2c-b")
+
+W03_TRANSPORT = ("2C-03 (P0): the page's read turns a selection vector of 0.5 values, or one shorter than the table, "
+                 "into 0/1 rows before any check: the snapshot accepts it")
+MALFORMED_JS = r"""(kind) => {
+  const st = window.__g7.one(m => m.type === 'RIStatistics', 'statistics');
+  const x = window.__g7.all().find(m => m.id === st.intersections[0]);
+  const n = x.row_count(), orig = x.v_compute.bind(x);
+  if (kind === 'half') { x.v_compute = () => orig().map(b => b ? 0.5 : 0); return {n, ok: true} }
+  const v = orig(); let last = n - 1; while (last >= 0 && !v[last]) last--;
+  if (last + 1 >= n) return {n, ok: false};
+  x.v_compute = () => orig().slice(0, last + 1);
+  return {n, ok: true, length: last + 1} }"""
+
+
+@browser
+@KD
+def test_d4_a_malformed_selection_is_refused_by_the_read(d4):
+    """2C-03 (all five reviewers, through the actual browser transport): the main table's selection vector made of 0.5
+    and 0 (truthy, so the page itself still works), and cut after its last selected row (shorter than the table): the
+    snapshot of the invariance tests refuses both, before turning them into rows."""
+    page = d4.page
+    accepted = {}
+    try:
+        for kind in ("half", "short"):
+            info = page.pg.evaluate(MALFORMED_JS, kind)
+            if not info["ok"]:
+                pytest.fail(f"the witness of {kind} could not be made: {info}")
+            try:
+                SW.snapshot(page, f"malformed {kind}")
+                accepted[kind] = info
+            except C.ComparisonError:
+                pass
+            page.reopen()
+    finally:
+        page.reopen()
+        page.notes.clear()
+    drv.known_defect(bool(accepted), W03_TRANSPORT + f"; here accepted: {accepted}")
+
+
+W04_OWN = ("2C-04 (P0): the combined sweep compares the table's rows, not each control's own rows: two rows already "
+           "rejected by the other cuts, exchanged in control a's own pass, leave every compared number unchanged")
+SWAP_JS = r"""([i, j]) => {
+  const f = window.__g7.one(m => m.type === 'RangeFilter' && m.name === 'a', 'a');
+  const orig = f.as_bits.bind(f);
+  window.__c04 = orig;
+  f.as_bits = (o) => { const b = orig(o); if (b == null) return b; const c = Int32Array.from(b);
+    const bi = (c[i >> 5] >>> (i & 31)) & 1, bj = (c[j >> 5] >>> (j & 31)) & 1;
+    if (bi !== bj) { c[i >> 5] ^= 1 << (i & 31); c[j >> 5] ^= 1 << (j & 31) } return c };
+  f.change.emit() }"""
+UNSWAP_JS = r"""() => { const f = window.__g7.one(m => m.type === 'RangeFilter' && m.name === 'a', 'a');
+  f.as_bits = window.__c04; f.change.emit() }"""
+
+
+@browser
+@KD
+def test_d4_each_controls_own_rows_are_compared_in_the_combined_mode(d4):
+    """2C-04 (GPT46's INV54-01): in the combined background of control a, two rows that at least two other controls
+    reject (one inside a's cut [3, 9], one outside, both finite) are exchanged in a's own pass. a's count, the table's
+    rows, the histograms, the profile and the statistics stay the same; the sweep must still fail, naming a's own rows."""
+    a = M.BY_NAME["a"]
+    t = d4.t
+    states = M.conditioned_states("combined", "a")
+    others = [c for c in M.CONTROLS if c.table == "main" and c.name != "a"]
+    rejected_by = np.sum([~M.kept(t, c, states[c.name]) for c in others], axis=0)
+    v = t["main"]["a"].to_numpy(np.float64)
+    finite = np.isfinite(v)
+    inside = finite & (v >= a.cut[0]) & (v <= a.cut[1])
+    cand_i = np.flatnonzero((rejected_by >= 2) & inside)
+    cand_j = np.flatnonzero((rejected_by >= 2) & finite & ~inside)
+    if not (cand_i.size and cand_j.size):
+        pytest.fail("no two rows rejected by at least two other controls: the witness cannot be made")
+    i, j = int(cand_i[0]), int(cand_j[0])
+    with d4.page.case("own rows, masked swap") as p:
+        d4.background("combined", a)
+        p.pg.evaluate(SWAP_JS, [i, j])
+        p.waited("a: rows %d and %d exchanged in its own pass" % (i, j))
+        try:
+            def reference(state):
+                st = dict(states, a=state)
+                e = d4.expect(st)
+                return {"ids": e["ids"]["main"], "hists": e["hists"], "prof": e["prof"]}
+            res = SW.sweep(p, "a", "main", a.states, "combined", HISTS, PROFS, reference=reference,
+                           hist_tables=HIST_TABLES, prof_tables={"hxy_1": "main"}, back_state=a.background)
+            found = res.ledger.problems()
+        finally:
+            p.pg.evaluate(UNSWAP_JS)
+            p.waited("a: own pass repaired")
+        drv.known_defect(found == [], W04_OWN + f"; here rows {i} and {j} (ids {t['main']['rid'].iloc[i]}, "
+                                               f"{t['main']['rid'].iloc[j]}): no problem")
+        assert any("own rows" in q for q in found), f"the sweep failed, but not for a's own rows: {found[:3]}"
+
+
+W13_COMMAND = ("2C-13 (P1): the command for real pages reports success for work it did not do: no mode, an unknown mode "
+               "(taken as 'as opened'), an unknown control (left out silently); and its report does not say what it "
+               "covered")
+
+
+@browser
+@KD
+def test_d4_the_command_refuses_work_it_cannot_do_and_reports_its_scope(d4, headless_session):
+    """2C-13 (GPT42, GPT43, GPT46, GPT48): ri_invariance_check on D4 with no mode, with the unknown mode 'isolatd', and
+    with the unknown control 'no_such_control' is refused (a ValueError naming it, or a report that is not 'passed');
+    the command line with --modes "" exits with a status other than 0. A correct request reports its scope: the
+    controls and modes requested and swept, the arrays restored and checked, and what it does not cover (profiles,
+    N-dimensional histograms, relations between tables)."""
+    from .dashboards import ri_invariance_check as R
+    html = d4.out / "page.html"
+    wrong = {}
+    for label, kw in {"no mode": {"only": ["a"], "modes": ()}, "unknown mode": {"only": ["a"], "modes": ("isolatd",)},
+                      "unknown control": {"only": ["a", "no_such_control"], "modes": ("isolated",)}}.items():
+        try:
+            r = R.check_page(headless_session, html, **kw)
+        except ValueError as exc:
+            what = {"no mode": "mode", "unknown mode": "isolatd", "unknown control": "no_such_control"}[label]
+            assert what in str(exc), f"{label}: a refusal that does not name {what!r}: {exc}"
+            continue
+        if r["status"] == "passed":
+            wrong[label] = f"passed ({r['passed']} checks passed)"
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[4]) + os.pathsep + env.get("PYTHONPATH", "")
+    status = subprocess.run([sys.executable, "-m", "RootInteractive.InteractiveDrawing.bokeh.headless.dashboards."
+                             "ri_invariance_check", str(html), "--modes", "", "--controls", "a"],
+                            capture_output=True, text=True, timeout=300, env=env).returncode
+    if status == 0:
+        wrong["--modes ''"] = "exit status 0"
+    ok = R.check_page(headless_session, html, only=["a"], modes=("isolated",))
+    scope = ok.get("scope")
+    if not scope:
+        wrong["scope"] = "the report has no scope"
+    drv.known_defect(bool(wrong), W13_COMMAND + f"; here {wrong}")
+    assert ok["status"] == "passed", ok
+    for key in ("requested", "swept", "restored", "not_covered"):
+        assert key in scope, f"the scope does not say {key}: {scope}"
+    assert scope["swept"] == ["a (isolated)"] and scope["not_covered"], scope
+
+
+@browser
+def test_d4_replacements_of_equal_word_count_and_with_every_control_off(d4):
+    """2C-01 (acceptance: "same-word-size/equal-length changes, 0 -> 33 and all-off"): the main table replaced in the
+    sequence 31 rows, 32 rows (the same single 32-row word), 32 other rows (the same length, other row ids), 0 rows,
+    33 rows, N; once with cuts (combined background of the control d) and once with every control off. After each
+    step the rows (ids), the histogram hx and the main table's line equal the reference on the new table."""
+    page = d4.page
+    codes = page.pg.evaluate(CODES_JS)
+    base = M.tables(ROWS)
+    main = base["main"]
+    steps = [("31", main.iloc[:31]), ("32", main.iloc[:32]), ("32 other rows", main.iloc[1000:1032]),
+             ("0", main.iloc[:0]), ("33", main.iloc[:33]), ("N", main)]
+    bad = {}
+    for background in ("combined", "all off"):
+        with page.case(f"replacement, {background}") as p:
+            if background == "combined":
+                states = d4.background("combined", M.BY_NAME["d"])
+            else:
+                states = {c.name: "off" for c in M.CONTROLS}
+                p.apply("every control off", [["popup", c.name, "off"] for c in M.CONTROLS])
+            for label, frame in steps:
+                frame = frame.reset_index(drop=True)
+                t = {"main": frame, "other": base["other"]}
+                p.pg.evaluate(REPLACE_JS, [_encode(p, frame, codes), len(frame)])
+                p.waited(f"replaced: {label} ({background})")
+                snap = SW.snapshot(p, label, ["hx"])
+                e = d4.expect(states, t=t)
+                problems = []
+                for check in (lambda: C.same_rows(snap.tables["main"]["ids"], e["ids"]["main"], f"{label}: rows"),
+                              lambda: C.same_histogram(snap.hists["hx"], e["hists"]["hx"], f"{label}: histogram hx")):
+                    try:
+                        check()
+                    except C.ComparisonError as exc:
+                        problems.append(str(exc)[:200])
+                st = e["stats"]["main"]
+                if ST.parse_line(snap.tables["main"]["line"] or "") != ("main", st["selected"], st["all"]):
+                    problems.append(f"{label}: the line {snap.tables['main']['line']!r}, the reference "
+                                    f"{st['selected']} / {st['all']}")
+                if problems:
+                    bad[f"{background}, {label}"] = problems
+    assert not bad, f"problems in {len(bad)} steps: " + "; ".join(f"{k}: {v[:2]}" for k, v in bad.items())

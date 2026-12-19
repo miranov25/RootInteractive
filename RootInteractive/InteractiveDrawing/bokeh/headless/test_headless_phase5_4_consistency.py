@@ -87,10 +87,11 @@ FAULT_JS = _wrap(r"""
   undo();
   await refresh();
   // iteration 2b (S4-05): the fault was put in on purpose and found: acknowledged here, so the harness's check of the
-  // problems seen during the step judges only what this test did not expect
-  const acknowledged = (window.__RI_STATISTICS_SEEN || []).slice();
-  window.__RI_STATISTICS_SEEN = [];
-  return {before, during, line, global_problems, where, after: st.ri_problems.slice(), acknowledged,
+  // problems seen during the step judges only what this test did not expect; iteration 2c (2C-08): only the problems
+  // of the identities this case expects (arg.ack)
+  const ack = acknowledge(arg.ack);
+  const acknowledged = ack.acknowledged;
+  return {before, during, line, global_problems, where, after: st.ri_problems.slice(), acknowledged, ack,
           line_after: named('ri_table_line:main').text, runs: st.check_runs - runs0, n};""")
 
 
@@ -101,6 +102,12 @@ def _tags(problems):
         m = re.match(r"(\[\d\]|shape|bounds|ids|refresh)", p)
         out.add(m.group(1) if m else "?")
     return out
+
+
+def _ack_patterns(identities) -> list:
+    """Iteration 2c (2C-08): the regular expressions of the problems a deliberate fault is expected to cause, one per
+    identity ("[1]" ... "[6]", "shape", "bounds", "ids", "refresh"): only these are acknowledged."""
+    return ["^" + re.escape(i) + " " if i.startswith("[") else "^" + i + ": " for i in sorted(identities)]
 
 
 # (case, mode) -> (fault, steps after STATE, identities that must be found, identities that must not be found)
@@ -126,6 +133,11 @@ CASES = {
 }
 
 
+# iteration 2c (2C-08): what else a fault causes, by its nature, besides the identities it must be found by: these are
+# acknowledged with it; anything else seen during the step fails the test
+ALSO = {("drift", "full"): {"[3]"}, ("offpass", "basic"): {"[1]", "[3]"}, ("shape", "basic"): {"[1]", "[3]"}}
+
+
 @_node
 @pytest.mark.parametrize("case,mode", sorted(CASES))
 def test_c1_each_fault_is_found_by_the_checks_it_should_and_cleared_after(node_session, tmp_path, case, mode):
@@ -134,7 +146,8 @@ def test_c1_each_fault_is_found_by_the_checks_it_should_and_cleared_after(node_s
     carries "⚠" exactly while there is a problem; everything is clear afterwards; "off" runs no check."""
     fault, steps, must, must_not = CASES[(case, mode)]
     p, report = _node_page(node_session, tmp_path, f"checks_{case}_{mode}", _page(mixed_table(150), mixed_widgets()))
-    got = _eval(p, report, FAULT_JS, {"mode": mode, "fault": fault, "steps": STATE + steps, "controls": [], "tables": ["main"]})
+    got = _eval(p, report, FAULT_JS, {"mode": mode, "fault": fault, "steps": STATE + steps, "controls": [], "tables": ["main"],
+                                      "ack": _ack_patterns(must | ALSO.get((case, mode), set()))})
     assert "error" not in got, got
     assert got["before"] == [], f"problems before the fault: {got['before']}"
     found = _tags(got["during"])
@@ -144,6 +157,9 @@ def test_c1_each_fault_is_found_by_the_checks_it_should_and_cleared_after(node_s
     assert got["global_problems"] == got["during"], "the console's __RI_STATISTICS_PROBLEMS differs from the model's"
     assert got["after"] == [] and not got["line_after"].startswith("⚠"), f"not cleared: {got['after']}, {got['line_after']!r}"
     assert (got["runs"] == 0) == (mode == "off"), f"the checks ran {got['runs']} times in mode {mode}"
+    # iteration 2c (2C-08): what was seen during the step is exactly what this case expects, nothing else
+    assert _tags(got["acknowledged"]) <= must | ALSO.get((case, mode), set()), f"{case}/{mode}: seen during the step, not expected: {got['acknowledged']}"
+    assert got["ack"]["unexpected"] == [] and got["ack"]["unmatched"] == [], got["ack"]
 
 
 @_node

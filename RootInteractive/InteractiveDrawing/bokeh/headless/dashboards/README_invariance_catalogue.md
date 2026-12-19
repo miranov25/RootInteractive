@@ -106,6 +106,37 @@ The `test_d4_a_fault_put_into_the_page_is_caught` cases are:
 4. a histogram loses an entry;
 5. a histogram has a wrong edge;
 6. lines are attached to the wrong tables;
-7. a bin slider is not connected.
+7. a bin slider is not connected;
+8. a histogram has a wrong interior upper edge (iteration 2c, 2C-05; missed before 2c-b);
+9. a profile has a wrong interior upper edge (iteration 2c, 2C-05; missed before 2c-b).
+
+From iteration 2c, a fault counts as caught only when the failure names it (`FAULT_REASONS`, 2C-08): a page error or
+a page that did not settle is not the fault caught.
+
+## Iteration 2c: the closing items of the iteration 2 review (GPT42.RI, 2026-12-19)
+
+The review closed iteration 2 with 13 items (2C-01 to 2C-13). 2c-a adds a failing witness for each (a strict expected
+failure with its exact signature, `KnownDefect`); 2c-b makes them pass. Files: `test_headless_phase5_4_closure.py`
+(closure), `test_headless_invariance_missing.py` (D4).
+
+| Item | What was wrong | Witness (2c-a) | Kind |
+|---|---|---|---|
+| 2C-01 | an unfinished filter shown as a valid selection; a filter given another table keeps the old one | closure `test_2c01_an_unfinished_filter_…[same table, length]`, `test_2c01_a_filter_given_another_table_follows_it`; D4 `test_d4_replacements_of_equal_word_count_and_with_every_control_off` (passes) | page |
+| 2C-02 | damaged counts, vector or row list not found with every control off; two packed-length rules | closure `test_2c02_damaged_counts_…` (3), `test_2c02_the_intersection_and_the_checks_admit_…` (2); T20 n = 64 (passes) | page |
+| 2C-03 | a raw selection converted before it is checked | closure `test_2c03_…`; D4 `test_d4_a_malformed_selection_is_refused_by_the_read` | test tools |
+| 2C-04 | own rows of a control not compared in the combined mode | D4 `test_d4_each_controls_own_rows_are_compared_in_the_combined_mode` | test tools |
+| 2C-05 | fractional bins; edges rebuilt from lower edges only; ND cells | closure `test_2c05_…`; D4 faults 8 and 9 | test tools |
+| 2C-06 | the "all controls" rows of the selection table not checked | closure `test_2c06_…` | test tools |
+| 2C-07 | NOT_APPLICABLE without permission; missing reference keys; state after a sweep; stage 2 and 3 helpers | closure `test_2c07_…` (3; FakePage, a page without a browser) | test tools |
+| 2C-08 | an acknowledgement that clears everything; any failure counted as a fault caught | closure `test_2c08_…` (2); the shared `acknowledge(patterns)` of the statistics tests | test tools |
+| 2C-09 | numeric infinities in a mixed list; pd.NA as a choice | closure `test_2c09_…` (2); the text '<NA>' and the sparse 2**30 whitelist (pass) | page |
+| 2C-10 | the query shown is not the query applied | closure `test_2c10_…[conflicting, options only]`; value only and both equal pass | page |
+| 2C-11 | old numbers left when a table cannot be counted; counts from another table | closure `test_2c11_…` (2) | page |
+| 2C-12 | a table line in one tab only; a table without a figure; a control on a joined view | closure `test_2c12_…` (3); native linked tables (passes) | page |
+| 2C-13 | the command for real pages reports success for no work | D4 `test_d4_the_command_refuses_work_it_cannot_do_and_reports_its_scope` | test tools |
+
+The D3 extension is done on native linked tables (collisions and tracks with a join), not on the ToyMC page D3, whose
+sliders are the generator's own and carry no popups: each table keeps its own rows, the join keeps every child row with
+its parent's columns (multiplicity three, one orphan), and no line is invented for the join.
 
 All seven are caught. The same classes are taken back in the code with the fixes in 2b (take-back log).
