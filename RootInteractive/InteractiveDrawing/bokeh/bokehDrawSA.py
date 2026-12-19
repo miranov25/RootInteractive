@@ -265,18 +265,33 @@ def _withLegendLine(widgetList, tableLines=()):
         t = st.table_lines.index(line.id)
         return {st.popups[k] for k in range(len(st.control_tables)) if st.control_tables[k] == t and st.popups[k]}
 
+    def another_view(line, k):
+        """PHASE_5_4 iteration 2c (2C-12): one more view of a table line, for another tab with controls of its table;
+        the statistics model writes the same text into it."""
+        from RootInteractive.InteractiveDrawing.bokeh.bokehTools import _tableLine
+        st = next((t for t in line.tags if type(t).__name__ == "RIStatistics"), None)
+        view = _tableLine(line.name[len("ri_table_line:"):])
+        view.name = f"{line.name}#{k}"
+        view.tags = list(view.tags) + ([st] if st is not None else [])
+        if st is not None and line.id in st.table_lines:
+            st.extra_lines = list(st.extra_lines) + [view.id]
+            st.extra_line_tables = list(st.extra_line_tables) + [st.table_lines.index(line.id)]
+        return view
+
     panels = [m for m in widgetList.select({"type": TabPanel})]
     if panels:
         withPopups = [p for p in panels if list(p.child.select({"type": PopupButton}))]
-        # each table line goes to the first tab that holds a control of its own table; a line whose controls are in
-        # no tab (laid out elsewhere) goes to the first tab with controls, as before
+        # each table line goes to the tabs that hold a control of its own table: the line itself to the first, a view
+        # of it to every other (iteration 2c, 2C-12; before, only the first showed it); a line whose controls are in no
+        # tab (laid out elsewhere) goes to the first tab with controls, as before
         own = {id(p): [] for p in withPopups}
         for line in pending:
             ids = popups_of(line)
-            target = next((p for p in withPopups if any(b.id in ids for b in p.child.select({"type": PopupButton}))),
-                          withPopups[0] if withPopups else None)
-            if target is not None:
-                own[id(target)].append(line)
+            targets = [p for p in withPopups if any(b.id in ids for b in p.child.select({"type": PopupButton}))]
+            if not targets and withPopups:
+                targets = [withPopups[0]]
+            for k, target in enumerate(targets):
+                own[id(target)].append(line if k == 0 else another_view(line, k))
         pending.clear()
         for panel in withPopups:
             panel.child = column([legend(own[id(panel)]), panel.child], sizing_mode="stretch_width")

@@ -27,3 +27,6 @@ class RIStatistics(Model):
     only_here = Bool(False, help="compute 'only here' (needed only by a selection table)")
     check_mode = Enum("basic", "off", "full", help="the self-consistency checks (stage 4): 'basic' (default) reuses what "
                       "is computed anyway, 'full' counts everything again (debugging, tests), 'off' checks nothing")
+    extra_lines = List(String, help="PHASE_5_4 iteration 2c: the ids of more views of the table lines, one in every other "
+                       "tab that holds a control of the line's table")
+    extra_line_tables = List(Int, help="the table of each extra line view (an index into table_names)")

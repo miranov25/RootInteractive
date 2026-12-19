@@ -97,6 +97,14 @@ function pack_booleans(values: any[], out: Int32Array | null){
   return out
 }
 
+// PHASE_5_4 iteration 2c (review item 2C-02): the packed lengths a filter's pass may have for a table of n rows:
+// ceil(n/32) words, as every filter of the page makes it, and floor(n/32) + 1, the length a text query's pass had before
+// PHASE_5 WG-D3 (one word more when n is a multiple of 32; the same length otherwise). The statistics checks admit
+// exactly the same lengths (RIStatistics.ts). Any other length is not counted: the filter stays pending.
+export function admitted_words(words: number, n: number): boolean {
+  return words === Math.ceil(n / 32) || words === Math.floor(n / 32) + 1
+}
+
 export class LazyIntersectionFilter extends RIFilter {
   properties: LazyIntersectionFilter.Props
 
@@ -125,6 +133,10 @@ export class LazyIntersectionFilter extends RIFilter {
   // are made again from every filter
   counted_rows: number | null
   pending_filters: number = 0      // filters not counted yet: their pass does not cover the table (iteration 2b)
+  // PHASE_5_4 iteration 2c (2C-01): which filters are pending (their index in `filters`); while any is, the selection is
+  // incomplete: RIStatistics marks the table and names the filters, also in its basic mode
+  pending_indices: number[] = []
+  private _ri_sources?: Set<any>
 
   initialize(){
     super.initialize()
@@ -146,11 +158,17 @@ export class LazyIntersectionFilter extends RIFilter {
     }
     // PHASE_5_4 stage 2 (W1, 7.4): a table replaced or changed in length, also while every filter is off; the filters
     // are read again later (lazily), after they have seen the change themselves
-    const sources = new Set<any>()
+    this.connect_sources()
+  }
+
+  // PHASE_5_4 iteration 2c (2C-01): every table a filter reads, also one a filter is given later (its source changed):
+  // connected once each, when the filter changes
+  connect_sources(): void {
+    if (this._ri_sources == null) this._ri_sources = new Set<any>()
     for (const f of this.filters as any[]) {
-      if (f.source != null) sources.add(f.source)
-    }
-    for (const s of sources) {
+      const s = f.source
+      if (s == null || this._ri_sources.has(s)) continue
+      this._ri_sources.add(s)
       this.connect(s.change, () => this.change_source())
     }
   }
@@ -177,6 +195,7 @@ export class LazyIntersectionFilter extends RIFilter {
 
   change_filter(i: number){
     // Until we add dependency trees, just eagerly compute the values, if all equal don't emit change
+    this.connect_sources()
     this.changed.add(i)
     this.update_counts()
     if(!this._changed_values){
@@ -230,9 +249,8 @@ export class LazyIntersectionFilter extends RIFilter {
         }
         effective = f.invert ? complement(values_bits) : values_bits
       }
-      // (a text query's vector may hold one word more than the table needs: floor(n/32) + 1, PHASE_5 WG-D3)
-      if(effective != null && words_expected != null &&
-         (effective.length < words_expected || effective.length > words_expected + 1)){
+      // iteration 2c (2C-02): only the admitted lengths are counted (admitted_words); the statistics checks admit the same
+      if(effective != null && words_expected != null && !admitted_words(effective.length, n!)){
         pending.push(x)
         continue
       }
@@ -254,6 +272,7 @@ export class LazyIntersectionFilter extends RIFilter {
       this.changed.add(x)
     }
     this.pending_filters = pending.length
+    this.pending_indices = pending
     // counts made again for a new length: the selection changed, whatever the filters say
     this._changed_values ||= rebuilt
   }

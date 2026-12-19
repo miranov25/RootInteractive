@@ -77,11 +77,24 @@ window.__g7 = {
     const {MenuItemClick} = Bokeh.require('core/bokeh_events');
     p.trigger_event(new MenuItemClick(value)) },
   bits(v, n, enc) {                         // the first n values of a filter's vector as 0/1, and the selected ones past n
+    // iteration 2c (review item 2C-03): the raw vector is checked before it is turned into 0/1: its length (it must
+    // cover the n rows) and every value must be true, false, 0 or 1 (`invalid`: how many are not, the first at
+    // `first_invalid`); before, [0.5, 0] and a vector shorter than the table were read as rows
     const u = new Uint8Array(n);
-    let extra = 0;
+    let extra = 0, invalid = 0, first = -1;
+    for (let i = 0; i < v.length; i++) {
+      const x = v[i];
+      if (!(x === true || x === false || x === 0 || x === 1)) { if (invalid++ === 0) first = i }
+    }
     for (let i = 0; i < n; i++) u[i] = v[i] ? 1 : 0;
     for (let i = n; i < v.length; i++) if (v[i]) extra++;
-    return {rows: this.pack(u, enc), n: n, padding_selected: extra} },
+    return {rows: this.pack(u, enc), n: n, padding_selected: extra, length: v.length, invalid: invalid,
+            first_invalid: first} },
+  // iteration 2c (2C-04): the rows a packed pass keeps among the first n (bit i of word i >> 5)
+  passRows(pass, n, enc) {
+    const u = new Uint8Array(n);
+    for (let i = 0; i < n; i++) u[i] = (i >> 5) < pass.length && ((pass[i >> 5] >>> (i & 31)) & 1) ? 1 : 0;
+    return {rows: this.pack(u, enc), n: n, words: pass.length} },
   values(list) {
     return list.map(([kind, key]) => { const v = this.widget(kind, key)[this.prop(kind)];
                                         return Array.isArray(v) ? Array.from(v) : v }) },
@@ -147,7 +160,7 @@ window.__g7 = {
       out['col:' + table] = o }
     for (const name of spec.hist || []) {
       const h = this.one(m => m.type === 'HistoNdCDS' && m.name === name, 'histogram ' + name);
-      const nb = Array.from(h.nbins), edges = [];
+      const nb = Array.from(h.nbins), edges = [], bottoms = [], tops = [];
       const count = h.get_column('bin_count');
       let stride = 1;
       for (let a = 0; a < nb.length; a++) {
@@ -155,14 +168,18 @@ window.__g7 = {
         for (let k = 0; k < nb[a]; k++) e[k] = bot[k * stride];
         e[nb[a]] = top[(nb[a] - 1) * stride];
         edges.push(this.pack(new Uint8Array(e.buffer), enc));
+        // iteration 2c (2C-05): the full edge fields too (every cell), checked against the edges in invariance_compare
+        bottoms.push(this.f64(bot, enc)); tops.push(this.f64(top, enc));
         stride *= nb[a] }
-      out['hist:' + name] = {nbins: nb, vars: Array.from(h.sample_variables), count: this.f64(count, enc), edges: edges} }
+      out['hist:' + name] = {nbins: nb, vars: Array.from(h.sample_variables), count: this.f64(count, enc), edges: edges,
+                             bottoms: bottoms, tops: tops} }
     for (const [name, cols] of spec.hist1 || []) {        // a 1D histogram (HistogramCDS), with extra counts `cols`
       const h = this.one(m => m.type === 'HistogramCDS' && m.name === name, '1D histogram ' + name);
       const bot = h.get_column('bin_bottom'), top = h.get_column('bin_top'), nb = bot.length, e = new Float64Array(nb + 1);
       for (let k = 0; k < nb; k++) e[k] = bot[k];
       e[nb] = top[nb - 1];
-      const o = {nbins: [nb], vars: [h.sample], count: this.f64(h.get_column('bin_count'), enc), edges: [this.pack(new Uint8Array(e.buffer), enc)]};
+      const o = {nbins: [nb], vars: [h.sample], count: this.f64(h.get_column('bin_count'), enc), edges: [this.pack(new Uint8Array(e.buffer), enc)],
+                 bottoms: [this.f64(bot, enc)], tops: [this.f64(top, enc)]};      // iteration 2c (2C-05)
       for (const c of cols) { const v = h.get_column(c); o[c] = v == null ? null : this.f64(v, enc) }
       out['hist:' + name] = o }
     for (const name of spec.stack || []) {                  // which series a stacked table holds, and its length
@@ -230,9 +247,21 @@ window.__g7 = {
           ', the model named ri_stats:' + c + ' is ' + (tx ? tx.id : 'absent'));
       const pn = this.all().filter(m => m.name === 'popup:' + c);
       if (p != null && (pn.length !== 1 || pn[0] !== p)) out.association.push('control ' + c + ': its popup is not the model named popup:' + c);
+      // iteration 2c (2C-04): the control's own rows, as its table's intersection counts them (the pass it remembers for
+      // the control's filter; null when the filter is off: every row); own_error when the filter is not in it
+      const x = get(st.intersections[st.control_tables[k]]);
+      let own = null, own_error = null;
+      if (x == null || f == null) own_error = 'no intersection or no filter';
+      else {
+        const j = x.filters.indexOf(f), n = x.row_count();
+        if (j < 0) own_error = 'the filter is not in its table\'s intersection';
+        else if (f.active) {
+          const pass = x.old_values[j];
+          own = pass == null ? null : this.passRows(pass, n, enc) } }
       out.controls[c] = {label: p ? p.label : null, active: f ? f.active : null, invert: f ? !!f.invert : null,
                          missing: f && f.missing != null ? f.missing : null, outside: f && f.outside != null ? !!f.outside : null,
-                         text: tx ? tx.text : null, table: st.table_names[st.control_tables[k]], filter: f ? f.id : null} });
+                         text: tx ? tx.text : null, table: st.table_names[st.control_tables[k]], filter: f ? f.id : null,
+                         own: own, own_error: own_error} });
     const tab = this.all().find(m => m.type === 'DataTable');
     if (tab) {
       const d = tab.source.data;
@@ -267,7 +296,10 @@ def decode(raw: dict) -> dict:
         elif k.startswith("hist:"):
             out[k] = {"count": _f64(v["count"]), "edges": [_f64(e) for e in v["edges"]], "nbins": v["nbins"],
                       "vars": v["vars"]}
-            out[k].update({c: _f64(x) for c, x in v.items() if c not in ("count", "edges", "nbins", "vars")})
+            for c in ("bottoms", "tops"):                       # iteration 2c (2C-05): the full edge fields
+                if v.get(c) is not None:
+                    out[k][c] = [_f64(e) for e in v[c]]
+            out[k].update({c: _f64(x) for c, x in v.items() if c not in ("count", "edges", "nbins", "vars", "bottoms", "tops")})
         elif k.startswith("stack:"):
             out[k] = v
         elif k.startswith("prof:") or k.startswith("drawn:"):
@@ -490,10 +522,15 @@ class Page:
         for t in raw["tables"].values():
             if t.get("mask") is not None:
                 t["padding"] = t["mask"]["padding_selected"]
+                # iteration 2c (2C-03): what the raw vector was, before it became 0/1 (checked by the snapshot)
+                t["raw"] = {k: t["mask"].get(k) for k in ("length", "invalid", "first_invalid")}
                 t["mask"] = np.frombuffer(base64.b64decode(t["mask"]["rows"]), dtype=np.uint8).copy()
             if t.get("rid") is not None:
                 f = _f64(t["rid"])
                 t["rid"] = f.astype(np.int64) if np.all(f == np.round(f)) else f
+        for c in raw["controls"].values():                      # iteration 2c (2C-04): the control's own rows
+            if c.get("own") is not None:
+                c["own"] = np.frombuffer(base64.b64decode(c["own"]["rows"]), dtype=np.uint8).astype(bool)
         if self.timings:
             self.timings[-1]["read_s"] = round(self.timings[-1].get("read_s", 0) + time.perf_counter() - t0, 4)
         return raw

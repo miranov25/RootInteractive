@@ -1621,6 +1621,12 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                     if column[0]["type"] == "column":
                         # PHASE_5_4 stage 3 (T25): a control on another table's column ("tr.pt") takes the values of
                         # that table, under both names (the control's and the table's own)
+                        if cds_names[0] is not None and "data" not in cdsDict[cds_names[0]]:
+                            # PHASE_5_4 iteration 2c (2C-12): a joined view has no rows of its own to filter (its rows
+                            # are its child table's); the control is refused by name (it failed with KeyError 'data')
+                            raise ValueError(f"control {optionWidget.get('name', variables[1][0])!r} on "
+                                             f"{variables[1][0]!r}: {cds_names[0]!r} is a joined view, not a table with "
+                                             f"rows of its own; put the control on the table it joins")
                         ownData = dfQuery if cds_names[0] is None else cdsDict[cds_names[0]]["data"]
                         fakeDf = {varName: ownData[varName]}
                         if variables[1][0] != varName:
@@ -1836,10 +1842,15 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
             # (TQ-D2): an empty text is no condition ("return true"); before, it dropped the function, the previous
             # selection stayed, and the next query logged a TypeError.
             queryParameters = {j: paramDict[j]["value"] for j in paramDict}
-            queryText = optionWidget.get("value", "return true")
-            # PHASE_5_4 iteration 2b (stage 2 item 10): the editor shows the query that is active (it was empty)
-            if not localWidget.value:
-                localWidget.value = queryText
+            # PHASE_5_4 iteration 2c (2C-10): one query, shown and applied: `value`, else the editor's own options.value
+            # (applied too: before, only shown, and "return true" applied); two different ones are refused by name
+            editorText = optionWidget.get("options", {}).get("value", None)
+            queryValue = optionWidget.get("value", None)
+            if queryValue is not None and editorText is not None and queryValue != editorText:
+                raise ValueError(f"textQuery {optionWidget.get('name', '')!r}: two different queries, value "
+                                 f"{queryValue!r} and options.value {editorText!r}; give one")
+            queryText = queryValue if queryValue is not None else (editorText if editorText is not None else "return true")
+            localWidget.value = queryText
             transform = CustomJSNAryFunction(parameters=queryParameters, fields=[], func=queryText if queryText.strip() else "return true")
             localWidget.js_on_change("value", CustomJS(args={"mapper":transform}, code="""
                 mapper.func = this.value.trim() === "" ? "return true" : this.value
@@ -2371,6 +2382,12 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
     for fitSource, fitColumns in fitterColumns:
         _, _, memoized_columns, fit_sources = getOrMakeColumns(fitColumns, fitSource, cdsDict, paramDict, jsFunctionDict, memoized_columns, aliasDict, cdsFullGetter=getOrMakeCdsFull)
         sources.update(fit_sources)
+    # PHASE_5_4 iteration 2c (2C-12): a table with its own controls but no figure gets its tables made too (they are
+    # made when a figure or a histogram uses the table); its controls' filters read them. Before, the page build failed
+    # ("source doesn't have a value set").
+    for iName, widgets in widgetDict.items():
+        if iName in cdsDict and any("filter" in w for w in widgets.get("widgetList", [])):
+            getOrMakeCdsFull(cdsDict, paramDict, iName)
     histoList = []
     for cdsKey, cdsValue in cdsDict.items():
         # Ignore unused data sources
@@ -2455,6 +2472,7 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
         cdsFull.columnDependencies = list(aliasArrayLocal)
 
     tableIntersections = {}       # PHASE_5_4 stage 3: each table's intersection of its controls' filters
+    unattachedIntersections = []  # iteration 2c (2C-12): those no figure, histogram or drawn table uses
     for iName, iCds in cdsDict.items():
         if "cdsFull" not in iCds:
             continue
@@ -2477,16 +2495,23 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
         for iWidget in widgetList:
             if "filter" in iWidget:
                 field = iWidget["filter"].field
-                if memoized_columns[iName][field]["type"] in ["alias", "expr"]:
+                # iteration 2c (2C-12): a control's column on a table without figures is known only under its full name
+                # ("coll.vz"), not under the field its filter reads ("vz"): then it is a column of the table
+                memo = memoized_columns.get(iName, {}).get(field, {"type": "column"})
+                if memo["type"] in ["alias", "expr"]:
                     iWidget["filter"].source = cdsFull
                 else:
                     iWidget["filter"].source = cdsOrig    
                 intersectionFilter.filters.append(iWidget["filter"])
         # PHASE_5_4 stage 4: the statistics count a table only when its intersection is part of the page (a figure or a
         # histogram of the table uses it); else no model id would name it (found by the checks on a joined page)
-        onPage = len(intersectionFilter.filters) > 0 and (bool(histoList) or bool(cdsSel))
+        # iteration 2c (2C-12): also a table with controls and no figure; its intersection is then made part of the page
+        # by the statistics model (its tags), so that the model finds it by its id
+        onPage = len(intersectionFilter.filters) > 0
         if onPage:
             tableIntersections[iName] = intersectionFilter
+            if not (histoList or cdsSel):
+                unattachedIntersections.append(intersectionFilter)
         if cdsSel is not None:
             for iFilter, iCdsSel in cdsSel.items():
                 filterNew = iCds.get("filters", {}).get(iFilter, None)
@@ -2572,8 +2597,10 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
     for i in selectionTables:
         i.source = selectionCDS
         i.view = CDSView()
-    _makeStatistics(widgetDict, tableIntersections, controlCounts, selectionCDS if selectionTables else None,
-                    tableRows if selectionTables else {}, selectionTables, plotDict, statisticsCheck)
+    _stats = _makeStatistics(widgetDict, tableIntersections, controlCounts, selectionCDS if selectionTables else None,
+                             tableRows if selectionTables else {}, selectionTables, plotDict, statisticsCheck)
+    if _stats is not None and unattachedIntersections:
+        _stats.tags = list(_stats.tags) + unattachedIntersections
     if isinstance(options['layout'], list) or isinstance(options['layout'], dict):
         pAll = processBokehLayoutArray(options['layout'], plotArray, plotDict)
     if options['doDraw']:
@@ -2905,15 +2932,36 @@ _QUERY_TEXTS = {"off": "off: all rows", "on": "the rows where the query is true"
                 "¬": "the rows where the query is false (this includes rows where a missing value makes the query false)"}
 
 
+def _isMissingScalar(x) -> bool:
+    """PHASE_5_4 iteration 2c (2C-09): one value of a list, missing or not: None, pandas' NA and NaT, and a number that
+    is not finite (NaN, +inf, -inf), also inside a column of mixed values. Texts ("inf", "nan", "<NA>", "") are values."""
+    if x is None or x is pd.NA or x is pd.NaT:
+        return True
+    if isinstance(x, (float, np.floating)):
+        return not np.isfinite(x)
+    if isinstance(x, (str, bytes)):
+        return False
+    try:
+        return bool(pd.isna(x))
+    except (TypeError, ValueError):
+        return False
+
+
 def _listMissingMask(values) -> np.ndarray:
     """PHASE_5_4 stage 2 (7.2): missing values of a list column, decided on the original values: a number that is not
-    finite (NaN, +inf, -inf); a text pandas calls missing (None, NaN). The texts "nan", "None", "inf", "" are values."""
+    finite (NaN, +inf, -inf); a text pandas calls missing (None, NaN). The texts "nan", "None", "inf", "" are values.
+    Iteration 2c (2C-09): in a column of mixed values too, a number that is not finite is missing (before, +-inf were
+    taken as choices there), and pandas' NA."""
     a = np.asarray(values)
     if a.dtype.kind == "f":
         return ~np.isfinite(a)
     if a.dtype.kind in "iub":
         return np.zeros(len(a), dtype=bool)
-    return np.asarray(pd.isna(pd.Series(a, dtype=object)), dtype=bool)
+    miss = np.asarray(pd.isna(pd.Series(a, dtype=object)), dtype=bool)
+    numeric = np.fromiter((isinstance(x, (float, np.floating)) for x in a.tolist()), dtype=bool, count=len(a))
+    if numeric.any():
+        miss |= numeric & np.fromiter((_isMissingScalar(x) for x in a.tolist()), dtype=bool, count=len(a))
+    return miss
 
 
 def _listEncoding(values, authorList=None):
@@ -2931,8 +2979,8 @@ def _listEncoding(values, authorList=None):
     else:
         # PHASE_5_4 iteration 2b (stage 2 item 6): a missing value in the author's list (None, NaN, +-inf) is no entry:
         # its rows are the missing rows of the popup's states, never a choice; the texts 'inf', 'nan', 'None', '' stay
-        def _isMissingEntry(e):
-            return e is None or (isinstance(e, (float, np.floating)) and not np.isfinite(e))
+        def _isMissingEntry(e):       # iteration 2c (2C-09): pandas' NA too (it became a choice "<NA>")
+            return _isMissingScalar(e)
         dropped = [e for e in authorList if _isMissingEntry(e)]
         if dropped:
             logging.getLogger(__name__).info("list control on column %r: %r in the author's list are missing values, "

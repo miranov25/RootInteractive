@@ -35,6 +35,7 @@ export class ColumnFilter extends RIFilter {
 
   private cached_vector: boolean[]
   private dirty_source: boolean
+  private connected_source?: ColumnarDataSource | null
 
   initialize(){
     super.initialize()
@@ -44,13 +45,24 @@ export class ColumnFilter extends RIFilter {
   connect_signals(): void {
     super.connect_signals()
 
-    this.connect(this.source.change, this.mark_dirty_source)
+    // PHASE_5_4 iteration 2c (2C-01): the filter given another table (its source changed) drops its cached pass, follows
+    // the new table's changes (only those of its current table) and tells the intersection; before, it kept the rows of
+    // its old table (GPT48's compiled ColumnFilter, GPT44)
+    this.connect(this.properties.source.change, () => { this.connect_source(); this.mark_dirty_source() })
+    this.connect_source()
     this.connect(this.properties.value.change, this.mark_dirty_source)
     // PHASE_5_4 stage 2 (7.3): the rule's other properties invalidate the cache too; the change of the model itself
     // is the one signal the table's intersection hears
     this.connect(this.properties.outside.change, () => { this.dirty_source = true })
     this.connect(this.properties.active.change, () => { this.dirty_source = true })
     this.connect(this.properties.field.change, () => { this.dirty_source = true })
+  }
+
+  private connect_source(): void {
+    const s = this.source
+    if (s == null || s === this.connected_source) return
+    this.connected_source = s
+    this.connect(s.change, () => { if (this.source === s) this.mark_dirty_source() })
   }
 
   mark_dirty_source(){

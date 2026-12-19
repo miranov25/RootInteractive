@@ -317,8 +317,7 @@ SHORT_JS = _stats_wrap(r"""
   x.cached_vector = kept;
   await settle([], () => st.schedule());
   // the fault was put in on purpose: only the problems it causes are acknowledged (S4-05; iteration 2c, item 2C-08)
-  const ack = acknowledge(['^shape: table main: the selection vector has \\d+ values for \\d+ rows$',
-                           '^\\[2\\] selection: table main: \\d+ rows differ between the counts and the selection vector']);
+  const ack = acknowledge(['^shape: table main: the selection vector has \\d+ values for \\d+ rows$']);
   return {during, after: st.ri_problems.slice(), n: x.row_count(), short: Math.floor(v.length / 2), ack}""")
 
 

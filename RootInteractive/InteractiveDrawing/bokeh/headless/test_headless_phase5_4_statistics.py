@@ -119,7 +119,9 @@ HELPERS = LIST_HELPERS + r"""
   };
   const columnOf = c => { for (const s of models.filter(m => m.type === 'ColumnDataSource' && m.data && c in m.data)) return s; return null };
   const look = () => {
-    const o = {controls: {}, texts: {}, labels: {}, lines: {}, table: tableData(), rows: selected().length,
+    // iteration 2c (2C-07, stage 3 item 7): the rows themselves, not only their number
+    const ids = selected();
+    const o = {controls: {}, texts: {}, labels: {}, lines: {}, table: tableData(), rows: ids.length, row_ids: ids,
                stats: models.filter(m => m.type === 'RIStatistics').map(m => ({only_here: m.only_here}))};
     for (const c of arg.controls) {
       o.controls[c] = stateOf(ctrl(c));
@@ -131,15 +133,19 @@ HELPERS = LIST_HELPERS + r"""
     return o;
   };
   // PHASE_5_4 iteration 2c (review item 2C-08): a fault put into the page on purpose is acknowledged here, after it was
-  // taken out: `patterns` are regular expressions of the problems that fault was expected to cause. The harness's
-  // list of problems seen during the step (window.__RI_STATISTICS_SEEN, iteration 2b) is then emptied.
-  // REGISTERED (2C-08, until iteration 2c-b): every problem seen is removed, so an unrelated problem seen at the same
-  // time is lost with it; 2c-b removes only the matching ones, keeps the others for the harness (the test then fails)
-  // and reports a pattern that matched nothing. Returns {acknowledged, unexpected, unmatched}.
+  // taken out: `patterns` are regular expressions of the problems that fault was expected to cause. Only the problems
+  // they match are removed from the harness's list of problems seen during the step (window.__RI_STATISTICS_SEEN,
+  // iteration 2b); any other stays there, so the harness fails the evaluation (before 2c-b every problem was removed,
+  // an unrelated one with it). Returns {acknowledged, unexpected (left for the harness), unmatched (patterns that
+  // matched nothing)}.
   const acknowledge = (patterns) => {
+    const res = (patterns || []).map(p => new RegExp(p));
     const seen = (globalThis.__RI_STATISTICS_SEEN || []).slice();
-    globalThis.__RI_STATISTICS_SEEN = [];
-    return {acknowledged: seen, unexpected: [], unmatched: []};
+    const acknowledged = seen.filter(q => res.some(r => r.test(q)));
+    const unexpected = seen.filter(q => !res.some(r => r.test(q)));
+    const unmatched = (patterns || []).filter((p, i) => !seen.some(q => res[i].test(q)));
+    globalThis.__RI_STATISTICS_SEEN = unexpected;
+    return {acknowledged, unexpected, unmatched};
   };
   const act = async step => {
     if (step.popup) await choose(popup(step.popup), step.value);
@@ -198,6 +204,18 @@ def _run(node_session, tmp_path, tag, page, controls, steps, tables=("main",), s
                                           "switch_off": switch_off, "look_at": look_at})
     if "error" in got:
         raise AssertionError(got["error"])
+    # iteration 2c (2C-07, stage 3 item 7): one record per step, each of its own step, and with the popup states the
+    # steps asked for (the expected state comes from the actions, not from the page: an ignored action is found)
+    if len(got["steps"]) != len(steps) + 1:
+        raise AssertionError(f"{len(got['steps'])} records for {len(steps)} steps and the load")
+    requested = {}
+    for k, step in enumerate(steps):
+        if step.get("popup"):
+            requested[step["popup"]] = step["value"]
+        rec = got["steps"][k + 1]
+        if rec.get("step") != step:
+            raise AssertionError(f"record {k + 1} is of the step {rec.get('step')}, not of {step}")
+        rec["requested"] = dict(requested)
     return got
 
 
@@ -246,6 +264,7 @@ def expected(df, spec: dict, snap: dict) -> dict:
     ms = [missing_count(df, *spec[c]) for c in names]
     want = S.counts(ps, ms)
     want["by_control"] = dict(zip(names, want["controls"]))
+    want["row_ids"] = np.flatnonzero(np.logical_and.reduce(ps)).tolist() if ps else list(range(len(df)))
     return want
 
 
@@ -254,6 +273,18 @@ def problems(df, spec: dict, snap: dict, where: str, table: bool = True, shown: 
     bad = []
     if snap["rows"] != want["selected"]:
         bad.append(f"{where}: the figures receive {snap['rows']} rows, numpy {want['selected']} (a rule of stage 1 or 2)")
+    # iteration 2c (2C-07, stage 3 item 7): the rows themselves; the controls the test knows, all of them; the popup
+    # states the steps asked for (an action the page ignored would otherwise be judged by the page's own state)
+    if snap.get("row_ids") is None:
+        bad.append(f"{where}: the record has no row ids")
+    elif [int(i) for i in snap["row_ids"]] != want["row_ids"]:
+        bad.append(f"{where}: the figures receive the rows {[int(i) for i in snap['row_ids']][:8]}, numpy "
+                   f"{want['row_ids'][:8]}")
+    if set(snap["controls"]) != set(spec):
+        bad.append(f"{where}: the record holds the controls {sorted(snap['controls'])}, the test {sorted(spec)}")
+    for c, label in (snap.get("requested") or {}).items():
+        if snap["labels"].get(c) != label:
+            bad.append(f"{where}: control {c} shows the state {snap['labels'].get(c)!r}, the steps asked for {label!r}")
     if shown:
         line = S.parse_line(snap["lines"].get("main"))
         if line is None:

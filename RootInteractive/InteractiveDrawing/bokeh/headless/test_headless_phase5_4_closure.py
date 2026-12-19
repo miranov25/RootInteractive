@@ -16,9 +16,9 @@ the review describes and compares the page (or the test tool) with the answer wo
   acknowledged together with an unrelated problem (2C-08). The browser witnesses of 2C-03, 2C-04, 2C-05, 2C-13 and
   the extra replacement steps of 2C-01 are in test_headless_invariance_missing.py (page D4).
 
-Until the fix, each witness is a strict expected failure that fails only with the exact wrong result named in its
-message (driver KnownDefect); any other failure, or the problem already gone, fails the test as usual. Iteration 2c-b
-removes the marks; the signature then becomes a regression check. The positive cases (what already works and must
+In 2c-a each witness was a strict expected failure that failed only with the exact wrong result named in its message
+(driver KnownDefect). Iteration 2c-b fixes them: the marks are removed, and each signature is now a regression check (an
+ordinary failure that names the fixed defect if it comes back). The positive cases (what already works and must
 keep working: the sparse signed whitelist, the literal text "<NA>", a query given once, linked tables) are ordinary
 tests.
 
@@ -46,8 +46,6 @@ from .test_headless_phase5_4_statistics import _wrap
 from .test_headless_phase5_4_statistics import mixed_table, mixed_widgets
 
 UNIT = pytest.mark.headless_unit
-KD = pytest.mark.xfail(strict=True, raises=drv.KnownDefect,
-                       reason="iteration 2 review closing item: a strict expected failure until iteration 2c-b")
 
 
 def _node(test):
@@ -89,7 +87,6 @@ PENDING_JS = _wrap(r"""
 
 
 @_node
-@KD
 @pytest.mark.parametrize("variant", ["same table", "length"])
 def test_2c01_an_unfinished_filter_is_never_shown_as_a_valid_selection(node_session, tmp_path, variant):
     """2C-01 (GPT43, GPT46, GPT48): 33 rows; control b cuts to [0.2, 0.7]; then its pass is made one word too short for
@@ -102,7 +99,7 @@ def test_2c01_an_unfinished_filter_is_never_shown_as_a_valid_selection(node_sess
     assert "error" not in got, got
     d, b = got["during"], got["before"]
     assert d["pending"] > 0, f"the short pass was counted (not pending): {d}"
-    drv.known_defect(not d["problems"] and not d["line"].startswith("⚠"),
+    drv.regression(not d["problems"] and not d["line"].startswith("⚠"),
                      W01_PENDING + f"; here ({variant}) {len(d['rows'])} of {d['n']} rows shown as valid "
                                    f"(before: {len(b['rows'])} of {b['n']}), line {d['line']!r}")
     assert d["line"].startswith("⚠") and any(q.startswith("incomplete: table main") for q in d["problems"]), d
@@ -129,7 +126,6 @@ REBIND_JS = _wrap(r"""
 
 
 @_node
-@KD
 def test_2c01_a_filter_given_another_table_follows_it(node_session, tmp_path):
     """2C-01 (GPT48's compiled ColumnFilter, GPT44): the text query's filter (every other control off) gets another
     table of the same length (33 rows, the query column true on rows 0, 3, 6, ...): its own rows and the table's rows
@@ -141,7 +137,7 @@ def test_2c01_a_filter_given_another_table_follows_it(node_session, tmp_path):
     assert "error" not in got, got
     want1 = [i for i, v in enumerate(first) if v]
     want2 = [i for i, v in enumerate(second) if v]
-    drv.known_defect(got["rebound"]["own"] == got["before"]["own"] != want1,
+    drv.regression(got["rebound"]["own"] == got["before"]["own"] != want1,
                      W01_REBIND + f"; here it keeps {got['rebound']['own'][:6]}, the new table {want1[:6]}")
     assert got["rebound"] == {"own": want1, "rows": want1}, got["rebound"]
     assert got["revised"] == {"own": want2, "rows": want2}, got["revised"]
@@ -166,22 +162,23 @@ ALLOFF_JS = _wrap(r"""
   const during = {problems: st.ri_problems.slice(), line: named('ri_table_line:main').text};
   x.counts = kc; x.cached_vector = kv; x.cached_indices = ki; x.changed_booleans = true; x.changed_indices = true;
   await settle([], () => st.schedule());
-  const ack = acknowledge(['^shape: table main: ', '^\\[2\\] selection: table main: ', '^indices: table main: ']);
+  const ack = acknowledge(arg.ack);
   return {n, during, after: st.ri_problems.slice(), rows: selected().length, ack}""")
 
 
 @_node
-@KD
 @pytest.mark.parametrize("fault,mode", [("short", "basic"), ("short", "full"), ("repeated", "full")])
 def test_2c02_damaged_counts_or_rows_with_every_control_off_are_found(node_session, tmp_path, fault, mode):
     """2C-02 (GPT44, GPT42, GPT46): 33 rows, every control off. (short) the rejection counts cut to 32 rows and row
     32 of the selection vector set to false: the basic and the full checks name a problem; (repeated) the cached row
     list [0, 0]: the full checks name it. Undone, no problem is left and all 33 rows are selected."""
     p, report = _node_page(node_session, tmp_path, f"c02_{fault}_{mode}", _stats_page(mixed_table(33), mixed_widgets()))
-    got = _eval(p, report, ALLOFF_JS, {**ARG, "fault": fault, "mode": mode})
+    ack = (['^shape: table main: the counts cover 32 of 33 rows$', '^\\[2\\] selection: table main: 1 rows differ']
+           if fault == "short" else ['^indices: table main: '])
+    got = _eval(p, report, ALLOFF_JS, {**ARG, "fault": fault, "mode": mode, "ack": ack})
     assert "error" not in got, got
     d = got["during"]
-    drv.known_defect(d["problems"] == [] and d["line"] == "main: 33 / 33 selected",
+    drv.regression(d["problems"] == [] and d["line"] == "main: 33 / 33 selected",
                      W02_ALLOFF + f"; here ({fault}, {mode}) the line {d['line']!r}, no problem")
     assert d["problems"] and d["line"].startswith("⚠"), d
     assert got["after"] == [] and got["rows"] == 33, got
@@ -210,7 +207,6 @@ EXTRA_JS = _wrap(r"""
 
 
 @_node
-@KD
 @pytest.mark.parametrize("n", [32, 33])
 def test_2c02_the_intersection_and_the_checks_admit_the_same_packed_lengths(node_session, tmp_path, n):
     """2C-02 (GPT43, GPT48): control b's pass given one zero word more. n = 32: two words is floor(32/32) + 1, the
@@ -222,11 +218,11 @@ def test_2c02_the_intersection_and_the_checks_admit_the_same_packed_lengths(node
     assert "error" not in got, got
     d = got["during"]
     if n == 32:
-        drv.known_defect(any(q.startswith("shape: ") for q in d["problems"]),
+        drv.regression(any(q.startswith("shape: ") for q in d["problems"]),
                          W02_WORDS + f"; here n = 32: {d['problems'][:1]}")
         assert d["pending"] == 0 and d["rows"] == got["before"] and d["problems"] == [], d
     else:
-        drv.known_defect(d["pending"] == 0, W02_WORDS + f"; here n = 33: counted, {len(d['rows'])} rows, {d['problems'][:1]}")
+        drv.regression(d["pending"] == 0, W02_WORDS + f"; here n = 33: counted, {len(d['rows'])} rows, {d['problems'][:1]}")
         assert d["line"].startswith("⚠") and any(q.startswith("incomplete: table main") for q in d["problems"]), d
     assert got["after"] == [], got["after"]
     assert got["ack"]["unexpected"] == [] and got["ack"]["unmatched"] == [], got["ack"]
@@ -254,7 +250,6 @@ SCOPE_JS = _wrap(r"""
 
 
 @_node
-@KD
 def test_2c08_an_unrelated_problem_is_not_lost_with_an_acknowledged_fault(node_session, tmp_path):
     """2C-08 (all five reviewers): the short selection vector of S4-02 is put in on purpose and acknowledged by its
     exact messages; at the same time one row's count is changed (an unrelated problem). Both are undone before the
@@ -267,7 +262,7 @@ def test_2c08_an_unrelated_problem_is_not_lost_with_an_acknowledged_fault(node_s
         return
     assert "error" not in got, got
     assert any(q.startswith("[1]") or q.startswith("[4]") for q in got["seen"]), f"the unrelated fault was not seen: {got}"
-    drv.known_defect(True, W08_SCOPE + f"; here the evaluation passed, acknowledged {got['ack']['acknowledged'][:3]}")
+    drv.regression(True, W08_SCOPE + f"; here the evaluation passed, acknowledged {got['ack']['acknowledged'][:3]}")
 
 
 # ============================================================================================== 2C-09
@@ -278,7 +273,6 @@ MIXED = np.array([1.0, np.inf, -np.inf, "a", None] * 4, dtype=object)
 
 @pytest.mark.feature("FILTER.multiSelect")
 @_node
-@KD
 def test_2c09_numeric_infinities_in_a_mixed_list_are_missing(node_session, tmp_path):
     """2C-09 (GPT42): a multiSelect on [1.0, inf, -inf, 'a', None] x 4: inf and -inf are missing values like None (not
     choices); "only missing" keeps their 12 rows. A named refusal of the mixed column (naming it) is accepted too."""
@@ -291,7 +285,7 @@ def test_2c09_numeric_infinities_in_a_mixed_list_are_missing(node_session, tmp_p
                     {"name": "c", "widget": "MultiSelect", "title": "c", "states": ["∅"]})
     only = [int(i) for i in got["steps"][0]["rows"]]
     want = [i for i, v in enumerate(MIXED.tolist()) if v is None or (isinstance(v, float) and not np.isfinite(v))]
-    drv.known_defect(any(o in ("inf", "-inf") for o in got["options"]),
+    drv.regression(any(o in ("inf", "-inf") for o in got["options"]),
                      W09_MIXED + f"; here the choices {got['options']}, only missing keeps {only[:6]}")
     assert only == want and sorted(got["options"]) == ["1.0", "a"], (got["options"], only, want)
 
@@ -303,14 +297,13 @@ NA = np.array(["x", "y", pd.NA, "x"] * 5, dtype=object)
 
 @pytest.mark.feature("FILTER.multiSelect")
 @_node
-@KD
 def test_2c09_pd_na_in_the_authors_list_is_no_choice(node_session, tmp_path):
     """2C-09 (GPT46): the author's list ['x', pd.NA] on ['x', 'y', pd.NA, 'x'] x 5: the choices are ['x'] only; the
     pd.NA rows are the missing rows (only missing keeps rows 2, 6, ...)."""
     page = _build(_frame(c=NA), [["multiSelect", ["c", "x", pd.NA], {"name": "c"}]])
     got = _list_run(node_session, tmp_path, "c09_na", page, {"name": "c", "widget": "MultiSelect", "title": "c",
                                                              "states": ["∅"]})
-    drv.known_defect("<NA>" in got["options"], W09_NA + f"; here the choices {got['options']}")
+    drv.regression("<NA>" in got["options"], W09_NA + f"; here the choices {got['options']}")
     assert got["options"] == ["x"] and [int(i) for i in got["steps"][0]["rows"]] == list(range(2, 20, 4)), got
 
 
@@ -358,7 +351,7 @@ QUERY_SPECS = {"conflicting": {"value": "return v > 0.5", "options": {"value": "
 
 @pytest.mark.feature("FILTER.text_query")
 @_node
-@pytest.mark.parametrize("spec", [pytest.param("conflicting", marks=KD), pytest.param("options only", marks=KD),
+@pytest.mark.parametrize("spec", ["conflicting", "options only",
                                   "value only", "both equal"])
 def test_2c10_the_query_shown_is_the_query_applied(node_session, tmp_path, spec):
     """2C-10 (GPT44, public builder): v = [0.1, 0.9] x 8. Whatever the author gives (value, options.value, both equal,
@@ -377,7 +370,7 @@ def test_2c10_the_query_shown_is_the_query_applied(node_session, tmp_path, spec)
     rows = [int(i) for i in got["rows"]]
     applies = {"return v > 0.5": [i for i, x in enumerate(v) if x > 0.5],
                "return v < 0.5": [i for i, x in enumerate(v) if x < 0.5]}
-    drv.known_defect(shown in applies and rows != applies[shown],
+    drv.regression(shown in applies and rows != applies[shown],
                      W10_QUERY + f"; here ({spec}) the editor shows {shown!r} and the page keeps {len(rows)} rows")
     assert shown in applies and rows == applies[shown], (shown, rows)
 
@@ -404,7 +397,6 @@ LOST_JS = _wrap(r"""
 
 @pytest.mark.feature("FILTER.statistics")
 @_node
-@KD
 def test_2c11_numbers_of_a_table_that_cannot_be_counted_are_not_left_standing(node_session, tmp_path):
     """2C-11 (GPT43 on an actual page; GPT46, GPT48): 150 rows, a cut on a; then the table's intersection is not in the
     page. Its line says it is not available; its "all controls" row and its controls' rows of the selection table show
@@ -414,7 +406,7 @@ def test_2c11_numbers_of_a_table_that_cannot_be_counted_are_not_left_standing(no
     assert "error" not in got, got
     b, d = got["before"], got["during"]
     agg = b["table"]["type"].index("all controls")
-    drv.known_defect(d["table"]["selected"][agg] == b["table"]["selected"][agg] != "n/a",
+    drv.regression(d["table"]["selected"][agg] == b["table"]["selected"][agg] != "n/a",
                      W11_STALE + f"; here 'all controls' still shows {d['table']['selected'][agg]} with the line "
                                  f"{d['line']!r}")
     assert d["line"].startswith("⚠"), d["line"]
@@ -455,7 +447,6 @@ def _two_tables(n: int = 40):
 
 @pytest.mark.feature("FILTER.statistics_checks")
 @_node
-@KD
 def test_2c11_counts_are_never_taken_from_another_table_of_the_same_length(node_session, tmp_path):
     """2C-11 (GPT48, GPT46): two tables of 40 rows each with its own range control; a cut on a (20 of 40). The
     statistics model's two intersections exchanged: the association of every control with its table's intersection
@@ -464,7 +455,7 @@ def test_2c11_counts_are_never_taken_from_another_table_of_the_same_length(node_
     got = _eval(p, report, SWAP_JS, ARG)
     assert "error" not in got, got
     d = got["during"]
-    drv.known_defect(d["problems"] == [], W11_ASSOC + f"; here the lines {d['lines']}, the titles {d['texts']}")
+    drv.regression(d["problems"] == [], W11_ASSOC + f"; here the lines {d['lines']}, the titles {d['texts']}")
     assert {q.split(":")[0] + ":" + q.split(":")[1] for q in d["problems"]} >= {"association: table main",
                                                                                  "association: table tr"}, d
     assert all(line.startswith("⚠") for line in d["lines"]), d["lines"]
@@ -495,7 +486,6 @@ TABS_JS = _wrap(r"""
 
 @pytest.mark.feature("FILTER.statistics")
 @_node
-@KD
 def test_2c12_a_table_line_in_every_tab_of_its_controls(node_session, tmp_path):
     """2C-12 (approved combined proposal 4.6; GPT43/44/46/48): the five controls of the main table laid out in two tabs
     (a, b | ms, bits, q): each tab shows one line of the main table, with the same text; a tab shows no line of a table
@@ -505,7 +495,7 @@ def test_2c12_a_table_line_in_every_tab_of_its_controls(node_session, tmp_path):
     got = _eval(p, report, TABS_JS, ARG)
     assert "error" not in got and len(got["panels"]) == 2, got
     missing = [p["title"] for p in got["panels"] if "main" in p["tables"] and not p["lines"]["main"]]
-    drv.known_defect(bool(missing), W12_TABS + f"; here no line in the tabs {missing}: {got['panels']}")
+    drv.regression(bool(missing), W12_TABS + f"; here no line in the tabs {missing}: {got['panels']}")
     for panel in got["panels"]:
         for t, texts in panel["lines"].items():
             want = [got["primary"][t]] if t in panel["tables"] else []
@@ -531,7 +521,6 @@ def _linked_tables():
 
 @pytest.mark.feature("FILTER.statistics")
 @_node
-@KD
 def test_2c12_a_table_with_controls_and_no_figure_has_its_line(node_session, tmp_path):
     """2C-12 (approved combined proposal 4.6, stage 3 contract): the table coll has a range control on vz but no
     figure; the page builds, and coll gets its statistics line with its exact count after a cut [-5, 5] (5 of 10:
@@ -542,7 +531,7 @@ def test_2c12_a_table_with_controls_and_no_figure_has_its_line(node_session, tmp
                           figures=[[["x"], ["trk_pt"], {"source": "trk"}]],
                           sourceArray=[{"name": "coll", "data": coll}, {"name": "trk", "data": trk}])
     except Exception as exc:                                    # noqa: BLE001 - the kind of failure is the finding
-        drv.known_defect("doesn't have a value set" in str(exc), W12_NOFIG + f"; here {type(exc).__name__}: {exc}")
+        drv.regression("doesn't have a value set" in str(exc), W12_NOFIG + f"; here {type(exc).__name__}: {exc}")
         raise
     p, report = _node_page(node_session, tmp_path, "c12_nofig", page)
     got = _eval(p, report, LINKED_JS, {**ARG, "steps": [{"slider": "coll.coll_vz", "value": [-5, 5]}]})
@@ -556,7 +545,6 @@ W12_JOINCTL = ("2C-12 (P1): a control on a joined view (TrkJ.coll_vz) makes the 
 
 @pytest.mark.feature("FILTER.range")
 @_node
-@KD
 def test_2c12_a_control_on_a_joined_view_is_refused_by_name(node_session, tmp_path):
     """2C-12: a joined view has no table of its own to filter (its rows are those of its child table); a range
     control on it is refused at build with a message naming the join TrkJ, not a KeyError."""
@@ -570,7 +558,7 @@ def test_2c12_a_control_on_a_joined_view_is_refused_by_name(node_session, tmp_pa
         assert "TrkJ" in str(exc), f"a refusal that does not name the join: {exc}"
         return
     except KeyError as exc:
-        drv.known_defect(True, W12_JOINCTL + f"; here KeyError {exc}")
+        drv.regression(True, W12_JOINCTL + f"; here KeyError {exc}")
     raise AssertionError("the control on the joined view was accepted: test its rows instead")
 
 
@@ -665,7 +653,6 @@ W03_RAW = ("2C-03 (P0): the comparison accepts a raw selection that is not 0/1 (
 
 
 @UNIT
-@KD
 def test_2c03_a_raw_selection_is_checked_before_any_conversion():
     """2C-03 (all five reviewers): selected_ids refuses a mask value 0.5 (not 0 or 1, whatever it would become as an
     integer), True/False given as another type than 0/1 or bool, and row ids that repeat."""
@@ -677,7 +664,7 @@ def test_2c03_a_raw_selection_is_checked_before_any_conversion():
             accepted.append(name)
         except (C.ComparisonError, ValueError, TypeError):
             pass
-    drv.known_defect(bool(accepted), W03_RAW + f"; here accepted: {accepted}")
+    drv.regression(bool(accepted), W03_RAW + f"; here accepted: {accepted}")
 
 
 W05_BINS = ("2C-05 (P0): the geometry check takes a fractional number of bins as an integer (2.9 as 2) and does not "
@@ -685,7 +672,6 @@ W05_BINS = ("2C-05 (P0): the geometry check takes a fractional number of bins as
 
 
 @UNIT
-@KD
 def test_2c05_the_number_of_bins_and_the_full_edge_fields_are_checked():
     """2C-05 (GPT43, GPT44, GPT48): (1) nbins [2.9] with three edges is refused (not taken as 2 bins); (2) a 2x3
     histogram read with its full edge fields (one lower and one upper edge per cell and axis, first axis fastest):
@@ -717,7 +703,7 @@ def test_2c05_the_number_of_bins_and_the_full_edge_fields_are_checked():
         accepted.append("an interior upper edge that does not meet the next lower edge")
     except C.ComparisonError:
         pass
-    drv.known_defect(bool(accepted), W05_BINS + f"; here accepted: {accepted}")
+    drv.regression(bool(accepted), W05_BINS + f"; here accepted: {accepted}")
 
 
 W06_TABLE = ("2C-06 (P0): the check of the selection table does not check the 'all controls' row of each table "
@@ -746,7 +732,6 @@ def _seltab(exp: dict, states: dict) -> dict:
 
 
 @UNIT
-@KD
 def test_2c06_the_selection_table_rows_are_checked_exactly():
     """2C-06 (GPT43, GPT48): the reference's selection table for a combined state of page D4 passes the check of the D4
     tests (stats_problems); then (1) the main table's "all controls" row set to 9 / 1, (2) both "all controls" rows set
@@ -779,7 +764,7 @@ def test_2c06_the_selection_table_rows_are_checked_exactly():
     bad3["data"]["control"][tab["data"]["control"].index("a")] = "s"
     for name, bad in (("aggregate 9 / 1", bad1), ("aggregate 999999", bad2), ("two rows named s", bad3)):
         found[name] = bool(D4T.stats_problems(snap(bad), exp, states, name))
-    drv.known_defect(not all(found.values()), W06_TABLE + f"; here found: {found}")
+    drv.regression(not all(found.values()), W06_TABLE + f"; here found: {found}")
 
 
 W07_LEDGER = ("2C-07 (P1): the ledger accepts a required check recorded as NOT_APPLICABLE without permission; the "
@@ -864,7 +849,6 @@ def test_2c07_the_fake_page_sweeps_clean():
 
 
 @UNIT
-@KD
 def test_2c07_required_checks_and_the_state_after_a_sweep_are_complete():
     """2C-07 (GPT42, GPT43, GPT44, GPT46, GPT48): (1) a required check recorded as NOT_APPLICABLE without being
     declared as allowed fails the ledger; (2) a reference without the histogram h that the sweep reads fails the
@@ -887,7 +871,7 @@ def test_2c07_required_checks_and_the_state_after_a_sweep_are_complete():
                        hist_tables={"h": "main"}, prof_tables={"p": "o"}, back_state="+∅")
         if not res.ledger.problems():
             escaped.append(f"{fault} left changed after the sweep")
-    drv.known_defect(bool(escaped), W07_LEDGER + f"; here not found: {escaped}")
+    drv.regression(bool(escaped), W07_LEDGER + f"; here not found: {escaped}")
 
 
 W08_REASON = ("2C-08 (P1): the test of the deliberate faults counts any failure as the fault caught, also a page error "
@@ -895,7 +879,6 @@ W08_REASON = ("2C-08 (P1): the test of the deliberate faults counts any failure 
 
 
 @UNIT
-@KD
 def test_2c08_a_fault_counts_as_caught_only_for_its_own_reason():
     """2C-08: for each deliberate fault of page D4, a failure message of an unrelated kind (a page error, a page that
     did not settle) is not taken as the fault caught; the message the fault itself produces is (FAULT_REASONS)."""
@@ -903,7 +886,7 @@ def test_2c08_a_fault_counts_as_caught_only_for_its_own_reason():
     unrelated = ["2 new page or console errors: ['pageerror: TypeError: x is undefined']",
                  "background combined a: the page did not settle: {'settled': False}"]
     wrongly = [(f, u[:30]) for f in D4T.FAULTS for u in unrelated if D4T._was_caught(f, u)]
-    drv.known_defect(bool(wrongly), W08_REASON + f"; here taken as caught: {wrongly[:3]}")
+    drv.regression(bool(wrongly), W08_REASON + f"; here taken as caught: {wrongly[:3]}")
     for f, sample in D4T.FAULT_SAMPLES.items():
         assert D4T._was_caught(f, sample), f"fault {f}: its own message is not recognized: {sample}"
 
@@ -914,7 +897,6 @@ W07_HELPERS = ("2C-07 (P1, stage 2 item 7 and stage 3 item 7): the stage 2 and 3
 
 
 @UNIT
-@KD
 def test_2c07_the_stage_2_intersection_helper_is_strict():
     """2C-07 (stage 2 item 7): the helper of T35/T36 (_check, _problems) fails (1) a record with fewer snapshots than
     steps, (2) an empty row-count array for a table of 3 rows, (3) a row-count array of 2 values for 3 rows."""
@@ -933,12 +915,11 @@ def test_2c07_the_stage_2_intersection_helper_is_strict():
         escaped.append("no counts for 3 rows")
     if not _problems({**good, "counts": w["counts"][:2]}, w, "x", True):
         escaped.append("2 counts for 3 rows")
-    drv.known_defect(bool(escaped), W07_HELPERS + f"; here accepted: {escaped}")
+    drv.regression(bool(escaped), W07_HELPERS + f"; here accepted: {escaped}")
 
 
 @pytest.mark.feature("FILTER.statistics")
 @_node
-@KD
 def test_2c07_the_stage_3_statistics_helper_is_strict(node_session, tmp_path):
     """2C-07 (stage 3 item 7): the helper of T18 - T29 (problems) fails a snapshot whose row ids differ from numpy's
     while their number is right, and a snapshot whose popup still shows the state before an action that asked for
@@ -957,4 +938,4 @@ def test_2c07_the_stage_3_statistics_helper_is_strict(node_session, tmp_path):
         escaped.append("other row ids, the same number")
     if not problems(df, MIXED, {**snap, "requested": {"a": "−∅"}}, "an ignored action"):
         escaped.append("an action the page ignored")
-    drv.known_defect(bool(escaped), W07_HELPERS + f"; here accepted: {escaped}")
+    drv.regression(bool(escaped), W07_HELPERS + f"; here accepted: {escaped}")

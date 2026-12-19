@@ -190,7 +190,11 @@ def _problems(got: dict, want: dict, label: str, counted: bool) -> list:
                    f"({len(want['rows'])})")
     if got["negative"]:
         bad.append(f"{label}: {got['negative']} negative numbers in the counter")
-    if counted and got["counts"] and got["counts"] != want["counts"]:
+    # iteration 2c (2C-07, stage 2 item 7): the counts are required, one per row, also for a table of 0 rows (before, an
+    # empty or short list was accepted)
+    if counted and len(got["counts"]) != want["n"]:
+        bad.append(f"{label}: {len(got['counts'])} row counts for {want['n']} rows")
+    elif counted and got["counts"] != want["counts"]:
         diff = [i for i, (a, b) in enumerate(zip(got["counts"], want["counts"])) if a != b]
         bad.append(f"{label}: counts differ at {len(diff)} rows, e.g. row {diff[0] if diff else '?'}: "
                    f"{got['counts'][diff[0]] if diff else '?'} rejecting filters, numpy "
@@ -204,6 +208,9 @@ def _check(got: dict, model: Model, steps: list, counted: bool = True) -> list:
     if "error" in got:
         return [f"the page failed after {len(got.get('done', []))} steps: {got['error']}"]
     bad = []
+    # iteration 2c (2C-07, stage 2 item 7): one record per step (before, zip() stopped at the shorter list)
+    if len(got["steps"]) != len(steps):
+        bad.append(f"{len(got['steps'])} records for {len(steps)} steps")
     for k, (step, g) in enumerate(zip(steps, got["steps"])):
         model.apply(step)
         bad += _problems(g, model.expected(), f"step {k} {_say(step)}", counted)

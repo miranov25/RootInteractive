@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -118,18 +119,56 @@ class D4:
         for h in HISTS:
             out["hists"][h] = M.histogram(t, h, out["keep"][HIST_TABLES[h]], nbins if h == "hx" else None)
         out["prof"] = {"hxy_1": M.profile(t, out["keep"]["main"])}
+        # iteration 2c (2C-04): each control's own rows (its whole rule in its state; every row when off), as row ids
+        values = values or {}
+        out["own"] = {}
+        for c in M.CONTROLS:
+            st = states.get(c.name, "off")
+            rid = t[c.table]["rid"].to_numpy()
+            out["own"][c.name] = rid if st == "off" else rid[M.kept(t, c, st, values.get(c.name))]
         return out
 
 
 def stats_problems(snap: SW.Snap, exp: dict, states: dict, where: str) -> list:
     """The title numbers, the table lines and the selection table against the reference (oracles/statistics.py),
-    computed independently of the page's own formatting code."""
+    computed independently of the page's own formatting code. Iteration 2c (review item 2C-06): the selection table
+    exactly - one row per control (a name twice is a problem, not the last one kept), no row of a control the reference
+    does not know, every column as long as the others, and one "all controls" row per table (found by its type and its
+    table, not by the blank control name), with exactly the table's selected and rejected rows."""
     bad = []
     rows_of = {}
     tab = snap.seltab
     if tab is not None:
-        names = tab["data"].get("control", [])
-        rows_of = {n: k for k, n in enumerate(names) if n is not None}
+        data = tab["data"]
+        lengths = {f: len(v) for f, v in data.items()}
+        if len(set(lengths.values())) != 1:
+            bad.append(f"{where}: the selection table's columns have different lengths: {lengths}")
+        names = data.get("control", [])
+        types = data.get("type", [""] * len(names))
+        for k, n in enumerate(names):
+            if n in (None, "") or types[k] == "all controls":
+                continue
+            if n in rows_of:
+                bad.append(f"{where}: the selection table has two rows of control {n}")
+            rows_of[n] = k
+        known = {name for st in exp["stats"].values() for name in st["names"]}
+        bad += [f"{where}: the selection table has a row of control {n}, which the reference does not know"
+                for n in rows_of if n not in known]
+        for table, st in exp["stats"].items():
+            ident = "" if table == "main" else table
+            agg = [k for k, ty in enumerate(types) if ty == "all controls" and (data.get("cdsName") or [""] * len(types))[k] == ident]
+            if len(agg) != 1:
+                bad.append(f"{where}: {len(agg)} rows 'all controls' of table {table} in the selection table, one expected")
+                continue
+            k = agg[0]
+            got_agg = (data.get("selected", [None] * (k + 1))[k], data.get("rejected", [None] * (k + 1))[k])
+            want_agg = (str(st["selected"]), str(st["all"] - st["selected"]))
+            if got_agg != want_agg:
+                bad.append(f"{where}: the row 'all controls' of table {table} says selected, rejected {got_agg}, the "
+                           f"reference {want_agg}")
+        n_agg = sum(ty == "all controls" for ty in types)
+        if n_agg != len(exp["stats"]):
+            bad.append(f"{where}: {n_agg} rows 'all controls', {len(exp['stats'])} tables")
     for table, st in exp["stats"].items():
         line = ST.parse_line(snap.tables[table]["line"] or "")
         if line != (table, st["selected"], st["all"]):
@@ -292,7 +331,8 @@ def _sweep(d4: D4, name: str, mode: str) -> None:
         def reference(state):
             st = dict(states, **{c.name: state})
             e = d4.expect(st)
-            return {"ids": e["ids"][c.table], "hists": e["hists"], "prof": e["prof"] if c.table == "main" else {}}
+            return {"ids": e["ids"][c.table], "hists": e["hists"], "prof": e["prof"] if c.table == "main" else {},
+                    "own": e["own"]}
 
         res = SW.sweep(d4.page, c.name, c.table, c.states, mode, HISTS, PROFS, reference=reference,
                        hist_tables=HIST_TABLES, prof_tables={"hxy_1": "main"}, back_state=c.background)
@@ -484,7 +524,10 @@ def test_d4_a_replaced_table_is_followed(d4):
     page = d4.page
     codes = page.pg.evaluate(CODES_JS)
     base = M.tables(ROWS)
-    steps = [("N'", M.tables(ROWS, "changed")), ("33", {"main": base["main"].iloc[:33].reset_index(drop=True),
+    # only the main table is replaced on the page; the other table stays (iteration 2c: its line and "all controls"
+    # row are checked too now, so the reference keeps it as it is)
+    steps = [("N'", {"main": M.tables(ROWS, "changed")["main"], "other": base["other"]}),
+             ("33", {"main": base["main"].iloc[:33].reset_index(drop=True),
                                                       "other": base["other"]}),
              ("0", {"main": base["main"].iloc[:0], "other": base["other"]}),
              ("33 again (Claude20, reconstructed)", {"main": base["main"].iloc[:33].reset_index(drop=True),
@@ -510,7 +553,7 @@ def test_d4_a_replaced_table_is_followed(d4):
                     check()
                 except C.ComparisonError as exc:
                     problems.append(str(exc))
-            problems += stats_problems(snap, {"stats": {"main": e["stats"]["main"]}}, states, label)
+            problems += stats_problems(snap, e, states, label)
             if n != len(t["main"]):
                 problems.append(f"{label}: the table has {n} rows, {len(t['main'])} expected")
             if problems:
@@ -624,7 +667,7 @@ FAULTS = {
         h.get_column = (c) => { const v = orig(c); if (c !== 'bin_top_0' || v == null) return v;
           const w = Array.from(v); w[1] += 1e-9; return w }"""),
 }
-# iteration 2c (2C-05): the faults the comparisons miss today (registered; caught with 2c-b)
+# iteration 2c (2C-05): the faults the comparisons missed before 2c-b (now caught; their miss is a regression)
 W05_EDGES = ("2C-05 (P0): an interior upper bin edge that does not meet the next lower edge passes: the page's edges are "
              "rebuilt from the lower edges and the last upper edge only (histogram and profile)")
 MISSED_TODAY = {"a histogram with a wrong interior upper edge", "a profile with a wrong interior upper edge"}
@@ -636,11 +679,11 @@ FAULT_REASONS = {
     "remove missing keeps a missing row": r"rows = reference|rows of main|partition",
     "negated list drops a row": r"rows = reference|rows of main|partition",
     "a histogram loses an entry": r"histogram hx",
-    "a histogram with a wrong edge": r"histogram hx.*edges|edges of axis|strictly increasing",
+    "a histogram with a wrong edge": r"histogram hx.*edge|strictly increasing",
     "lines of the wrong tables": r"association: table (main|other)|the line of (main|other)",
     "a bin slider not connected": r"the number of bins|changed nothing",
-    "a histogram with a wrong interior upper edge": r"histogram hx.*(edges|upper)|upper edge",
-    "a profile with a wrong interior upper edge": r"profile hxy_1.*(edges|upper)|upper edge",
+    "a histogram with a wrong interior upper edge": r"histogram hx.*upper edge",
+    "a profile with a wrong interior upper edge": r"profile hxy_1.*upper edge",
 }
 # a failure message each fault really produced (iteration 2a/2b runs), for the test of `_was_caught`
 FAULT_SAMPLES = {
@@ -657,14 +700,13 @@ FAULT_SAMPLES = {
 
 
 def _was_caught(fault: str, message) -> bool:
-    """Iteration 2c (2C-08): is `message` the failure the fault should cause? REGISTERED (until 2c-b): any failure
-    counts, also one for an unrelated reason."""
-    return message is not None
+    """Iteration 2c (2C-08): is `message` the failure the fault should cause (FAULT_REASONS)? A failure for another
+    reason (a page error, a page that did not settle) is not the fault caught; before 2c-b, any failure counted."""
+    return message is not None and re.search(FAULT_REASONS[fault], message) is not None
 
 
 @browser
-@pytest.mark.parametrize("fault", [pytest.param(f, marks=pytest.mark.xfail(strict=True, raises=drv.KnownDefect))
-                                   if f in MISSED_TODAY else f for f in FAULTS])
+@pytest.mark.parametrize("fault", list(FAULTS))
 def test_d4_a_fault_put_into_the_page_is_caught(d4, fault):
     """Each fault, put into the open page, makes the checks fail, in the isolated and in the combined mode where the
     fault is in a control's states (the background must not hide it), else in the bins test; the page is opened again
@@ -698,7 +740,7 @@ def test_d4_a_fault_put_into_the_page_is_caught(d4, fault):
         page.notes.clear()
     missed = [m for m, v in caught.items() if not _was_caught(fault, v)]
     shown = {m: (v or "")[:200] for m, v in caught.items()}
-    drv.known_defect(fault in MISSED_TODAY and bool(missed), W05_EDGES + f"; here '{fault}' missed in {missed}")
+    drv.regression(fault in MISSED_TODAY and bool(missed), W05_EDGES + f"; here '{fault}' missed in {missed}")
     assert not missed, f"the fault '{fault}' was not caught (for its own reason) in: {missed} (caught: {shown})"
 
 
@@ -721,9 +763,8 @@ def test_d4_the_command_for_real_pages_reports_coverage_and_fails_on_a_fault(d4,
 
 # ============================================================================================== iteration 2c-a
 # The browser witnesses of the iteration 2 consolidated review (GPT42.RI, 2026-12-19, closing items 2C-01, 2C-03,
-# 2C-04, 2C-13); the others are in test_headless_phase5_4_closure.py. A strict expected failure until 2c-b.
-KD = pytest.mark.xfail(strict=True, raises=drv.KnownDefect,
-                       reason="iteration 2 review closing item: a strict expected failure until iteration 2c-b")
+# 2C-04, 2C-13); the others are in test_headless_phase5_4_closure.py. Strict expected failures in 2c-a, fixed in 2c-b:
+# each signature is now a regression check.
 
 W03_TRANSPORT = ("2C-03 (P0): the page's read turns a selection vector of 0.5 values, or one shorter than the table, "
                  "into 0/1 rows before any check: the snapshot accepts it")
@@ -739,7 +780,6 @@ MALFORMED_JS = r"""(kind) => {
 
 
 @browser
-@KD
 def test_d4_a_malformed_selection_is_refused_by_the_read(d4):
     """2C-03 (all five reviewers, through the actual browser transport): the main table's selection vector made of 0.5
     and 0 (truthy, so the page itself still works), and cut after its last selected row (shorter than the table): the
@@ -760,7 +800,7 @@ def test_d4_a_malformed_selection_is_refused_by_the_read(d4):
     finally:
         page.reopen()
         page.notes.clear()
-    drv.known_defect(bool(accepted), W03_TRANSPORT + f"; here accepted: {accepted}")
+    drv.regression(bool(accepted), W03_TRANSPORT + f"; here accepted: {accepted}")
 
 
 W04_OWN = ("2C-04 (P0): the combined sweep compares the table's rows, not each control's own rows: two rows already "
@@ -778,7 +818,6 @@ UNSWAP_JS = r"""() => { const f = window.__g7.one(m => m.type === 'RangeFilter' 
 
 
 @browser
-@KD
 def test_d4_each_controls_own_rows_are_compared_in_the_combined_mode(d4):
     """2C-04 (GPT46's INV54-01): in the combined background of control a, two rows that at least two other controls
     reject (one inside a's cut [3, 9], one outside, both finite) are exchanged in a's own pass. a's count, the table's
@@ -804,14 +843,14 @@ def test_d4_each_controls_own_rows_are_compared_in_the_combined_mode(d4):
             def reference(state):
                 st = dict(states, a=state)
                 e = d4.expect(st)
-                return {"ids": e["ids"]["main"], "hists": e["hists"], "prof": e["prof"]}
+                return {"ids": e["ids"]["main"], "hists": e["hists"], "prof": e["prof"], "own": e["own"]}
             res = SW.sweep(p, "a", "main", a.states, "combined", HISTS, PROFS, reference=reference,
                            hist_tables=HIST_TABLES, prof_tables={"hxy_1": "main"}, back_state=a.background)
             found = res.ledger.problems()
         finally:
             p.pg.evaluate(UNSWAP_JS)
             p.waited("a: own pass repaired")
-        drv.known_defect(found == [], W04_OWN + f"; here rows {i} and {j} (ids {t['main']['rid'].iloc[i]}, "
+        drv.regression(found == [], W04_OWN + f"; here rows {i} and {j} (ids {t['main']['rid'].iloc[i]}, "
                                                f"{t['main']['rid'].iloc[j]}): no problem")
         assert any("own rows" in q for q in found), f"the sweep failed, but not for a's own rows: {found[:3]}"
 
@@ -822,7 +861,6 @@ W13_COMMAND = ("2C-13 (P1): the command for real pages reports success for work 
 
 
 @browser
-@KD
 def test_d4_the_command_refuses_work_it_cannot_do_and_reports_its_scope(d4, headless_session):
     """2C-13 (GPT42, GPT43, GPT46, GPT48): ri_invariance_check on D4 with no mode, with the unknown mode 'isolatd', and
     with the unknown control 'no_such_control' is refused (a ValueError naming it, or a report that is not 'passed');
@@ -853,7 +891,7 @@ def test_d4_the_command_refuses_work_it_cannot_do_and_reports_its_scope(d4, head
     scope = ok.get("scope")
     if not scope:
         wrong["scope"] = "the report has no scope"
-    drv.known_defect(bool(wrong), W13_COMMAND + f"; here {wrong}")
+    drv.regression(bool(wrong), W13_COMMAND + f"; here {wrong}")
     assert ok["status"] == "passed", ok
     for key in ("requested", "swept", "restored", "not_covered"):
         assert key in scope, f"the scope does not say {key}: {scope}"

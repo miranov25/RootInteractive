@@ -11,8 +11,9 @@ Every check has one of four results:
 - FAIL: checked, and wrong (or a required input was absent);
 - NOT_APPLICABLE: the rule does not apply here (for example monotonicity with signed weights), with the reason;
 - TRIVIAL: the check ran, but a part it needs is empty on purpose (declared), so it proves nothing.
-A `Ledger` lists the checks a test requires; a required check that did not run, or that is TRIVIAL without being
-declared as allowed, makes the test fail.
+A `Ledger` lists the checks a test requires; a required check that did not run, or that is TRIVIAL or NOT_APPLICABLE
+without being declared as allowed, makes the test fail (iteration 2c, review item 2C-07: NOT_APPLICABLE needed no
+permission before).
 
 Row ids: every table of the invariance pages has an integer column `rid`, a unique id per row. Rows are compared as
 sets of ids, never by position and never through a 0/1 mask comparison.
@@ -49,6 +50,7 @@ class Ledger:
     required: Sequence[str] = ()
     trivial_allowed: Sequence[str] = ()
     results: List[Result] = field(default_factory=list)
+    not_applicable_allowed: Sequence[str] = ()
 
     def add(self, name: str, kind: str, detail: str = "") -> Result:
         r = Result(name, kind, detail)
@@ -70,6 +72,9 @@ class Ledger:
         allowed = set(self.trivial_allowed)
         out += [f"{r.name}: trivial (an empty part) but not declared as allowed: {r.detail}"
                 for r in self.results if r.kind == TRIVIAL and r.name not in allowed]
+        na = set(self.not_applicable_allowed)
+        out += [f"{r.name}: not applicable, but not declared as allowed: {r.detail}"
+                for r in self.results if r.kind == NOT_APPLICABLE and r.name not in na]
         return out
 
     def counts(self) -> Dict[str, int]:
@@ -153,18 +158,26 @@ def same_rows(page_ids, expected_ids, where: str, universe: Optional[np.ndarray]
 
 
 def selected_ids(mask, rid, where: str, padding_selected: int = 0) -> np.ndarray:
-    """The ids of the rows a page mask selects. The mask must have exactly one value per row, each 0 or 1, and no row
-    past the end of the table may be selected (the padding of the last 32-row word)."""
+    """The ids of the rows a page mask selects. The mask must have exactly one value per row, each exactly 0 or 1
+    (booleans, or numbers equal to 0 or 1: iteration 2c, review item 2C-03 - before, 0.5 became 0 by the integer
+    conversion, and texts were converted too), no row past the end of the table may be selected (the padding of the
+    last 32-row word), and the row ids must not repeat."""
     m = np.asarray(mask)
     r = np.asarray(rid)
     if m.ndim != 1 or r.ndim != 1:
         raise ComparisonError(f"{where}: the mask or the row ids are not one-dimensional")
     if m.size != r.size:
         raise ComparisonError(f"{where}: the mask has {m.size} values for {r.size} rows")
-    if m.size and not np.isin(m.astype(np.int64), (0, 1)).all():
-        raise ComparisonError(f"{where}: the mask holds values other than 0 and 1")
+    if m.dtype.kind not in "biuf":
+        raise ComparisonError(f"{where}: the mask is of type {m.dtype}, not booleans or numbers 0 and 1")
+    if m.size and m.dtype.kind != "b" and not np.all((m == 0) | (m == 1)):
+        bad = np.flatnonzero(~((m == 0) | (m == 1)))
+        raise ComparisonError(f"{where}: the mask holds values other than 0 and 1, the first (row, value): "
+                              f"{[(int(i), m[i].item()) for i in bad[:4]]}")
     if padding_selected:
         raise ComparisonError(f"{where}: {padding_selected} rows past the end of the table are selected")
+    if r.size and np.unique(r).size != r.size:
+        raise ComparisonError(f"{where}: the row ids repeat ({r.size - np.unique(r).size} repeated)")
     return r[m.astype(bool)]
 
 
@@ -203,12 +216,21 @@ def partition(parts: Sequence[Part], whole, where: str, universe: Optional[np.nd
 # ------------------------------------------------------------------ histograms
 def geometry(h: Optional[dict], where: str) -> tuple:
     """(nbins, edges) of a histogram read from the page, checked: one edge array of nbins + 1 values per axis, strictly
-    increasing, and a count array of prod(nbins) values."""
+    increasing, and a count array of prod(nbins) values. Iteration 2c (review item 2C-05): every number of bins must be
+    a whole positive number (2.9 was taken as 2), and when the page's full edge fields are given ("bottoms" and "tops":
+    per axis one lower and one upper edge per cell, first axis fastest), every cell's edges must be the edges of its bin
+    on each axis - so an interior upper edge that does not meet the next lower edge, or a repeated cell of an
+    N-dimensional histogram with another edge, is refused (before, the edges were rebuilt from the lower edges of the
+    first cells and the last upper edge only)."""
     if h is None:
         raise ComparisonError(f"{where}: absent (no histogram)")
     for key in ("nbins", "edges", "count"):
         if key not in h or h[key] is None:
             raise ComparisonError(f"{where}: no {key}")
+    for a, n in enumerate(h["nbins"]):
+        if isinstance(n, (bool, np.bool_)) or not isinstance(n, (int, np.integer, float, np.floating)) \
+                or float(n) != np.floor(float(n)) or float(n) < 1:
+            raise ComparisonError(f"{where}: axis {a} has {n!r} bins, not a whole positive number")
     nbins = [int(n) for n in h["nbins"]]
     if len(h["edges"]) != len(nbins):
         raise ComparisonError(f"{where}: {len(h['edges'])} edge arrays for {len(nbins)} axes")
@@ -221,7 +243,26 @@ def geometry(h: Optional[dict], where: str) -> tuple:
     c = as_array(h["count"], f"{where}, counts")
     if c.size != int(np.prod(nbins)):
         raise ComparisonError(f"{where}: {c.size} counts for {nbins} bins")
-    return tuple(nbins), [np.asarray(e, np.float64) for e in h["edges"]]
+    edges = [np.asarray(e, np.float64) for e in h["edges"]]
+    if h.get("bottoms") is not None or h.get("tops") is not None:
+        cells = int(np.prod(nbins))
+        for key in ("bottoms", "tops"):
+            if h.get(key) is None or len(h[key]) != len(nbins):
+                raise ComparisonError(f"{where}: the edge fields {key} are absent or not one per axis")
+        stride = 1
+        for a, n in enumerate(nbins):
+            k = (np.arange(cells) // stride) % n                    # each cell's bin on axis a
+            for key, want, what in (("bottoms", edges[a][k], "lower"), ("tops", edges[a][k + 1], "upper")):
+                got = as_array(h[key][a], f"{where}, {what} edges of axis {a}")
+                if got.size != cells:
+                    raise ComparisonError(f"{where}: {got.size} {what} edges on axis {a} for {cells} cells")
+                bad = np.flatnonzero(got != want)
+                if bad.size:
+                    i = int(bad[0])
+                    raise ComparisonError(f"{where}: axis {a}, cell {i}: {what} edge {got[i]!r}, the edge of its bin "
+                                          f"{want[i]!r} ({bad.size} cells differ)")
+            stride *= n
+    return tuple(nbins), edges
 
 
 def same_geometry(a: dict, b: dict, where: str) -> None:

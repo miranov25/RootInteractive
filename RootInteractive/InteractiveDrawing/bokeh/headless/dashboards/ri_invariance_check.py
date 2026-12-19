@@ -17,7 +17,13 @@ state. A pass here is not a proof of correct results; the tests of page D4 compa
 
 Each check is reported as pass, fail, trivial (a part is empty: nothing proven) or not applicable. Exit code: 0 when
 nothing failed; 1 when a check failed, a control could not be swept, or the page did not come back; 2 when the page
-has no statistics model or no control with a popup (nothing could be checked: never a success).
+has no statistics model or no control with a popup, or the request cannot be done (no mode, an unknown mode, a control
+that is not on the page): nothing could be checked, never a success.
+
+Iteration 2c (review item 2C-13): a request the command cannot do is refused by name (before, no mode passed with no
+check, an unknown mode was taken as "as opened", an unknown control was left out silently). The report says its
+scope: what was requested and swept, which arrays were checked when the page was set back (the statistics model's
+view and every 1-D histogram found), and what the command does not cover.
 """
 from __future__ import annotations
 
@@ -48,6 +54,27 @@ DISCOVER_JS = r"""() => {
   return {controls, hists, tables: s.table_names} }"""
 
 
+MODES = ("isolated", "as opened")
+# what the command does not check (reported with every result, so that a pass is not read as more than it is)
+NOT_COVERED = ("profiles (their entries, means and widths are not swept)",
+               "N-dimensional histograms (only the 1-D histograms are found and checked)",
+               "relations between tables (a joined view, a parent cut acting on a child table)",
+               "weighted sums whose exact addition is not guaranteed (non-dyadic weights): compared bit for bit as counts",
+               "correctness against a reference: without one, a page wrong in the same way in every state passes")
+
+
+def check_request(modes, only=None) -> None:
+    """Iteration 2c (2C-13): a request that cannot be done is refused before any work, by name."""
+    modes = list(modes or ())
+    if not modes:
+        raise ValueError("no mode requested: give one or more of " + ", ".join(repr(m) for m in MODES))
+    unknown = [m for m in modes if m not in MODES]
+    if unknown:
+        raise ValueError(f"unknown mode {', '.join(repr(m) for m in unknown)}: the modes are " + ", ".join(repr(m) for m in MODES))
+    if only is not None and any(not c for c in only):
+        raise ValueError("an empty control name was requested")
+
+
 class _Session:
     def __init__(self, browser):
         self.browser = browser
@@ -57,28 +84,41 @@ def check_page(session, html: Path, only=None, modes=("isolated", "as opened"), 
                before_js: str = None) -> dict:
     """Sweep every control with a popup of `html`; returns {"controls": {...}, "failed": n, "trivial": n, ...}.
     `before_js`: a function run in the page once it is open (the tests use it to put a fault into the page)."""
+    check_request(modes, only)
     out_dir = Path(out_dir or Path(html).parent)
     page = drv.Page(session, Path(html), {}, [], fingerprint_spec={"ri": True}, probes=[], out_dir=out_dir)
     if before_js:
         page.pg.evaluate(before_js)
     report = {"page": str(html), "controls": {}, "failed": 0, "trivial": 0, "passed": 0, "not_applicable": 0,
-              "errors": [], "restored": None}
+              "errors": [], "restored": None,
+              "scope": {"requested": {"controls": list(only) if only else "every control with a popup",
+                                      "modes": list(modes)},
+                        "swept": [], "restored": [], "not_covered": list(NOT_COVERED)}}
     try:
         found = page.pg.evaluate(DISCOVER_JS)
         if "error" in found:
             report["errors"].append(found["error"])
             report["status"] = "nothing checked"
             return report
+        if only:
+            absent = [c for c in only if c not in {x["name"] for x in found["controls"] if x["popup"]}]
+            if absent:
+                raise ValueError(f"control {', '.join(repr(c) for c in absent)} is not on the page (or has no popup); the "
+                                 f"controls with a popup: {[x['name'] for x in found['controls'] if x['popup']]}")
         controls = [c for c in found["controls"] if c["popup"] and (not only or c["name"] in only)]
         if not controls:
             report["errors"].append("no control with a popup")
             report["status"] = "nothing checked"
             return report
         page.controls = [("popup", c["name"]) for c in found["controls"] if c["popup"]]
+        hists = [h for h, _t in found["hists"]]
+        # iteration 2c (2C-13): the histograms checked are part of the state that must come back
+        page.fingerprint_spec = {"ri": True, "hist1": [[h, []] for h in hists]}
         page.at_load = page.values()
         page.widgets_at_load = page.widget_state()
         page.fingerprint_at_load = page.fingerprint()
-        hists = [h for h, _t in found["hists"]]
+        report["scope"]["restored"] = ["the statistics model's view (rows, controls, lines, selection table)"] + \
+            [f"histogram {h}" for h in hists]
         hist_tables = {h: t for h, t in found["hists"]}
         for c in controls:
             for mode in modes:
@@ -97,6 +137,7 @@ def check_page(session, html: Path, only=None, modes=("isolated", "as opened"), 
                     counts = res.ledger.counts()
                     report["controls"][where] = {"counts": counts, "parts": res.sizes(c["table"]),
                                                  "problems": res.ledger.problems()}
+                    report["scope"]["swept"].append(where)
                     report["failed"] += counts[C.FAIL]
                     report["trivial"] += counts[C.TRIVIAL]
                     report["passed"] += counts[C.PASS]
@@ -125,12 +166,22 @@ def main(argv=None) -> int:
     from playwright.sync_api import sync_playwright
     only = [x for x in a.controls.split(",") if x]
     modes = [x.strip() for x in a.modes.split(",") if x.strip()]
+    try:                                                # iteration 2c (2C-13): refused before the browser starts
+        check_request(modes, only)
+    except ValueError as exc:
+        print(f"refused: {exc}")
+        return 2
     reports = []
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         try:
             for html in a.pages:
-                r = check_page(_Session(browser), Path(html), only, modes)
+                try:
+                    r = check_page(_Session(browser), Path(html), only, modes)
+                except ValueError as exc:
+                    print(f"== {Path(html).name}: refused: {exc}")
+                    reports.append({"page": html, "status": "nothing checked", "errors": [str(exc)]})
+                    continue
                 reports.append(r)
                 print(f"== {Path(html).name}: {r['status']}; checks passed {r['passed']}, failed {r['failed']}, "
                       f"trivial {r['trivial']}, not applicable {r['not_applicable']}")
@@ -143,6 +194,7 @@ def main(argv=None) -> int:
                             print(f"        {p[:300]}")
                 for e in r["errors"][:5]:
                     print(f"   error: {e[:300]}")
+                print(f"   scope: swept {r['scope']['swept']}; not covered: {'; '.join(r['scope']['not_covered'])}")
         finally:
             browser.close()
     if a.json:

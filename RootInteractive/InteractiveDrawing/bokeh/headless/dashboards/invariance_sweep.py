@@ -14,6 +14,11 @@ invariance_compare:
 - the other tables did not change;
 - the page's self-check reported no problem;
 - back to the background state, every row and every bin is as before.
+Iteration 2c (review items 2C-03, 2C-04, 2C-07): the raw selection vector is checked before it becomes rows; with a
+reference, each control's own rows are compared too, in every state (a fault hidden by the other cuts changes them, not
+the table's rows), and a histogram or profile the sweep reads but the reference lacks is a failure; the profiles of
+other tables must not change in any state; back to the background, the profiles and every control's state are as
+before too.
 The background is set by the caller: "isolated" (every other control off) or "combined" (every other control at a
 real cut). The same sweep serves the tests of page D4 (with the reference) and the command for any page
 (ri_invariance_check.py, without a reference: there, consistency alone is no proof of correct results).
@@ -57,8 +62,30 @@ def snapshot(page, label: str, hists: Sequence[str] = (), profs: Sequence[str] =
         rid = v["rid"] if v["rid"] is not None else np.arange(v["n"], dtype=np.int64)
         if v["n"] is None or len(set(v["lengths"])) != 1:
             raise C.ComparisonError(f"{label}: table {t}: its filters read tables of lengths {v['lengths']}")
+        raw = v.get("raw") or {}
+        if raw.get("invalid"):
+            raise C.ComparisonError(f"{label}, table {t}: the selection vector holds {raw['invalid']} values that are not "
+                                    f"true, false, 0 or 1 (the first at row {raw.get('first_invalid')})")
+        if raw.get("length") is not None and raw["length"] < v["n"]:
+            raise C.ComparisonError(f"{label}, table {t}: the selection vector has {raw['length']} values for {v['n']} rows")
+        if len(rid) != v["n"]:
+            raise C.ComparisonError(f"{label}, table {t}: {len(rid)} row ids for {v['n']} rows")
         ids = C.selected_ids(v["mask"], rid, f"{label}, table {t}", v["padding"])
         tables[t] = {"ids": ids, "rid": np.asarray(rid), "n": v["n"], "line": v["line"], "stable_ids": v["rid"] is not None}
+    controls = {}
+    for c, v in ri["controls"].items():                     # iteration 2c (2C-04): each control's own rows, as ids
+        v = dict(v)
+        t = tables.get(v.get("table"))
+        if t is not None and not v.get("own_error"):
+            own = v.get("own")
+            if own is None:
+                v["own_ids"] = t["rid"]
+            elif own.size != t["n"]:
+                raise C.ComparisonError(f"{label}: control {c}: its own pass covers {own.size} of {t['n']} rows")
+            else:
+                v["own_ids"] = t["rid"][own]
+        v.pop("own", None)
+        controls[c] = v
     arrays = page.read(mask=False, hist1=[(h, []) for h in hists], prof=[(p, list(PROFILE_COLUMNS)) for p in profs]) \
         if (hists or profs) else {}
     hs = {h: arrays.get("hist:" + h) for h in hists}
@@ -69,12 +96,14 @@ def snapshot(page, label: str, hists: Sequence[str] = (), profs: Sequence[str] =
             ps[p] = None
             continue
         edges = np.append(got["bin_bottom_0"], got["bin_top_0"][-1:])
+        # iteration 2c (2C-05): with its full edge fields, so that every bin's lower and upper edge is checked
         ps[p] = {"nbins": [len(got["entries"])], "edges": [edges], "count": got["entries"],
+                 "bottoms": [got["bin_bottom_0"]], "tops": [got["bin_top_0"]],
                  **{c: got[c] for c in ("entries", "mean", "std")}}
     # a line, text or popup that the statistics model attaches to another model than the one named for it is a
     # problem of the page, as a problem of its self-check
     problems = list(ri["problems"]) + ["association: " + a for a in ri.get("association", [])]
-    return Snap(label, tables, ri["controls"], hs, ps, problems, ri.get("seltab"))
+    return Snap(label, tables, controls, hs, ps, problems, ri.get("seltab"))
 
 
 def parts(states: Sequence[str]) -> List[tuple]:
@@ -131,10 +160,32 @@ def sweep(page, control: str, table: str, states: Sequence[str], mode: str, hist
             if other != table:
                 L.run(f"{where}: state {s}: table {other} unchanged", C.same_rows, v["ids"],
                       before.tables[other]["ids"], f"{where}, {s}, table {other}")
+        for p in profs:                                     # iteration 2c (2C-07): other tables' profiles do not change
+            if (prof_tables or {}).get(p, table) != table:
+                L.run(f"{where}: state {s}: profile {p} of another table unchanged", _same_profile, snap.prof.get(p),
+                      before.prof.get(p), f"{where}, {s}, profile {p}")
         if reference is not None:
             ref = reference(s)
             L.run(f"{where}: state {s}: rows = reference", C.same_rows, snap.tables[table]["ids"], ref["ids"],
                   f"{where}, {s}, rows of {table}", snap.tables[table]["rid"])
+            # iteration 2c (2C-07): every histogram and profile of the swept table the sweep reads needs its reference
+            for h in hists:
+                if (hist_tables or {}).get(h, table) == table and h not in ref.get("hists", {}):
+                    L.add(f"{where}: state {s}: histogram {h} = reference", C.FAIL, "no reference for this histogram")
+            for p in profs:
+                if (prof_tables or {}).get(p, table) == table and p not in ref.get("prof", {}):
+                    L.add(f"{where}: state {s}: profile {p} = reference", C.FAIL, "no reference for this profile")
+            # iteration 2c (2C-04): each control's own rows (the effective pass of its whole rule), every control the
+            # reference names, the swept one and those of the background
+            for c, ids in ref.get("own", {}).items():
+                got_c = snap.controls.get(c, {})
+                if "own_ids" not in got_c:
+                    L.add(f"{where}: state {s}: own rows of {c} = reference", C.FAIL,
+                          f"the page does not give the own rows of {c}: {got_c.get('own_error')}")
+                    continue
+                tc = got_c.get("table")
+                L.run(f"{where}: state {s}: own rows of {c} = reference", C.same_rows, got_c["own_ids"], ids,
+                      f"{where}, {s}, own rows of {c}", snap.tables[tc]["rid"] if tc in snap.tables else None)
             for h, e in ref.get("hists", {}).items():
                 L.run(f"{where}: state {s}: histogram {h} = reference", C.same_histogram, snap.hists.get(h), e,
                       f"{where}, {s}, histogram {h}")
@@ -169,4 +220,30 @@ def sweep(page, control: str, table: str, states: Sequence[str], mode: str, hist
     for h in hists:
         L.run(f"{where}: back: histogram {h}", C.same_histogram, back.hists.get(h), before.hists.get(h),
               f"{where}, back, histogram {h}")
+    # iteration 2c (2C-07): back to the background, the profiles and the state of every control are as before too
+    for p in profs:
+        L.run(f"{where}: back: profile {p}", _same_profile, back.prof.get(p), before.prof.get(p), f"{where}, back, profile {p}")
+    L.run(f"{where}: back: every control", _same_controls, back.controls, before.controls, f"{where}, back")
     return res
+
+
+def _same_profile(page: Optional[dict], expected: Optional[dict], where: str) -> None:
+    """The same bins, edges, entries, means and widths, bit for bit (a profile compared with itself)."""
+    C.same_histogram(page, expected, where, "entries")
+    for c in ("mean", "std"):
+        C.exact_values(page.get(c), expected.get(c), f"{where}, {c}")
+
+
+def _same_controls(page: Dict[str, dict], expected: Dict[str, dict], where: str) -> None:
+    """Every control's state (popup label, filter properties, numbers on its title row) and own rows as before."""
+    if set(page) != set(expected):
+        raise C.ComparisonError(f"{where}: the controls {sorted(page)}, before {sorted(expected)}")
+    for c in expected:
+        a = {k: v for k, v in page[c].items() if k != "own_ids"}
+        b = {k: v for k, v in expected[c].items() if k != "own_ids"}
+        if a != b:
+            diff = {k: (a.get(k), b.get(k)) for k in set(a) | set(b) if a.get(k) != b.get(k)}
+            raise C.ComparisonError(f"{where}: control {c} differs from before: {diff}")
+        if ("own_ids" in page[c]) != ("own_ids" in expected[c]) or (
+                "own_ids" in page[c] and not np.array_equal(np.sort(page[c]["own_ids"]), np.sort(expected[c]["own_ids"]))):
+            raise C.ComparisonError(f"{where}: control {c}: its own rows differ from before")

@@ -73,7 +73,7 @@ Owner: Claude10.RI unless named.
 | Stage 2 item 4 | restricted select default | `test_s2_4_…` | 2 | fixed in 2b |
 | Stage 2 item 5 | stale rows after a source revision | D4 `test_d4_a_replaced_table_is_followed` (Claude20's 0 → 33 case, reconstructed and labelled); `test_s2_5_a_query_follows_a_replaced_column` (control case, passes) | 2 | fixed in 2b (a filter is counted only once its pass covers the table); the source-reference rebinding witness (GPT43) is still to be taken |
 | Stage 2 item 6 | phantom missing choice (author's inf) | `test_s2_6_no_choice_for_a_missing_value` | 2 | fixed in 2b |
-| Stage 2 item 7 | intersection-test helpers accept empty counts | — | 2b (test-side) | the helpers of `test_headless_phase5_4_intersection.py` get the strict checks of `invariance_compare.py` |
+| Stage 2 item 7 | intersection-test helpers accept empty counts | closure `test_2c07_the_stage_2_intersection_helper_is_strict` | 2c | fixed in 2c-b: one record per step, one count per row required |
 | Stage 2 item 8 | numeric list encoding at build (7.1 s at 6M rows) | — | 2b if possible (Claude3's wish), else 3 | short matched 1M-row diagnostic |
 | Stage 2 item 9 | small-category list loop | — | 2b if possible, else 3 | list-loop diagnostic |
 | Stage 2 item 10 | query editor empty | `test_s2_10_the_query_editor_shows_the_active_query` | 2 | fixed in 2b |
@@ -84,11 +84,11 @@ Owner: Claude10.RI unless named.
 | Stage 3 item 4 | null model ids cached | ids check of stage 4 | done in 4b | the association part goes with S4-03 |
 | Stage 3 item 5 | two equal-length tables, known answer | D4 sweeps of `other.a2` and "other table unchanged" in every sweep | 2a (test) | passes; the parent/child relation part goes with the D3 work in 2b |
 | Stage 3 item 6 | cache scans and invalidation | stage 4 tests | done in 4b | see S4-01 |
-| Stage 3 item 7 | truncated snapshot lists | — | 2b (test-side) | the stage 3 helpers adopt `invariance_compare` |
+| Stage 3 item 7 | truncated snapshot lists | closure `test_2c07_the_stage_3_statistics_helper_is_strict` | 2c | fixed in 2c-b: row ids, the control set and the requested popup states checked; one record per step |
 | Stage 3 item 8 | longest numbers, layout | — | 3 | layout check |
 | S4-01 | shared column changed in place | `test_s4_01_…` | 2 | fixed in 2b; the 2a test did not share the array (assigning new data copies it): corrected in 2b |
 | S4-02 | short selection vector not found | `test_s4_02_…` | 2 | fixed in 2b |
-| S4-03 | wrong model association | driver association check (lines and texts read by name); D4 fault 6 caught | 2 | detection in the tests; the page-side validation of model types and pairings is still open (iteration 3 or 2c) |
+| S4-03 | wrong model association | driver association check (lines and texts read by name); D4 fault 6 caught; closure `test_2c11_counts_are_never_taken_from_another_table_of_the_same_length` | 2c | fixed in 2c-b: the page checks the intersection's type and that each control's filter is in it (2C-11) |
 | S4-04 | stale unmarked line | `test_s4_04_…` | 2 | fixed in 2b |
 | S4-05 | problem lost before the test ends | `test_s4_05_…` | 2 | fixed in 2b |
 | S4-06 | stronger focused tests | this crosswalk; strict comparisons | 2 | in 2a and 2b |
@@ -134,6 +134,17 @@ failure with its exact signature, `KnownDefect`); 2c-b makes them pass. Files: `
 | 2C-11 | old numbers left when a table cannot be counted; counts from another table | closure `test_2c11_…` (2) | page |
 | 2C-12 | a table line in one tab only; a table without a figure; a control on a joined view | closure `test_2c12_…` (3); native linked tables (passes) | page |
 | 2C-13 | the command for real pages reports success for no work | D4 `test_d4_the_command_refuses_work_it_cannot_do_and_reports_its_scope` | test tools |
+
+What 2c-b changed, item by item (the closure receipt names the tests): the statistics model names an incomplete table
+("incomplete: ...") and marks it, in every mode, checks the association of every table with its intersection and of
+every control with it, shows "n/a" and "⚠" instead of old numbers, checks counts that do not cover the table and the
+cached list of selected rows; the intersection admits exactly the packed lengths the checks admit and follows tables
+given to its filters later; the text query's filter follows a new table; the builder gives a table without figures its
+tables and line, a line view in every tab of a table's controls, one query shown and applied (two different ones
+refused), missing values of mixed lists and pandas' NA, a named refusal of a control on a joined view; the test tools
+check the raw selection, own rows, full edge fields, whole numbers of bins, the selection table exactly, the state after
+a sweep, NOT_APPLICABLE permissions, scoped acknowledgements and the reasons of deliberate faults; the command refuses
+what it cannot do and reports its scope.
 
 The D3 extension is done on native linked tables (collisions and tracks with a join), not on the ToyMC page D3, whose
 sliders are the generator's own and carry no popups: each table keeps its own rows, the join keeps every child row with
