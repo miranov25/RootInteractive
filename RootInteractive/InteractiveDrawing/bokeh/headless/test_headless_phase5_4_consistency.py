@@ -104,10 +104,14 @@ def _tags(problems):
     return out
 
 
-def _ack_patterns(identities) -> list:
+def _ack_patterns(identities, table: str = "main") -> list:
     """Iteration 2c (2C-08): the regular expressions of the problems a deliberate fault is expected to cause, one per
-    identity ("[1]" ... "[6]", "shape", "bounds", "ids", "refresh"): only these are acknowledged."""
-    return ["^" + re.escape(i) + " " if i.startswith("[") else "^" + i + ": " for i in sorted(identities)]
+    identity ("[1]" ... "[6]", "shape", "bounds", "ids", "refresh"): only these are acknowledged. Iteration 3 (2C-08,
+    residual F): each names the table the fault was put in ("[1] rejections: table main: ...", "bounds: table main,
+    control q: ..."), so the same kind of problem of another table is not acknowledged with it."""
+    t = re.escape(table)
+    return ["^" + re.escape(i) + r" [^:]*: table " + t + "[:,]" if i.startswith("[") else "^" + i + ": table " + t + "[:,]"
+            for i in sorted(identities)]
 
 
 # (case, mode) -> (fault, steps after STATE, identities that must be found, identities that must not be found)

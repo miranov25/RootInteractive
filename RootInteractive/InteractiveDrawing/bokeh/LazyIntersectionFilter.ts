@@ -308,6 +308,12 @@ export class LazyIntersectionFilter extends RIFilter {
         new_vector[i] = false
       }
     }
+    // PHASE_5_4 iteration 3 (2C-01): a pending filter that has no counted pass for this table (it was off, or the table
+    // changed in length) leaves no complete selection: none is shown, never a partial one; a pending filter whose
+    // earlier pass is still counted keeps the last complete selection (RIStatistics marks the table as not available)
+    if(this.pending_indices.some((x) => (this.old_values[x] ?? null) == null)){
+      new_vector.fill(false)
+    }
     this.cached_vector = new_vector
     this.changed_booleans = this.pending_filters > 0      // read again until every filter has been counted
     return new_vector

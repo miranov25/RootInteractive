@@ -22,7 +22,7 @@
 // Self-consistency checks (PHASE_5_4 stage 4; Claude10.RI 2026-12-18; the stage 3 review, section 5). The numbers
 // can be computed in two independent ways; after each refresh they are compared. `check_mode`, or a value of
 // `RI_STATISTICS_CHECK` set in the browser's console ("off", "basic", "full"), chooses the level:
-//   off   nothing is checked;
+//   off   no count is checked; the association is (below);
 //   basic (the default) what the refresh has computed anyway, in the same pass over the rows:
 //         - every model id names a model of the page (a control without its filter is a named problem);
 //         - shapes and bounds: each pass has one word per 32 rows; 0 <= selected <= N; only here <= rejected; an off
@@ -37,6 +37,31 @@
 //         - [5] the pass the intersection remembers for each filter equals the filter's current pass;
 //         - "only here" counted again row by row; the missing count scanned again without the cache.
 // The unused rows of the last 32-row word never count. A check never changes a count, a pass or a selection.
+//
+// PHASE_5_4 iteration 3 (S4-09: what each mode relies on, and when a number is not shown):
+// - In every mode, also "off": every control's filter and every table's intersection must be in the page, each
+//   control's filter must be the one its popup sets (the filter given to the popup's menu callback at build: the one
+//   identity that does not depend on this model's ids), each control's filter must be in its table's intersection,
+//   and every filter's pass must cover the table. Otherwise the affected numbers show "⚠ n/a" (a control: its title
+//   and its row of the selection table; a table: its line, every title and row of its controls, and its "all
+//   controls" row) and a problem names the cause; an intersection that fails when computed makes its table n/a, not
+//   the whole page. A table whose selection is incomplete keeps its last complete selection, or none after a change of
+//   length (LazyIntersectionFilter), never a partial one.
+// - basic relies on the intersection's own counts r(i) and remembered passes; it is independent of the filters' rules
+//   (it never runs a rule) but not of the counts, so a count and a pass that are wrong together in the same way pass.
+//   Each remembered pass is counted once per refresh (the count of a control's pass is reused for [1]).
+// - full is independent of the intersection's state: it makes every pass again from the filter ([4], [5]), counts
+//   r(i) again into a new array, and scans the missing values without the cache; it still uses the filters' own rules
+//   (a wrong rule gives the same wrong rows both ways: the invariance tests compare with numpy for that).
+// - [3] ("only here") is checked only when the selection table shows it (`only_here`) and every filter of the table
+//   is a control of this model (a filter without a control has no "only here" count).
+// - The counts r(i) have two layouts (LazyIntersectionFilter._vectorize): one byte per row for fewer than 256
+//   filters, else one 32-bit integer per row; both are read the same way here.
+// - A table is not instrumented (no line, no numbers) when it has no control of its own: a joined view has none.
+// - Test pages run the full mode, except the speed tests (basic, as users' pages) and the tests that put faults in on
+//   purpose (off, or the mode their fault needs, named in the test).
+// - `missing_scans` counts the scans that filled the cache of missing counts (not the full mode's extra scans);
+//   `RIStatistics.bit_counts` counts every count of a pass's bits.
 // A problem is written once to the console ("RIStatistics check failed: ..."), kept in `ri_problems` (the test
 // harness fails a test on it) and marked by "⚠" on the table's line; all of this is cleared when a later refresh
 // finds no problem.
@@ -78,8 +103,13 @@ function low_bits(rest: number): number {
   return rest === 0 ? -1 : ((1 << rest) - 1) | 0
 }
 
+// PHASE_5_4 iteration 3 (S4-07): how often a pass's bits were counted (read by the tests through
+// RIStatistics.bit_counts: the basic check counts each remembered pass once per refresh)
+let bit_counts = 0
+
 // the number of set bits among the first n rows of a packed array (rows past its end count as not set)
 function count_bits(bits: Int32Array, n: number): number {
+  bit_counts++
   const full = Math.min(n >>> 5, bits.length), rest = n & 31
   let c = 0
   for (let i = 0; i < full; i++) c += popcount(bits[i])
@@ -124,6 +154,21 @@ export class RIStatistics extends Model {
   }
 
   static __name__ = "RIStatistics"
+
+  static get bit_counts(): number { return bit_counts }
+
+  // PHASE_5_4 iteration 3 (2C-11): the filter a control's popup sets - the filter given to the popup's menu callback
+  // at build, the one source of a control's identity that does not depend on this model's ids (null: no popup, or a
+  // popup without such a callback)
+  private static popup_filter(pp: any): any {
+    const cbs = pp?.js_event_callbacks?.["menu_item_click"] ?? []
+    for (const cb of cbs) {
+      const args = cb?.args
+      const f = args instanceof Map ? args.get("filter") : args?.filter
+      if (f != null) return f
+    }
+    return null
+  }
 
   static {
     // the model ids of what is read and written ("" for none)
@@ -272,11 +317,13 @@ export class RIStatistics extends Model {
       try {
         this.refresh()
       } catch (e) {
-        // never swallowed: a refresh that fails is a problem the test harness sees, and every table line says so
+        // never swallowed: a refresh that fails is a problem the test harness sees, and every table line says so;
+        // iteration 3 (2C-11): no number is left standing either - every control shows that it is not available
         this.publish([`refresh: the numbers could not be computed: ${String((e as any)?.message ?? e)}`])
         for (const line of [...this._ri_m!.lines, ...this._ri_m!.extra]) {
           if (line != null && !String(line.text).startsWith("\u26a0")) line.text = "\u26a0 " + line.text
         }
+        for (const t of this._ri_m!.texts) RIStatistics.set_text(t, "\u26a0 n/a")
       }
     })
   }
@@ -378,30 +425,52 @@ export class RIStatistics extends Model {
     const only: (number | null)[] = new globalThis.Array(filters.length).fill(null)
     const miss: (number | null)[] = filters.map((f) => f == null ? null : this.missing_of(f))
     const table_sel: (number | null)[] = [], table_all: (number | null)[] = []
+    // PHASE_5_4 iteration 3 (2C-11): controls whose numbers are not available (their filter is not in the page, or is
+    // not the filter their popup sets); they show "n/a", never old or another control's numbers
+    const unavailable = new Set<number>()
+    // the association of the controls and tables with their models, checked in every mode (also "off"): a wrong one
+    // would show another control's or table's numbers as this one's
+    for (let k = 0; k < filters.length; k++) {
+      if (filters[k] == null) {
+        problem(control_tables[k], `ids: ${cname(k)}: its filter (model ${this.filters[k]}) is not in the page`)
+        unavailable.add(k)
+        continue
+      }
+      const set_by_popup = RIStatistics.popup_filter(popups[k])
+      if (set_by_popup != null && set_by_popup !== filters[k]) {
+        problem(control_tables[k], `association: ${cname(k)}: its filter (model ${this.filters[k]}) is not the filter its popup sets (model ${set_by_popup.id})`)
+        unavailable.add(k)
+      }
+    }
+    for (let t = 0; t < intersections.length; t++) {
+      if (intersections[t] == null) problem(t, `ids: table ${this.table_names[t]}: its intersection (model ${this.intersections[t]}) is not in the page`)
+    }
     if (checking) {
       this.check_runs++
       // every id names a model of the page (the stage 3 review, item 4)
       for (let k = 0; k < filters.length; k++) {
-        if (filters[k] == null) problem(control_tables[k], `ids: ${cname(k)}: its filter (model ${this.filters[k]}) is not in the page`)
         if (this.texts[k] && texts[k] == null) problem(control_tables[k], `ids: ${cname(k)}: its numbers (model ${this.texts[k]}) are not in the page`)
         if (this.popups[k] && popups[k] == null) problem(control_tables[k], `ids: ${cname(k)}: its popup (model ${this.popups[k]}) is not in the page`)
       }
       for (let t = 0; t < intersections.length; t++) {
-        if (intersections[t] == null) problem(t, `ids: table ${this.table_names[t]}: its intersection (model ${this.intersections[t]}) is not in the page`)
         if (this.table_lines[t] && lines[t] == null) problem(t, `ids: table ${this.table_names[t]}: its line (model ${this.table_lines[t]}) is not in the page`)
       }
       if (this.table_source && this._ri_m!.source == null) problem(-1, `ids: the selection table's data (model ${this.table_source}) is not in the page`)
     }
     for (let t = 0; t < intersections.length; t++) {
+     table_sel[t] = null; table_all[t] = null
+     const tname = `table ${this.table_names[t]}`
+     // PHASE_5_4 iteration 3 (2C-11): a table whose numbers cannot be computed (its intersection fails) is not
+     // available; the other tables are still counted
+     try {
       const x = intersections[t]
-      if (x == null) { table_sel.push(null); table_all.push(null); continue }
-      const tname = `table ${this.table_names[t]}`
+      if (x == null) continue
       // PHASE_5_4 iteration 2c (2C-11): the model named as the table's intersection must be one, and every control of the
       // table must be one of its filters; otherwise the numbers would be those of another table (two tables of the same
       // length exchanged gave each other's counts without a problem): the table is not available. Checked in every mode.
       if (x.type !== "LazyIntersectionFilter" || !globalThis.Array.isArray(x.filters)) {
         problem(t, `association: ${tname}: its intersection (model ${this.intersections[t]}) is a ${x.type}, not an intersection of filters`)
-        table_sel.push(null); table_all.push(null); continue
+        continue
       }
       const foreign: string[] = []
       for (let k = 0; k < filters.length; k++) {
@@ -409,19 +478,22 @@ export class RIStatistics extends Model {
       }
       if (foreign.length) {
         problem(t, `association: ${tname}: the filters of ${foreign.join(", ")} are not in its intersection (model ${this.intersections[t]})`)
-        table_sel.push(null); table_all.push(null); continue
+        continue
       }
       const vec: boolean[] = x.v_compute()     // the counts and the effective passes, brought up to date
       const n: number | null = x.row_count()
-      table_sel.push(null); table_all.push(n)
+      table_all[t] = n
       if (n == null) continue
       // PHASE_5_4 iteration 2c (2C-01): a filter whose pass does not cover the table is not counted (pending); the
       // selection is then incomplete - the remembered pass of that filter, or none after a change of length. It is never
       // shown as valid: the table is marked and the filters are named, in every mode
       const pending: number[] = x.pending_indices ?? []
-      if ((x.pending_filters ?? 0) > 0)
+      // iteration 3 (2C-01): while it is incomplete, none of its numbers is shown (titles, selection table, line: n/a)
+      if ((x.pending_filters ?? 0) > 0) {
         problem(t, `incomplete: ${tname}: ${x.pending_filters} filters not counted, their pass does not cover the ${n} rows: ` +
                 pending.map((j: number) => x.filters[j]?.name ?? String(j)).join(", "))
+        continue
+      }
       const words = Math.ceil(n / 32)
       const counts: Int32Array | null = x.counts ?? null
       const r: Uint8Array | Int32Array | null = counts == null ? null
@@ -460,11 +532,14 @@ export class RIStatistics extends Model {
         }
       }
       table_sel[t] = selected
+      // iteration 3 (S4-07): each remembered pass is counted once; the count of a control's pass is reused for [1]
+      const passed_of = new Map<number, number>()
       for (let k = 0; k < filters.length; k++) {
         if (control_tables[k] !== t || filters[k] == null) continue
         const j = x.filters.indexOf(filters[k])
         const pass: Int32Array | null = j >= 0 ? (x.old_values[j] ?? null) : null
-        sel[k] = pass == null ? n : count_bits(pass, n)
+        if (pass != null && !passed_of.has(j)) passed_of.set(j, count_bits(pass, n))
+        sel[k] = pass == null ? n : passed_of.get(j)!
         rej[k] = n - sel[k]!
         if (one != null) only[k] = pass == null ? 0 : count_rejected(one, pass, n)
       }
@@ -478,7 +553,7 @@ export class RIStatistics extends Model {
           problem(t, `shape: ${tname}: the pass of filter ${x.filters[j]?.name ?? j} has ${pass.length} words for ${n} rows (${words} expected)`)
           continue
         }
-        rejected_sum += n - count_bits(pass, n)
+        rejected_sum += n - (passed_of.get(j) ?? count_bits(pass, n))
       }
       if (rejected_sum !== sum_r)
         problem(t, `[1] rejections: ${tname}: the rows' counts add up to ${sum_r}, the filters reject ${rejected_sum}`)
@@ -552,10 +627,14 @@ export class RIStatistics extends Model {
         const m = this.missing_of(filters[k], true)
         if (m !== miss[k]) problem(t, `[6] missing: ${cname(k)}: ${miss[k]} shown, ${m} counted again without the cache`)
       }
+     } catch (e) {
+      problem(t, `refresh: ${tname}: the numbers could not be computed: ${String((e as any)?.message ?? e)}`)
+      table_sel[t] = null
+     }
     }
     // the title rows and the table lines ("⚠" while a check finds a problem in the table)
     for (let k = 0; k < filters.length; k++) {
-      if (sel[k] == null) continue
+      if (sel[k] == null || unavailable.has(k) || table_sel[control_tables[k]] == null) continue
       RIStatistics.set_text(texts[k], RIStatistics.title_text(sel[k]!, miss[k], !filters[k].active))
     }
     const extra = this._ri_m!.extra
@@ -565,7 +644,7 @@ export class RIStatistics extends Model {
     }
     // iteration 2c (2C-11): the controls of a table that cannot be counted show that too, never their old numbers
     for (let k = 0; k < filters.length; k++) {
-      if (table_sel[control_tables[k]] == null) RIStatistics.set_text(texts[k], "\u26a0 n/a")
+      if (table_sel[control_tables[k]] == null || unavailable.has(k)) RIStatistics.set_text(texts[k], "\u26a0 n/a")
     }
     for (let t = 0; t < intersections.length; t++) {
       if (table_sel[t] == null) {
@@ -591,7 +670,7 @@ export class RIStatistics extends Model {
     }
     const exact = (v: number | null) => v == null ? "n/a" : String(v)
     for (let k = 0; k < filters.length; k++) {
-      if (table_sel[control_tables[k]] == null) {   // iteration 2c (2C-11): not available, not the old numbers
+      if (table_sel[control_tables[k]] == null || unavailable.has(k)) {   // iteration 2c (2C-11): not available, not the old numbers
         put(this.table_rows[k], {selected: "n/a", rejected: "n/a", only_here: "n/a"})
         continue
       }

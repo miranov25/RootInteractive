@@ -134,7 +134,9 @@ def stats_problems(snap: SW.Snap, exp: dict, states: dict, where: str) -> list:
     computed independently of the page's own formatting code. Iteration 2c (review item 2C-06): the selection table
     exactly - one row per control (a name twice is a problem, not the last one kept), no row of a control the reference
     does not know, every column as long as the others, and one "all controls" row per table (found by its type and its
-    table, not by the blank control name), with exactly the table's selected and rejected rows."""
+    table, not by the blank control name), with exactly the table's selected and rejected rows. Iteration 3 (2C-06): a
+    control's row also names its table (cdsName: blank for the main table), and an "all controls" row fills no field
+    of a control."""
     bad = []
     rows_of = {}
     tab = snap.seltab
@@ -166,6 +168,11 @@ def stats_problems(snap: SW.Snap, exp: dict, states: dict, where: str) -> list:
             if got_agg != want_agg:
                 bad.append(f"{where}: the row 'all controls' of table {table} says selected, rejected {got_agg}, the "
                            f"reference {want_agg}")
+            # iteration 3 (2C-06): every other field of the row is blank (it belongs to no control)
+            filled = {f: v[k] for f, v in data.items() if f not in ("type", "cdsName", "selected", "rejected")
+                      and v[k] not in (None, "")}
+            if filled:
+                bad.append(f"{where}: the row 'all controls' of table {table} fills fields of a control: {filled}")
         n_agg = sum(ty == "all controls" for ty in types)
         if n_agg != len(exp["stats"]):
             bad.append(f"{where}: {n_agg} rows 'all controls', {len(exp['stats'])} tables")
@@ -186,7 +193,8 @@ def stats_problems(snap: SW.Snap, exp: dict, states: dict, where: str) -> list:
             k = rows_of[name]
             want_row = {"selected": str(c["selected"]), "rejected": str(c["rejected"]),
                         "missing": "n/a" if c["missing"] is None else str(c["missing"]),
-                        "only_here": str(c["only_here"]), "state": states.get(name, "off")}
+                        "only_here": str(c["only_here"]), "state": states.get(name, "off"),
+                        "cdsName": "" if table == "main" else table}   # iteration 3 (2C-06): the row's table
             got_row = {f: tab["data"].get(f, [None] * (k + 1))[k] for f in want_row}
             if got_row != want_row:
                 bad.append(f"{where}: the selection table's row of {name} is {got_row}, the reference {want_row}")

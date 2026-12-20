@@ -161,7 +161,7 @@ def selected_ids(mask, rid, where: str, padding_selected: int = 0) -> np.ndarray
     """The ids of the rows a page mask selects. The mask must have exactly one value per row, each exactly 0 or 1
     (booleans, or numbers equal to 0 or 1: iteration 2c, review item 2C-03 - before, 0.5 became 0 by the integer
     conversion, and texts were converted too), no row past the end of the table may be selected (the padding of the
-    last 32-row word), and the row ids must not repeat."""
+    last 32-row word), and the row ids must be whole numbers (iteration 3) that do not repeat."""
     m = np.asarray(mask)
     r = np.asarray(rid)
     if m.ndim != 1 or r.ndim != 1:
@@ -176,6 +176,9 @@ def selected_ids(mask, rid, where: str, padding_selected: int = 0) -> np.ndarray
                               f"{[(int(i), m[i].item()) for i in bad[:4]]}")
     if padding_selected:
         raise ComparisonError(f"{where}: {padding_selected} rows past the end of the table are selected")
+    # iteration 3 (2C-03): row ids are whole numbers (10.5 is no row)
+    if r.dtype.kind not in "iu" and not (r.dtype.kind == "f" and np.all(np.isfinite(r)) and np.all(r == np.round(r))):
+        raise ComparisonError(f"{where}: the row ids are not whole numbers (type {r.dtype})")
     if r.size and np.unique(r).size != r.size:
         raise ComparisonError(f"{where}: the row ids repeat ({r.size - np.unique(r).size} repeated)")
     return r[m.astype(bool)]

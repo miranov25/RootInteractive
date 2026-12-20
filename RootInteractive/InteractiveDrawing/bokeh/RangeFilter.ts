@@ -65,11 +65,13 @@ export class RangeFilter extends RIFilter {
   }
 
   override setv(changed: any, options: any = {}): void {
-    let v: unknown = undefined
+    // iteration 3 (R03): an option given with the value undefined is checked too, before anything changes (before, it
+    // was let through to the base class, which refused it after setting the other options of the same call)
+    let v: unknown = undefined, given = false
     if (changed instanceof Map) {
-      for (const [k, x] of changed) if (k === "missing" || (k as any)?.attr === "missing") v = x
-    } else if (changed != null && "missing" in changed) v = changed.missing
-    if (v !== undefined) RangeFilter.check_missing(v)
+      for (const [k, x] of changed) if (k === "missing" || (k as any)?.attr === "missing") { v = x; given = true }
+    } else if (changed != null && typeof changed === "object" && "missing" in changed) { v = changed.missing; given = true }
+    if (given) RangeFilter.check_missing(v)
     super.setv(changed, options)
   }
 
@@ -104,6 +106,9 @@ export class RangeFilter extends RIFilter {
     }
     // a new table (review H06): one live connection, to the new table only, and its limits shown
     this.connect(source.change, () => { this.mark_dirty_source(); this.connect_source(); this.follow_data() })
+    // iteration 3 (R04, stage 1b review): a new column - the editors take the new column's limits and whether they can
+    // be moved (a constant column: they cannot); the saved cut does not move
+    this.connect(field.change, () => { this.mark_dirty_source(); this.follow_column() })
     this.connect_source()
   }
 
@@ -139,6 +144,11 @@ export class RangeFilter extends RIFilter {
 
   private ensure_limits(): void {
     if (this.limits_from_data && !this.limits_done && this.apply_data_limits(true)) this.limits_done = true
+  }
+
+  private follow_column(): void {
+    if (this.source?.get_column(this.field) == null) return
+    if (this.apply_data_limits(false)) this.limits_done = true
   }
 
   private follow_data(): void {
@@ -194,7 +204,10 @@ export class RangeFilter extends RIFilter {
       // and no editing
       console.warn(`RangeFilter: the span of '${this.field}' (${lo} to ${hi}) is wider than the largest double; ` +
                    `the control keeps every row and cannot be edited`)
-      return {start: lo, end: hi, step: hi / bins - lo / bins, centre: lo / 2 + hi / 2, degenerate: true, refused: true}
+      // iteration 3 (R01): with one bin, hi/bins - lo/bins is itself wider than the largest double: the largest one
+      let wide = hi / bins - lo / bins
+      if (!isFinite(wide)) wide = Number.MAX_VALUE
+      return {start: lo, end: hi, step: wide, centre: lo / 2 + hi / 2, degenerate: true, refused: true}
     }
     let step = seen != null && seen.size > 1 ? span / (seen.size - 1) : span / bins
     if (!(step > 0)) step = Math.min(span, 5e-324)

@@ -22,8 +22,9 @@ can show:
   numbers fit on their title rows (stage 3 review item 8). The list encoding, to be made faster in 3b, keeps exactly
   its codes (stage 2 review item 8): an equivalence test against an independent encoding, which passes now.
 
-Each witness is a strict expected failure until 3b, failing only with the exact wrong result named in its message
-(driver KnownDefect); 3b removes the marks.
+Each witness was a strict expected failure in 3a, failing only with the exact wrong result named in its message;
+iteration 3b fixed them, and each is now a regression check (driver.regression) that names that wrong result if it
+comes back.
 """
 from __future__ import annotations
 
@@ -45,8 +46,6 @@ from .test_headless_phase5_4_statistics import _page as _stats_page
 from .test_headless_phase5_4_statistics import _wrap, mixed_table, mixed_widgets
 
 UNIT = pytest.mark.headless_unit
-KD = pytest.mark.xfail(strict=True, raises=drv.KnownDefect,
-                       reason="iteration 3 closing item: a strict expected failure until iteration 3b")
 ARG = {"controls": [], "tables": []}
 
 
@@ -114,7 +113,6 @@ PENDING_CASES = {"same table": {"cut": [0.2, 0.7], "grow": 0}, "grown to 40": {"
 
 
 @_node
-@KD
 @pytest.mark.parametrize("mode", ["basic", "off"])
 @pytest.mark.parametrize("case", list(PENDING_CASES))
 def test_a_an_incomplete_selection_never_looks_complete(node_session, tmp_path, case, mode):
@@ -131,7 +129,7 @@ def test_a_an_incomplete_selection_never_looks_complete(node_session, tmp_path, 
     assert d["pending"] > 0, f"the short pass was counted: {d}"
     shown = _table_unavailable(d)
     want_rows = b["rows"] if not PENDING_CASES[case]["grow"] else []
-    drv.known_defect(bool(shown) or d["rows"] != want_rows,
+    drv.regression(bool(shown) or d["rows"] != want_rows,
                      WA + f"; here ({case}, {mode}) {len(d['rows'])} of {d['n']} rows, still current: {shown[:3]}")
     assert d["rows"] == d["by_vector"] == want_rows, d
     assert any(q.startswith("incomplete: table main") for q in d["problems"]), d["problems"]
@@ -171,7 +169,6 @@ ASSOC_CASES = [("exchanged", "full"), ("exchanged", "off"), ("missing filter", "
 
 
 @_node
-@KD
 @pytest.mark.parametrize("fault,mode", ASSOC_CASES)
 def test_b_a_wrong_association_never_leaves_current_numbers(node_session, tmp_path, fault, mode):
     """B (GPT42, GPT43): 33 rows, a cut to [0.2, 0.7] and b to [0.4, 0.5]. (exchanged) the statistics model's filters of
@@ -191,7 +188,7 @@ def test_b_a_wrong_association_never_leaves_current_numbers(node_session, tmp_pa
     else:
         stale = [f"title of control {k} {d['titles'][k]!r}" for k in affected if not d["titles"][k].startswith("⚠")]
         stale += [f"selection table row {k} {tab['selected'][k]!r}" for k in affected if tab["selected"][k] != "n/a"]
-    drv.known_defect(bool(stale) or not d["problems"],
+    drv.regression(bool(stale) or not d["problems"],
                      WB + f"; here ({fault}, {mode}) problems {d['problems'][:1]}, still current: {stale[:3]}")
     if affected is not None:                                 # what is not affected keeps its valid numbers
         others = [k for k in range(len(d["titles"])) if k not in affected]
@@ -212,7 +209,6 @@ def _raw_mask(rows, n, length, invalid):
 
 
 @UNIT
-@KD
 def test_c_every_decoder_checks_the_raw_selection_and_the_row_ids():
     """C (GPT43, GPT44, GPT42): drv.decode, for the page's mask and for a named mask, refuses [true] for 2 rows (raw
     length 1) and [0.5, 0] (one value that is not 0/1); selected_ids refuses the row ids [10, 10.5]; the valid empty
@@ -230,7 +226,7 @@ def test_c_every_decoder_checks_the_raw_selection_and_the_row_ids():
         accepted.append("row ids [10, 10.5]")
     except C.ComparisonError:
         pass
-    drv.known_defect(bool(accepted), WC + f"; here accepted: {accepted}")
+    drv.regression(bool(accepted), WC + f"; here accepted: {accepted}")
     assert drv.decode({"mask": _raw_mask([], 0, 0, 0)})["mask"].size == 0
     assert drv.decode({"mask": _raw_mask([1, 0], 2, 32, 0)})["mask"].tolist() == [True, False]
 
@@ -241,7 +237,6 @@ WD = ("D (2C-06, P0 test gate): the check of the selection table does not check 
 
 
 @UNIT
-@KD
 def test_d_the_selection_table_rows_are_checked_for_their_table_and_every_field():
     """D (GPT42, GPT43, GPT49): the reference's selection table of page D4 passes; then (1) control a's row says it
     belongs to the table other, (2) the main table's "all controls" row shows missing 5, (3) it shows only here 7: each
@@ -268,7 +263,7 @@ def test_d_the_selection_table_rows_are_checked_for_their_table_and_every_field(
         col = list(tab["data"][field])
         col[k] = value
         found[name] = bool(D4T.stats_problems(snap({**tab, "data": {**tab["data"], field: col}}), exp, states, name))
-    drv.known_defect(not all(found.values()), WD + f"; here found: {found}")
+    drv.regression(not all(found.values()), WD + f"; here found: {found}")
 
 
 # ============================================================================================== E (2C-07)
@@ -293,7 +288,6 @@ class FakePageWithStatistics(FakePage):
 
 
 @UNIT
-@KD
 def test_e_after_a_sweep_the_lines_and_the_selection_table_are_as_before():
     """E (GPT42, GPT43, GPT49): on the page without a browser, the sweep of control a with its full reference passes;
     the same sweep where the table line, or the selection table, shows 999 once back in the background must fail."""
@@ -308,7 +302,7 @@ def test_e_after_a_sweep_the_lines_and_the_selection_table_are_as_before():
                        hist_tables={"h": "main"}, prof_tables={"p": "o"}, back_state="+∅")
         if not res.ledger.problems():
             escaped.append(fault)
-    drv.known_defect(bool(escaped), WE + f"; here not found: {escaped}")
+    drv.regression(bool(escaped), WE + f"; here not found: {escaped}")
 
 
 # ============================================================================================== F (2C-08)
@@ -317,7 +311,6 @@ WF = ("F (2C-08, P1): a deliberate fault's acknowledgement recognizes its kind o
 
 
 @UNIT
-@KD
 def test_f_an_acknowledgement_names_its_table():
     """F (GPT44): the patterns the consistency tests acknowledge for a fault of kind [1] on the table main recognize
     "[1] rejections: table main: ..." and not "[1] rejections: table other: ..." (same kind, another table)."""
@@ -329,7 +322,7 @@ def test_f_an_acknowledgement_names_its_table():
     seen = ["[1] rejections: table main: the rows' counts add up to 5, the filters reject 4",
             "[1] rejections: table other: the rows' counts add up to 5, the filters reject 4"]
     matched = [q for q in seen if any(re.search(p, q) for p in patterns)]
-    drv.known_defect(len(matched) == 2, WF + f"; here {patterns} acknowledge both")
+    drv.regression(len(matched) == 2, WF + f"; here {patterns} acknowledge both")
     assert matched == seen[:1], (patterns, matched)
 
 
@@ -343,7 +336,6 @@ WIDE_JS = r"""
 
 
 @_node
-@KD
 @pytest.mark.parametrize("kind", ["range", "spinnerRange"])
 def test_r01_a_one_bin_control_on_a_too_wide_column_has_a_finite_step(node_session, tmp_path, kind):
     """R01 (GPT43, GPT49): the browser column [-1e308, 1e308, NaN] (its span is not a finite number) with bins=1: every
@@ -358,7 +350,7 @@ def test_r01_a_one_bin_control_on_a_too_wide_column_has_a_finite_step(node_sessi
     got = _eval(p, report, _cwrap(WIDE_JS), {"field": "al"})
     assert "error" not in got, got
     steps = [float(w["step"]) for w in got["widgets"]]
-    drv.known_defect(any(not math.isfinite(s) for s in steps), WR01 + f"; here ({kind}) steps {steps}")
+    drv.regression(any(not math.isfinite(s) for s in steps), WR01 + f"; here ({kind}) steps {steps}")
     assert all(s > 0 for s in steps) and all(w["disabled"] for w in got["widgets"]), got["widgets"]
     assert [int(i) for i in got["rows"]] == [0, 1, 2], got["rows"]
 
@@ -375,7 +367,6 @@ UNDEF_JS = r"""
 
 
 @_node
-@KD
 def test_r03_an_undefined_missing_option_is_refused_before_anything_changes(node_session, tmp_path):
     """R03 (GPT42): on a range filter (missing include, outside false), setv({outside: true, missing: undefined}) is
     refused with an error naming the option, and nothing changes: outside stays false, the rows stay."""
@@ -386,7 +377,7 @@ def test_r03_an_undefined_missing_option_is_refused_before_anything_changes(node
     p, report = _node_page(node_session, tmp_path, "f_r03", page)
     got = _eval(p, report, _cwrap(UNDEF_JS), {"field": "b"})
     assert "error" not in got, got
-    drv.known_defect(not got["tried"].startswith("refused") or got["after"] != got["before"],
+    drv.regression(not got["tried"].startswith("refused") or got["after"] != got["before"],
                      WR03 + f"; here {got['tried']}, {got['before']} -> {got['after']}")
     assert "missing" in got["tried"] and got["rows_after"] == got["rows_before"], got
 
@@ -397,7 +388,8 @@ FIELD_JS = r"""
   const f = filterOf('a');
   const lim = (w, a, b) => w.type === 'Spinner' ? str(w[b] === undefined ? null : w[b]) : str(w[a]);
   const look = () => ({widgets: editors('a').map(w => ({type: w.type, start: lim(w, 'start', 'low'),
-                         end: lim(w, 'end', 'high'), disabled: Boolean(w.disabled)})), rows: bits(f), field: f.field});
+                         end: lim(w, 'end', 'high'), disabled: Boolean(w.disabled)})), rows: bits(f), field: f.field,
+                       cut: Array.from(f.range).map(str)});
   const start = look();
   await settle([], () => { f.field = 'b' });
   const changed = look();
@@ -406,12 +398,11 @@ FIELD_JS = r"""
 
 
 @_node
-@KD
 @pytest.mark.parametrize("kind", ["range"])
 def test_r04_the_editor_follows_a_change_of_column(node_session, tmp_path, kind):
-    """R04 (GPT42, GPT43, GPT49): a range control on a = [10, 20, NaN]; its filter's column changed to b = [7, 7, NaN]
-    (a constant): the slider shows limits around 7 and cannot be moved, and the control starts again on its new column
-    as at build (its cut is b's whole range; +∅: all three rows); changed back to a: the limits [10, 20] and the slider
+    """R04 (GPT42, GPT43, GPT49; the stage 1b v0.2 review, section 4): an open range control on a = [10, 20, NaN]; its
+    filter's column changed to b = [7, 7, NaN] (a constant): the slider shows the padded limits [6.5, 7.5] and cannot be
+    moved, the saved cut does not move (open: all three rows); changed back to a: the limits [10, 20] and the slider
     can be moved again. (The spinners of spinnerRange have no limits: their values are the cut; a list control's
     entries are fixed at build: a change of its column is not supported, which 3b documents - item R04 b.)"""
     from .test_headless_phase5_4_controls import _wrap as _cwrap
@@ -423,8 +414,9 @@ def test_r04_the_editor_follows_a_change_of_column(node_session, tmp_path, kind)
     s, c, b = got["start"], got["changed"], got["back"]
     limits = lambda look: [(float(w["start"]), float(w["end"])) for w in look["widgets"] if w["start"] not in (None, "null")]
     assert limits(s), f"no limits shown at the start: {s}"
-    drv.known_defect(limits(c) == limits(s), WR04 + f"; here ({kind}) still {limits(c)} after the change to b")
-    assert c["field"] == "b" and all(lo <= 7.0 <= hi for lo, hi in limits(c)), c
+    drv.regression(limits(c) == limits(s), WR04 + f"; here ({kind}) still {limits(c)} after the change to b")
+    assert c["field"] == "b" and limits(c) == [(6.5, 7.5)], c
+    assert c["cut"] == s["cut"], f"the saved cut moved: {s['cut']} -> {c['cut']}"
     assert all(w["disabled"] for w in c["widgets"]) and [int(i) for i in c["rows"]] == [0, 1, 2], c
     assert limits(b) == limits(s) and [w["disabled"] for w in b["widgets"]] == [w["disabled"] for w in s["widgets"]], b
 
@@ -445,7 +437,6 @@ SCANS_JS = _wrap(r"""
 
 @pytest.mark.feature("FILTER.statistics_checks")
 @_node
-@KD
 def test_s4_07_the_basic_check_counts_each_pass_once(node_session, tmp_path):
     """S4-07 (GPT42, GPT43, GPT48, GPT49): 150 rows, five controls, the checks in their basic mode: one refresh counts
     the bits of each remembered pass once (the count of a control's own pass is reused for the sum of rejections).
@@ -453,7 +444,7 @@ def test_s4_07_the_basic_check_counts_each_pass_once(node_session, tmp_path):
     p, report = _node_page(node_session, tmp_path, "f_s407", _stats_page(mixed_table(150), mixed_widgets()))
     got = _eval(p, report, SCANS_JS, ARG)
     assert "error" not in got, got
-    drv.known_defect(not got["counter"] or got["counted"] > got["passes"],
+    drv.regression(not got["counter"] or got["counted"] > got["passes"],
                      WS407 + (f"; here {got['counted']} counts for {got['passes']} passes" if got["counter"]
                               else "; here no counter (each pass is counted twice: once per control, once for [1])"))
     assert got["counted"] == got["passes"], got
@@ -493,8 +484,9 @@ def _reference_encoding(values, author=None):
 @pytest.mark.parametrize("seed", range(6))
 def test_list_encoding_keeps_its_codes(seed):
     """Stage 2 item 8 (kept while 3b makes the encoding faster): on random columns - 12 float32 categories with 5 %
-    NaN, integers, texts with None, with and without an author's list (ints given for floats, a value not in the
-    column) - the encoding gives exactly the independent encoding's entries, codes and missing rows."""
+    NaN, integers, texts with None, signed zeros with infinities, small unsigned integers; with and without an author's
+    list (ints given for floats, a value not in the column, a text, missing entries) - the encoding gives exactly the
+    independent encoding's entries, codes and missing rows."""
     from RootInteractive.InteractiveDrawing.bokeh.bokehTools import _listEncoding
     rng = np.random.default_rng(seed)
     n = 3000
@@ -503,8 +495,11 @@ def test_list_encoding_keeps_its_codes(seed):
     f[rng.random(n) < 0.05] = np.nan
     i = rng.integers(-5, 6, n).astype(np.int64)
     s = np.array(["u", "v", "w", None], dtype=object)[rng.integers(0, 4, n)]
+    z = rng.choice(np.array([0.0, -0.0, 1.5, -2.25, np.inf, -np.inf, np.nan]), n)      # signed zeros, infinities
+    u = rng.integers(0, 4, n).astype(np.uint8)
     cases = [(f, None), (f, [float(cats[0]), float(cats[3]), 99.0]), (i, None), (i, [0, 1, 2, 7]),
-             (s, None), (s, ["v", "w", "z"])]
+             (s, None), (s, ["v", "w", "z"]), (z, None), (z, [1.5, "x", 0, None, np.nan, -2.25]),
+             (i, [2.0, 3, "3x"]), (u, None), (u, [3, 1]), (f.astype(np.float64), [float(cats[5]), -1])]
     for values, author in cases:
         got = _listEncoding(values, author)
         want = _reference_encoding(values, author)

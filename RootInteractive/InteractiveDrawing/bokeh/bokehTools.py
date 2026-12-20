@@ -1669,8 +1669,8 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                 if optionWidget["callback"] == "selection":
                     widgetFilter = RangeFilter(range=(localWidget.value-.5*localWidget.step, localWidget.value+.5*localWidget.step), field=filterField, name=variables[1][0],
                                                **_filterState(popupState))
-                    if getattr(localWidget, "_ri_limits_flag", "") == "browser":
-                        _browserLimits(widgetFilter, [localWidget], "slider", optionWidget)
+                    _browserLimits(widgetFilter, [localWidget], "slider", optionWidget,
+                                   getattr(localWidget, "_ri_limits_flag", "") == "browser")
                     localWidget.js_on_change("value", CustomJS(args={"target":widgetFilter}, code="""
                         target.range = [this.value-.5*this.step, this.value+.5*this.step]
                     """
@@ -1686,8 +1686,8 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                     openEnds = len(variables[1]) == 1 and optionWidget.get("type", "auto") in ("auto", "minmax", "unique")
                     initialRange = [float("-inf"), float("inf")] if openEnds else list(localWidget.value)
                     widgetFilter = RangeFilter(range=initialRange, field=filterField, name=variables[1][0], **_filterState(popupState))
-                    if getattr(localWidget, "_ri_limits_flag", "") == "browser":
-                        _browserLimits(widgetFilter, [localWidget], "range", optionWidget)
+                    _browserLimits(widgetFilter, [localWidget], "range", optionWidget,
+                                   getattr(localWidget, "_ri_limits_flag", "") == "browser")
                     localWidget.js_on_change("value", CustomJS(args={"target": widgetFilter, "open_ends": openEnds}, code="""
                         const w = cb_obj, span = w.end - w.start
                         const ulp = x => Math.max(Math.abs(x) * 2.220446049250313e-16, 5e-324)   // float spacing at x
@@ -1755,8 +1755,7 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                     pass
                 else:
                     widgetFilter = RangeFilter(range=[start, end], field=filterField, name=variables[1][0], **_filterState(popupState))
-                    if flag == "browser":
-                        _browserLimits(widgetFilter, [localWidgetMin, localWidgetMax], "spinner", optionWidget)
+                    _browserLimits(widgetFilter, [localWidgetMin, localWidgetMax], "spinner", optionWidget, flag == "browser")
                     for index, (this, other) in enumerate(((localWidgetMin, localWidgetMax), (localWidgetMax, localWidgetMin))):
                         this.js_on_change("value", CustomJS(args={"other": other, "filter": widgetFilter, "relative_step": relativeStep,
                                                                   "index": index}, code=_SPINNER_JS))
@@ -2964,12 +2963,66 @@ def _listMissingMask(values) -> np.ndarray:
     return miss
 
 
+def _numericListEncoding(a, miss, authorList, name=None):
+    """PHASE_5_4 iteration 3 (stage 2 item 8): _listEncoding of a column of numbers (integers or floats) with the same
+    result - the entries, codes and missing rows - found by sorting and binary search instead of one Python object per
+    row (1.6 s for a million float32 rows before). None when the column or the author's list is not one this path
+    reproduces exactly (booleans, objects, texts or very large integers in the list): the general path is used then."""
+    if a.ndim != 1 or a.dtype.kind not in "iuf":
+        return None
+    present = a[~miss]
+    if authorList is None:
+        uniq, first = np.unique(present, return_index=True)
+        entries = list(present[first])           # of equal values (0.0 and -0.0) the first one seen
+        codes = np.full(len(a), -2, dtype=np.int32)
+        codes[~miss] = np.searchsorted(uniq, present).astype(np.int32)
+        codes[miss] = -1
+        return [str(e) for e in entries], codes, miss
+    entries, keys, index = [], [], []
+    for e in dict.fromkeys(authorList):
+        if _isMissingScalar(e):             # logged by the general path's rule, below
+            continue
+        if isinstance(e, (bool, np.bool_)) or not isinstance(e, (int, float, np.integer, np.floating)):
+            if isinstance(e, (str, bytes)):          # a text is never equal to a number: no match, kept as an entry
+                entries.append(e)
+                continue
+            return None
+        if isinstance(e, (int, np.integer)) and abs(int(e)) > 2 ** 53:
+            return None
+        entries.append(e)
+        keys.append(float(e))
+        index.append(len(entries) - 1)
+    # the same texts rule as the general path: two entries shown alike are refused there
+    if len({str(e) for e in entries}) != len(entries):
+        return None
+    dropped = [e for e in authorList if _isMissingScalar(e)]
+    if dropped:
+        logging.getLogger(__name__).info("list control on column %r: %r in the author's list are missing values, "
+                                         "not entries; their rows are selected by the popup's states", name, dropped)
+    codes = np.full(len(a), -2, dtype=np.int32)
+    if keys:
+        k = np.asarray(keys, dtype=np.float64)
+        order = np.argsort(k, kind="stable")
+        k, idx = k[order], np.asarray(index, dtype=np.int32)[order]
+        v = present.astype(np.float64)
+        pos = np.clip(np.searchsorted(k, v), 0, len(k) - 1)
+        hit = k[pos] == v
+        sub = np.full(v.size, -2, dtype=np.int32)
+        sub[hit] = idx[pos[hit]]
+        codes[~miss] = sub
+    codes[miss] = -1
+    return [str(e) for e in entries], codes, miss
+
+
 def _listEncoding(values, authorList=None):
     """PHASE_5_4 stage 2 (7.2): (labels, codes, missingMask) of a list control: the entries are the distinct
     non-missing values (sorted), or the author's list; each row's code is its entry's index, -1 for a missing value,
     -2 for a value outside the author's list."""
     a = np.asarray(values)
     miss = _listMissingMask(a)
+    fast = _numericListEncoding(a, miss, authorList, getattr(values, "name", None))
+    if fast is not None:            # iteration 3 (stage 2 item 8): numbers without a Python object per row
+        return fast
     if authorList is None:
         present = pd.unique(a[~miss])
         try:
@@ -3050,9 +3103,14 @@ def _rangeControlState(kind, name, optionWidget, pageMissing, proven):
     return missing, bool(outside), off, "off" if off else label, proven
 
 
-def _browserLimits(widgetFilter, display, kind, optionWidget) -> None:
+def _browserLimits(widgetFilter, display, kind, optionWidget, fromData: bool = True) -> None:
     """PHASE_5_4 6.7 (review H01, H02): a control on a column computed in the browser takes its limits there, with the
-    same automatic type and bins as Python would use."""
+    same automatic type and bins as Python would use. Iteration 3 (R04): every range filter knows its editors, so that
+    a change of its column in the page gives them the new column's limits; only a browser column (`fromData`) takes
+    its limits there at the first load and follows its revisions."""
+    if not fromData:
+        widgetFilter.update(display=list(display), display_kind=kind)
+        return
     widgetFilter.update(limits_from_data=True, display=list(display), display_kind=kind,
                         bins=optionWidget.get("bins", 30), limits_type=optionWidget.get("type", "auto"))
 

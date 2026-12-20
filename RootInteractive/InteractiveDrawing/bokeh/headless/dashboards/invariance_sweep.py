@@ -224,7 +224,25 @@ def sweep(page, control: str, table: str, states: Sequence[str], mode: str, hist
     for p in profs:
         L.run(f"{where}: back: profile {p}", _same_profile, back.prof.get(p), before.prof.get(p), f"{where}, back, profile {p}")
     L.run(f"{where}: back: every control", _same_controls, back.controls, before.controls, f"{where}, back")
+    # iteration 3 (2C-07): and every table line, the selection table and the problems of the self-checks
+    L.run(f"{where}: back: the table lines, the selection table and the problems", _same_statistics, back, before,
+          f"{where}, back")
     return res
+
+
+def _same_statistics(page: Snap, expected: Snap, where: str) -> None:
+    """The table lines, the selection table (every column, every row) and the problems of the self-checks as before."""
+    lines = {t: v.get("line") for t, v in page.tables.items()}
+    want = {t: v.get("line") for t, v in expected.tables.items()}
+    if lines != want:
+        raise C.ComparisonError(f"{where}: the table lines {lines}, before {want}")
+    if (page.seltab is None) != (expected.seltab is None) or (
+            page.seltab is not None and page.seltab.get("data") != expected.seltab.get("data")):
+        a, b = (page.seltab or {}).get("data") or {}, (expected.seltab or {}).get("data") or {}
+        diff = {f: (a.get(f), b.get(f)) for f in set(a) | set(b) if a.get(f) != b.get(f)}
+        raise C.ComparisonError(f"{where}: the selection table differs from before: {diff}")
+    if sorted(page.problems) != sorted(expected.problems):
+        raise C.ComparisonError(f"{where}: the problems {page.problems}, before {expected.problems}")
 
 
 def _same_profile(page: Optional[dict], expected: Optional[dict], where: str) -> None:

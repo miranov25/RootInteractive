@@ -281,6 +281,20 @@ def _f64(b: Optional[str]) -> Optional[np.ndarray]:
     return None if b is None else np.frombuffer(base64.b64decode(b), dtype="<f8").copy()
 
 
+class RawSelectionError(ValueError):
+    """PHASE_5_4 iteration 3 (2C-03): a page's raw selection vector that cannot be read as rows."""
+
+
+def check_raw_selection(v: dict, where: str) -> None:
+    """PHASE_5_4 iteration 3 (2C-03): the raw selection vector a mask was made of must cover its n rows and hold only
+    true, false, 0 or 1; checked by every decoder before the vector becomes rows (before, only the statistics read did)."""
+    if v.get("invalid"):
+        raise RawSelectionError(f"{where}: the selection vector holds {v['invalid']} values that are not true, false, 0 "
+                                f"or 1 (the first at row {v.get('first_invalid')})")
+    if v.get("length") is not None and v.get("n") is not None and v["length"] < v["n"]:
+        raise RawSelectionError(f"{where}: the selection vector has {v['length']} values for {v['n']} rows")
+
+
 def decode(raw: dict) -> dict:
     """The arrays of a `read` in numpy: mask (bool per row), mask:<target> (the same for a named mask; its padding
     in mask:<target>:padding), col:<table> {column: array}, hist:<name> {count, edges[], nbins, vars, and the extra
@@ -289,6 +303,7 @@ def decode(raw: dict) -> dict:
     out = {}
     for k, v in raw.items():
         if k == "mask" or k.startswith("mask:"):
+            check_raw_selection(v, k)
             out[k] = np.frombuffer(base64.b64decode(v["rows"]), dtype=np.uint8).astype(bool)
             out["mask_padding_selected" if k == "mask" else k + ":padding"] = v["padding_selected"]
         elif k.startswith("col:"):
