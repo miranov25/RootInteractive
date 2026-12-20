@@ -151,3 +151,18 @@ sliders are the generator's own and carry no popups: each table keeps its own ro
 its parent's columns (multiplicity three, one orphan), and no line is invented for the join.
 
 All seven are caught. The same classes are taken back in the code with the fixes in 2b (take-back log).
+
+## Iteration 3: the residuals of the 2c review and the register (Architect decision 2026-12-20, a)
+
+The narrow review of iteration 2c (GPT42.RI consolidated, 2026-12-20) left six residual groups, A to F; iteration 3
+closes them together with the items registered for it. Their witnesses are in `test_headless_phase5_4_final.py`
+(iteration 3a: strict expected failures until the fixes of 3b).
+
+| Group | Review item | What must hold | Witness |
+|---|---|---|---|
+| A | 2C-01 | an incomplete selection never looks complete: every number of the table marked, rows last complete or none | `test_a_an_incomplete_selection_never_looks_complete` |
+| B | 2C-11 | a wrong or failed association (filters exchanged, a filter not in the page, an intersection that fails or is lost) names a problem and leaves no current-looking number, also with the checks off | `test_b_a_wrong_association_never_leaves_current_numbers` |
+| C | 2C-03 | every decoder of the driver checks the raw selection; row ids are whole numbers | `test_c_every_decoder_checks_the_raw_selection_and_the_row_ids` |
+| D | 2C-06 | the selection table's rows are checked for their table and every field | `test_d_the_selection_table_rows_are_checked_for_their_table_and_every_field` |
+| E | 2C-07 | after a sweep the table lines and the selection table are as before | `test_e_after_a_sweep_the_lines_and_the_selection_table_are_as_before` |
+| F | 2C-08 | a fault's acknowledgement names its table | `test_f_an_acknowledgement_names_its_table` |
