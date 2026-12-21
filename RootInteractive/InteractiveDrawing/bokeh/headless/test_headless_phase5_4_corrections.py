@@ -4,9 +4,10 @@
 In plain words: the review of stage 1b v0.1 (GPT42.RI, 2026-12-17, four reviewers) found cases where a range control
 keeps the wrong rows or shows invalid numbers, and one fault test that no longer sees its fault. Its items are named
 H01 to H09; this file holds the tests of H01, H02, H03, H05 and H06 (H04 is in test_headless_batch1_selection.py,
-H07 to H09 are not tests of rows). Every test here fails on stage 1b v0.1 and passes once the correction is in; each
-check of a page has a negative control (a wrong result that the check must refuse), so a check that cannot fail is
-seen.
+H07 to H09 are not tests of rows). The tests of the defects (the witnesses) failed on stage 1b v0.1 and pass once the
+correction is in. The positive controls (a right result the check accepts) and the negative controls (a wrong result
+the check must refuse, so that a check that cannot fail is seen) pass before and after the correction, on purpose
+(wording corrected in PHASE_5_4 iteration 3, the stage 1b v0.2 review, item H09).
 
 - H01: a control on a column computed in the browser (an alias) takes its limits in the browser. A finite constant
   column must keep its rows (a constant at the largest double lost its rows), a column whose span is wider than the
