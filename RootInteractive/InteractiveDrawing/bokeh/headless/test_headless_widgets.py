@@ -564,6 +564,22 @@ def _move_model(page, model_type, prop, value, *, title=None, label=None):
     assert out["actual"] == value, (model_type, value, out)
 
 
+def _switch_control(page, control, on):
+    """PHASE_5_4: the control's popup replaces the old "disable" toggle (6.2). Off: the item "off"; on: the state the
+    control starts in ("on" on a column without missing values, else "+∅"). A lone popup is required."""
+    out = page.evaluate("""async ([name, on]) => {
+      const p = window.__riH.models().filter(m => m.name === 'popup:' + name);
+      if (p.length !== 1) throw Error('popup of ' + name + ' found ' + p.length + ' times');
+      const items = p[0].menu.map(m => Array.isArray(m) ? m[1] : m);
+      const {MenuItemClick} = Bokeh.require('core/bokeh_events');
+      p[0].trigger_event(new MenuItemClick(on ? (items.includes('on') ? 'on' : '+∅') : 'off'));
+      const done = await window.__riH.settle([['h','bin_count',['HistoNdCDS']]], 50);
+      return {done, label: p[0].label};
+    }""", [control, on])
+    assert out["done"].get("settled"), out
+    assert (out["label"] != "off") == on, out
+
+
 def _filter_detail(page):
     """Read the concrete filter inside production LazyIntersectionFilter.
 
@@ -689,15 +705,15 @@ def test_node_toggleable_range_activation_and_restore(node_session, tmp_path):
     regression(failure == WG_D1, "WG-D1: the page raises at load")
     assert failure is None, f"neither a page nor the WG-D1 signature: {failure}"
     page, report = _node_page(node_session, tmp_path, df, "toggleable_range")
-    # Bokeh's extra 'disable' Toggle initially active: the filter is disabled.
+    # the control starts off (toggleable): the filter is disabled; PHASE_5_4: its popup switches it on and off
     initial = _filter_detail(page)
     assert not initial["active"], initial
     assert_state(df, _state(page), np.ones(len(df), dtype=bool))
-    _move_model(page, "Toggle", "active", False, label="disable")
+    _switch_control(page, "gate", True)
     assert _filter_detail(page)["active"]
     _move_range(page, (-1.0, 0.5))
     assert_state(df, _state(page), oracle_range(df, -1.0, 0.5))
-    _move_model(page, "Toggle", "active", True, label="disable")
+    _switch_control(page, "gate", False)
     assert not _filter_detail(page)["active"]
     assert_state(df, _state(page), np.ones(len(df), dtype=bool))
     _assert_no_errors(report)
@@ -996,7 +1012,7 @@ def _enable_and_move(node_session, tmp_path, kind):
     """Enable the toggleable gate range, move it to (-1, 0.5); the selection, and the gate filter's state."""
     df = frame()
     page, report = _node_page(node_session, tmp_path, df, kind)
-    _move_model(page, "Toggle", "active", False, label="disable")
+    _switch_control(page, "gate", True)
     _move_range(page, (-1.0, 0.5))
     gate = page.evaluate("""() => {
       const fs = window.__riH.model('h', ['HistoNdCDS']).filter.filters.filter(f => f.field === 'gate');

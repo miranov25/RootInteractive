@@ -61,10 +61,11 @@ FAULTS = {f.id: f for f in (UPDATE_NEVER_TRIGGERED, ND_BIN_SHIFTED)}
 B1_REINTRODUCED = Fault(
     id="b1_reintroduced",
     description="B1 put back: once one filter has changed, a later filter's counts are not updated (the old `||=`)",
-    source="LazyIntersectionFilter.ts 197 (fixed in PHASE_5 Batch 1)",
-    search="this._changed_values = from_bits_8(this.old_values[x], values_bits, counts) || this._changed_values;",
+    source="LazyIntersectionFilter.ts update_counts (fixed in PHASE_5 Batch 1; the line rewritten in PHASE_5_4 stage 2)",
+    search="this._changed_values = (this._vectorize ? from_bits_8(old, effective, counts) : from_bits_32(old, effective, "
+           "counts)) || this._changed_values;",
     replace=f"this._changed_values = ({COUNTER}, this._changed_values || "
-            f"from_bits_8(this.old_values[x], values_bits, counts));",
+            f"(this._vectorize ? from_bits_8(old, effective, counts) : from_bits_32(old, effective, counts)));",
 )
 
 B2_REINTRODUCED = Fault(
@@ -87,9 +88,11 @@ PHANTOM_ROWS = Fault(
 FILTER_CACHE_WRITTEN = Fault(
     id="filter_cache_written",
     description="review C2 put back: with 256 or more filters, disabling a filter sets every bit of its cached array",
-    source="LazyIntersectionFilter.ts update_counts (fixed in PHASE_5 Batch 1 v0.2)",
-    search="this.old_values[x] = null; // PHASE_5 Batch 1 v0.2 (review C2)",
-    replace=f"{COUNTER}; old_values.fill(-1); // PHASE_5 Batch 1 v0.2 (review C2)",
+    source="LazyIntersectionFilter.ts update_counts (fixed in PHASE_5 Batch 1 v0.2; the line rewritten in PHASE_5_4 stage 2)",
+    search="this.old_values[x] = effective; // PHASE_5 Batch 1 v0.2 (review C2)",
+    replace=f"if (!this._vectorize && effective == null && old != null) {{ {COUNTER}; old.fill(-1); }} "
+            f"this.old_values[x] = effective; "
+            f"// PHASE_5 Batch 1 v0.2 (review C2)",
 )
 
 # ---- PHASE_5 Batch 2A: B8 and B10 put back (the text searched is the fixed line) ----

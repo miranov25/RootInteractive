@@ -44,7 +44,10 @@ def figure_array(page: Page) -> list:
 def widget_params(page: Page) -> list:
     out = []
     for w in page.widgets:
-        out.append(["range", [w.column] + ([] if w.limits is None else list(w.limits))])
+        # PHASE_5_4: the engine's oracle (oracles/filters.range_mask) is the rule "a missing value is never inside a
+        # range", which PHASE_5_4 keeps as the state −∅ (missing="reject"); the scenarios ask for it, so that they go on
+        # testing the intersection, the histograms and B1 as before. The new default +∅ is tested by the PHASE_5_4 tests.
+        out.append(["range", [w.column] + ([] if w.limits is None else list(w.limits)), {"missing": "reject"}])
     for p in page.parameters:
         out.append(["multiSelect", [p.name], {"name": p.name}])
     return out

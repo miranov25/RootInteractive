@@ -322,31 +322,102 @@ FEATURE_TAXONOMY = {
     # =========================================================================
     "FILTER.range": {
         "name": "Range filter",
-        "description": "Row selection by a range widget (RangeFilter), inclusive limits, missing values excluded",
+        "description": "Row selection by a range control (RangeFilter): inclusive limits on the finite values; rows "
+                       "with a missing value (NaN, +inf, -inf) kept, removed or kept alone; the finite values outside "
+                       "the range instead; one popup per control (mouse and keyboard) for these states and off; limits "
+                       "from the finite values (sigmaTM by SciPy), also for columns computed in the browser "
+                       "(PHASE_5_4 stage 1)",
         "priority": "P1",
         "backends": ["browser", "node"],
         "layer": "integration",
-        "proof": "headless/test_headless_node_histograms.py",
+        "proof": "headless/test_headless_phase5_4_controls.py",
     },
 
     # PHASE_4_6 C2 (GPT27.RI candidate, revised by GPT26.RI, integrated by Claude20.RI): headless/test_headless_display.py
     "FILTER.text_query": {
         "name": "Text query (textQuery widget, ColumnFilter)",
-        "description": "Rows selected by a typed JavaScript condition over the table's columns, toggleable, with "
-                       "real typing in Chromium",
+        "description": "Rows selected by a typed JavaScript condition over the table's columns, with real typing in "
+                       "Chromium; its popup: off, the rows where it is true, the rows where it is false (PHASE_5_4 "
+                       "stage 2)",
         "priority": "P1",
         "backends": ["node", "browser"],
         "layer": "integration",
         "proof": "headless/test_headless_display.py",
     },
+    # PHASE_5_4 stage 2: the list controls, with the popup and the missing-value rule
+    "FILTER.select": {
+        "name": "Select filter",
+        "description": "Row selection by a one-value list control (select, MultiSelectFilter on a derived column): "
+                       "the popup states off, keep or remove the missing rows, all except the selected value, only "
+                       "the missing rows; missingness from the original values; off-list values kept apart "
+                       "(PHASE_5_4 stage 2)",
+        "priority": "P1",
+        "backends": ["node"],
+        "layer": "integration",
+        "proof": "headless/test_headless_phase5_4_list_rule.py",
+    },
+    "FILTER.multiSelect": {
+        "name": "Multi-select filter",
+        "description": "Row selection by a several-value list control (multiSelect): the states of FILTER.select, in "
+                       "the one-bit and the code encoding (PHASE_5_4 stage 2)",
+        "priority": "P1",
+        "backends": ["node"],
+        "layer": "integration",
+        "proof": "headless/test_headless_phase5_4_list_rule.py",
+    },
+    "FILTER.multiSelectBitmask": {
+        "name": "Bit-mask filter",
+        "description": "Row selection on raw integer bit masks (multiSelectBitmask) in the modes any, all, whitelist, "
+                       "neither, eq; the popup states off, on and all except (PHASE_5_4 stage 2)",
+        "priority": "P1",
+        "backends": ["node"],
+        "layer": "integration",
+        "proof": "headless/test_headless_phase5_4_list_rule.py",
+    },
+    # PHASE_5_4 stage 3: the statistics (RIStatistics.ts)
+    "FILTER.statistics": {
+        "name": "Selection statistics",
+        "description": "How many rows each control and each table keeps: one line per table with controls of its own, "
+                       "the numbers on each control's title row, the selection table's Missing, Selected, Rejected and "
+                       "Only here; the option controlCounts (PHASE_5_4 stage 3)",
+        "priority": "P1",
+        "backends": ["node", "browser"],
+        "layer": "integration",
+        "proof": "headless/test_headless_phase5_4_statistics.py",
+    },
+    # PHASE_5_4 stage 4: the self-consistency checks of the statistics (RIStatistics.ts)
+    "FILTER.statistics_checks": {
+        "name": "Self-consistency checks of the statistics",
+        "description": "The row counts computed a second way and compared after each refresh: basic checks on every "
+                       "page, full checks as a debug mode and in the tests, none when off; a problem is written to the "
+                       "console, marked on the table line and fails a test (PHASE_5_4 stage 4)",
+        "priority": "P1",
+        "backends": ["node"],
+        "layer": "integration",
+        "proof": "headless/test_headless_phase5_4_consistency.py",
+    },
+    # PHASE_5_4 iteration 2a: the invariance page D4 and the register tests (tests first); 2b: the defects they name fixed
+    "FILTER.invariance_missing": {
+        "name": "Invariance tests of the missing values and popups",
+        "description": "Page D4 (20,011 rows, one control of each kind with its popup, two tables of the same length): "
+                       "every popup state in the isolated and the combined mode against a numpy reference (row ids, "
+                       "histograms, profile, title numbers, table lines, selection table) and against itself (the "
+                       "partition and the missing algebra, row by row and bin by bin; restore); a replaced table; real "
+                       "clicks and keys (PHASE_5_4 iteration 2a)",
+        "priority": "P0",
+        "backends": ["browser"],
+        "layer": "invariance",
+        "proof": "headless/test_headless_invariance_missing.py",
+    },
     "FILTER.intersection": {
         "name": "Filter intersection",
-        "description": "Intersection of several filters on one table (LazyIntersectionFilter)",
+        "description": "Intersection of several filters on one table (LazyIntersectionFilter): filters inverted from "
+                       "code in any history, one byte or one number per row, nested intersections, a table whose "
+                       "length changes (PHASE_5_4 stage 2)",
         "priority": "P1",
         "backends": ["node"],                # PHASE_5 Batch 1 (A4 review F2): every test of it runs in Node
         "layer": "integration",
-        "proof": None,
-        "planned": True,
+        "proof": "headless/test_headless_phase5_4_intersection.py",
     },
 
     # =========================================================================

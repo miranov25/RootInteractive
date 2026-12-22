@@ -341,6 +341,23 @@ def _node_set(page, model_type, prop, value, *, title=None, label=None):
     _settle(page, HIST_PROBES if model_type == "TextAreaInput" else [])
 
 
+def _node_popup(page, control, value):
+    """PHASE_5_4 stage 2 (7.1): a choice in a control's popup (a MenuItemClick, as a click on the item), its callbacks
+    waited for."""
+    page.evaluate("""async a => {
+      const ms = window.__riH.models().filter(m => m.name === 'popup:' + a.control);
+      if (ms.length !== 1) throw Error('ambiguous or missing popup ' + a.control + ' / ' + ms.length);
+      const {MenuItemClick} = Bokeh.require('core/bokeh_events');
+      const cbs = (ms[0].js_event_callbacks || {})['menu_item_click'] || [];
+      const pending = [];
+      const saved = cbs.map(cb => cb.execute);
+      cbs.forEach((cb, i) => { cb.execute = function (...x) { const r = Promise.resolve(saved[i].apply(this, x)); pending.push(r); return r } });
+      try { ms[0].trigger_event(new MenuItemClick(a.value)); await Promise.all(pending) }
+      finally { cbs.forEach((cb, i) => { cb.execute = saved[i] }) }
+      return ms[0].label }""", {"control": control, "value": value})
+    _settle(page, HIST_PROBES)
+
+
 def _hist_state(page, n=N):
     return page.evaluate("""n => {
       const h = window.__riH.model('h', ['HistoNdCDS']);
@@ -530,10 +547,10 @@ def test_node_textquery_toggle_with_second_filter(node_session, tmp_path):
     page, report = _node_page(node_session, tmp_path, "query_toggle", df)
     # Query is disabled at load, but the independent range on gate remains live.
     assert_histogram(df, _hist_state(page), gate_oracle())
-    _node_set(page, "Toggle", "active", False, label="disable")
+    _node_popup(page, "text_query", "on")       # PHASE_5_4 stage 2: the popup replaced the "disable" toggle
     _node_set(page, "TextAreaInput", "value", "return A > 1 && B < 2")
     assert_histogram(df, _hist_state(page), query_oracle("return A > 1 && B < 2") & gate_oracle())
-    _node_set(page, "Toggle", "active", True, label="disable")
+    _node_popup(page, "text_query", "off")
     assert_histogram(df, _hist_state(page), gate_oracle())
     regression(_one_tq_d2_message(report.console_errors) and not report.page_errors, "TQ-D2: the logged TypeError")
     _assert_no_errors(report)
@@ -820,11 +837,11 @@ def test_control_tq_d2_a_toggle_with_the_query_shown_logs_nothing(node_session, 
     df = frame()
     page, report = _node_page(node_session, tmp_path, "query_toggle_shown", df)
     assert_histogram(df, _hist_state(page), gate_oracle())
-    _node_set(page, "Toggle", "active", False, label="disable")
+    _node_popup(page, "text_query", "on")       # PHASE_5_4 stage 2: the popup replaced the "disable" toggle
     assert_histogram(df, _hist_state(page), gate_oracle())                         # "return true" keeps every row
     _node_set(page, "TextAreaInput", "value", "return A > 1 && B < 2")
     assert_histogram(df, _hist_state(page), query_oracle("return A > 1 && B < 2") & gate_oracle())
-    _node_set(page, "Toggle", "active", True, label="disable")
+    _node_popup(page, "text_query", "off")
     assert_histogram(df, _hist_state(page), gate_oracle())
     _assert_no_errors(report)
 
@@ -1772,7 +1789,7 @@ def test_strict_after_the_selection_shrinks_every_column_has_get_length_entries(
 # or the text widget of an alias) shows its state on its field. Normal: unchanged. Orange: typed, not applied yet.
 # Red, with the reason in the title: the text cannot be built (the previous function is kept), the function is
 # refused, or computing it failed (the previous result is kept). Enter applies the text, Shift+Enter adds a new line;
-# leaving the field applies it, as before. A query switched off by its "disable" toggle shows no colour.
+# leaving the field applies it, as before. A query switched off (by its popup, PHASE_5_4 stage 2) shows no colour.
 # TQ-D4: a function that throws while computing, on row 3, left rows 0 to 2 with the new result and the rest with the
 # old one. The previous result is now kept whole.
 # Before the fix the field showed nothing: no class, the title unchanged, and the model had no property "problem".
@@ -2082,7 +2099,7 @@ def _selection_widgets(df, max_categories=30):
 def template_page_file(tmp_path_factory):
     """The default dashboard template (getDefaultVars) on the table of _template_frame, built once for the tests of
     this module, as a user's page: its tab "Select" has a range slider for A to D and a multi-select for cat and
-    DDC; its tab "Custom" has the 3 text queries, switched off by their "disable" toggles at load, and the 3 text
+    DDC; its tab "Custom" has the 3 text queries, off at load (their popups, PHASE_5_4 stage 2), and the 3 text
     fields of custom functions (funCustomForm0 to 2). A copy is saved as template_page.html, for people to open."""
     import RootInteractive.InteractiveDrawing.bokeh.bokehDrawSA as sa
     from RootInteractive.InteractiveDrawing.bokeh.bokehInteractiveTemplate import getDefaultVars
@@ -2102,6 +2119,18 @@ def template_page_file(tmp_path_factory):
     return p
 
 
+def _first_query_popup(page, value: str):
+    """PHASE_5_4 stage 2 (7.1): the template's first text query (customSelect0) is switched by its popup, which
+    replaced its "disable" toggle: a real click on the popup's button, then on the menu item `value` ("on", "off")."""
+    find = """() => [...Bokeh.index.query(v => v.model.name === 'popup:customSelect0')][0]"""
+    page.evaluate_handle(f"() => ({find})().shadow_el.querySelector('button')").as_element().click()
+    item = page.evaluate_handle(f"""(value) => {{ const v = ({find})(), m = v.shadow_el.querySelector('.bk-menu');
+        const i = v.model.menu.findIndex(e => (Array.isArray(e) ? e[1] : e) === value);
+        return m && i >= 0 ? m.children[i] : null }}""", value).as_element()
+    assert item is not None, f"no item {value!r} in the popup of the first text query"
+    item.click()
+
+
 def _template_page(headless_session, page_file):
     """The template page of template_page_file, opened in a new browser context (nothing is kept between tests)."""
     return _open_browser_page(headless_session, page_file)
@@ -2112,7 +2141,7 @@ def _template_page(headless_session, page_file):
 def test_browser_the_dashboard_template_shows_the_state_of_its_six_text_fields(headless_session, template_page_file):
     """The default dashboard template, in Chromium, with real clicks and keys. In its tab "Custom" all 6 text fields
     are normal at load.
-    The first query is switched on with its "disable" toggle, a text that cannot be built is typed and applied with
+    The first query is switched on with its popup (PHASE_5_4 stage 2), a text that cannot be built is typed and applied with
     Enter: only that field turns red. The text field funCustomForm0 gets a text that cannot be built: it turns red
     too, and the other fields stay normal. The query switched off again shows no colour. The template page and a
     screenshot of each state are saved."""
@@ -2127,7 +2156,7 @@ def test_browser_the_dashboard_template_shows_the_state_of_its_six_text_fields(h
         queries = [i for i, name in enumerate(names) if not (name or "").startswith("funCustomForm")]
         forms = [i for i, name in enumerate(names) if (name or "").startswith("funCustomForm")]
         assert len(queries) == 3 and len(forms) == 3, names
-        page.locator("button:has-text('disable')").first.click()
+        _first_query_popup(page, "on")      # PHASE_5_4 stage 2: its popup, not "disable"
         page.wait_for_function("() => window.__riH.models().filter(m => m.type === 'TextAreaInput' && !m.disabled).length === 4")
         on = page.evaluate("() => window.__riH.models().filter(m => m.type === 'TextAreaInput').findIndex(m => !m.disabled && !(m.name || '').startsWith('funCustomForm'))")
         query = areas[on]
@@ -2152,7 +2181,7 @@ def test_browser_the_dashboard_template_shows_the_state_of_its_six_text_fields(h
         assert _drawn(_seen(page, form, "template_3_function_field_red"), "red")
         others = [i for i in range(n) if i not in (on, form_index)]
         assert all(_plain(_seen(page, areas[i])) for i in others), "only the two fields with a problem are red"
-        page.locator("button:has-text('disable')").first.click()
+        _first_query_popup(page, "off")      # PHASE_5_4 stage 2: its popup, not "disable"
         page.wait_for_function("(i) => window.__riH.models().filter(m => m.type === 'TextAreaInput')[i].disabled", arg=on)
         assert _plain(_seen(page, query, "template_4_query_switched_off_no_colour")), "a query switched off shows no colour"
         page.screenshot(path=str(_states_dir() / "template_5_whole_page.png"), full_page=True)
@@ -2182,7 +2211,7 @@ def test_browser_the_dashboard_template_selects_with_a_slider_categories_and_a_q
     has a range slider for every float column (A to D) and a multi-select for every category column (cat, DDC). At
     load all rows are selected. The lower end of slider A is dragged with the mouse to about the middle; then the
     categories A1 and A2 of DDC are picked; then the values 0, 1 and 3 of cat; then, in the tab "Custom", the first
-    query is switched on with its "disable" toggle and `return B < 0.5` is applied with Enter; then a text that
+    query is switched on with its popup and `return B < 0.5` is applied with Enter; then a text that
     cannot be built is applied. After each step the selection is, row by row, the one that pandas computes with the
     same conditions together (the last text keeps it). Screenshots of the tab "Select" are saved."""
     df = _template_frame()
@@ -2227,7 +2256,7 @@ def test_browser_the_dashboard_template_selects_with_a_slider_categories_and_a_q
         check(keep, "and cat in 0, 1, 3")
         page.screenshot(path=str(_states_dir() / "template_6_select_tab_slider_and_categories.png"))
         page.locator(".bk-tab", has_text="Custom").click()
-        page.locator("button:has-text('disable')").first.click()
+        _first_query_popup(page, "on")      # PHASE_5_4 stage 2: its popup, not "disable"
         query = page.locator("textarea:not([disabled])").first
         query.click()
         query.press("Control+A")
@@ -2345,13 +2374,13 @@ def test_browser_a_red_field_without_a_title_shows_its_reason(headless_session, 
 def test_browser_the_template_query_shows_its_reason_and_hides_it_when_switched_off(headless_session,
                                                                                    template_page_file):
     """TQ-D5 on the dashboard template, in Chromium: its first text query (no title of its own) is switched on with
-    its "disable" toggle, and `return B <` is applied with Enter. The field is red and the reason is shown above it.
+    its popup, and `return B <` is applied with Enter. The field is red and the reason is shown above it.
     Switched off again: no colour and no reason. The function field funCustomForm0, which has a title, keeps it."""
     ctx, page, errors = _template_page(headless_session, template_page_file)
     try:
         page.locator(".bk-tab", has_text="Custom").click()
         names = page.evaluate("() => window.__riH.models().filter(m => m.type === 'TextAreaInput').map(m => m.name)")
-        page.locator("button:has-text('disable')").first.click()
+        _first_query_popup(page, "on")      # PHASE_5_4 stage 2: its popup, not "disable"
         page.wait_for_function("() => window.__riH.models().filter(m => m.type === 'TextAreaInput' && !m.disabled).length === 4")
         on = page.evaluate("() => window.__riH.models().filter(m => m.type === 'TextAreaInput').findIndex(m => !m.disabled && !(m.name || '').startsWith('funCustomForm'))")
         assert _reason_hidden(_reason_line(page, on))
@@ -2367,7 +2396,7 @@ def test_browser_the_template_query_shows_its_reason_and_hides_it_when_switched_
         assert _reason_shown(line), line
         form = _reason_line(page, names.index("funCustomForm0"))
         assert form["text"] == "funCustomForm0" and form["display"] != "none", form
-        page.locator("button:has-text('disable')").first.click()
+        _first_query_popup(page, "off")      # PHASE_5_4 stage 2: its popup, not "disable"
         page.wait_for_function("(i) => window.__riH.models().filter(m => m.type === 'TextAreaInput')[i].disabled", arg=on)
         assert _reason_hidden(_reason_line(page, on)), "a query switched off shows no reason"
         assert _plain(_seen(page, query)), "and no colour"

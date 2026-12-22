@@ -22,7 +22,9 @@ In plain words:
 - **The rule of the page** (the Architect, 2026-11-16): the mask of a table is the AND of the cuts in its tab, and it
   can be switched ON and OFF; a row is shown only if its parents are selected; the Tracks tab cuts every track, the Pos
   and Neg tabs only the positive or negative track of a V0; a row without a parent is hidden while a mask of that
-  parent is ON; nothing acts upwards; a slider at the end of its scale is open there.
+  parent is ON; nothing acts upwards; a slider at the end of its scale is open there. PHASE_5_4 changes one point
+  (decision 3 of 2026-12-13, the default +∅ kept on joins pages too): a row without a parent has missing parent
+  columns, which a range control keeps, so it is shown also while the masks are ON (J10, J20).
 - **Real mouse and keys:** J05 (two table switches clicked), J16 (figure tabs clicked), J17 (slider handles moved with
   the arrow keys, a switch clicked), J18 (a query typed, Enter).
 - **A defect found, a strict expected failure with its exact result (TQ_D7 below), in J18, on its own small page
@@ -55,7 +57,7 @@ from RootInteractive.InteractiveDrawing.bokeh.headless.oracles import histograms
 from RootInteractive.InteractiveDrawing.bokeh.headless.test_headless_batch4c_toymc_joins_dashboard import (
     KEYS, MASS_KEYS, MASS_TOLERANCE, NOISE_HISTOGRAMS, _reference)
 from RootInteractive.InteractiveDrawing.bokeh.headless.test_headless_batch4c_toymc_joins_dashboard_selections import (
-    SLIDERS, TABS, _selected, dash, gen)
+    SLIDERS, TABS, _orphans, _selected, dash, gen)
 
 COLLISIONS = int(os.environ.get("RI_INVARIANCE_COLLISIONS", str(pages.TOYMC_COLLISIONS)))
 # target -> the table its figures read (the page builder names it "<target>_full")
@@ -123,8 +125,9 @@ class D3:
         c = raw["collisions"]
         self.columns = {"Collisions": {"coll_vz": c["vz"].to_numpy(float), "coll_nTracks": c["nTracks"].to_numpy(float)},
                         **{j: {k: np.asarray(v, float) for k, v in cols.items()} for j, cols in self.ref.items()}}
-        # the rows hidden at the baseline: exactly the rows without a parent (or with one missing further up)
-        self.orphans = {t: ~m for t, m in _selected(raw).items()}
+        # the rows without a parent (or with one missing further up): hidden at the baseline before PHASE_5_4, shown
+        # with the default +∅
+        self.orphans = _orphans(raw)
         self.reset()
 
     def reset(self):
@@ -328,7 +331,9 @@ def test_j01_a_collision_cut_acts_through_the_joins(d3):
             want = d3.check(d3.read(), where)
             theirs = gen.select_collision_descendants(d3.raw, np.flatnonzero(want["Collisions"]).tolist())
             for target, table in (("TrkJ", "tracks"), ("V0J", "v0s"), ("CascJ", "cascades")):
-                assert np.flatnonzero(want[target]).tolist() == list(theirs[table]), f"{where}: {target} against the generator"
+                # PHASE_5_4: the rows without a parent are shown (+∅); the generator never selects them
+                keep = ~d3.orphans[target]
+                assert np.flatnonzero(want[target] & keep).tolist() == list(theirs[table]), f"{where}: {target} against the generator"
                 if hi - lo < 10:                      # the narrow cut is a real cut on every table
                     assert 0.1 * len(want[target]) < want[target].sum() < 0.6 * len(want[target]), (where, target)
 
@@ -350,7 +355,8 @@ def test_j02_a_track_cut_acts_on_both_tracks_of_a_v0_and_on_the_bachelor(d3):
             for join, keys in (("V0J", ("pos_pt", "neg_pt")), ("CascJ", ("pos_pt", "neg_pt", "bach_pt"))):
                 for k in keys:
                     v = np.asarray(ref[join][k])[want[join]]
-                    assert ((v >= lo) & (v <= hi)).all(), f"{where}: a selected row of {join} has {k} outside the cut"
+                    # PHASE_5_4: a missing track (a row without a parent) has a missing pt, which +∅ keeps
+                    assert ((v >= lo) & (v <= hi) | ~np.isfinite(v)).all(), f"{where}: a selected row of {join} has {k} outside the cut"
             assert want["Collisions"].all() and 0 < want["V0J"].sum() < len(want["V0J"])
 
 
@@ -372,7 +378,7 @@ def test_j03_pos_and_neg_are_separate_and_together_equal_the_tracks_cut_for_v0s(
             r = d3.read()
             got[label] = d3.check(r, where)
             if label != "tracks":
-                assert got[label]["TrkJ"].sum() == len(got[label]["TrkJ"]) - 1 and got[label]["Collisions"].all(), where
+                assert got[label]["TrkJ"].all() and got[label]["Collisions"].all(), where     # PHASE_5_4: +∅
         assert not np.array_equal(got["pos"]["V0J"], got["neg"]["V0J"])
         drv.same_rows(got["both"]["V0J"], got["pos"]["V0J"] & got["neg"]["V0J"], "J03 Pos and Neg = each of them")
         drv.same_rows(got["both"]["V0J"], got["tracks"]["V0J"], "J03 Pos and Neg together against the Tracks cut, V0s")
@@ -472,7 +478,7 @@ def test_j06_a_sliders_own_switch_off_equals_the_slider_at_full_range(d3):
 def test_j07_a_partition_of_the_collisions_adds_up_through_the_joins(d3):
     """J07. vz up to 0.25, then from 0.25 (no collision has vz exactly 0.25, checked): for every table the two masks
     are disjoint and together the baseline, and every histogram of the two halves adds up to the baseline's, bin by
-    bin."""
+    bin. PHASE_5_4: a row without a parent (its missing vz kept, +∅) may be in both halves; it is counted twice."""
     s = 0.25
     assert not (d3.raw["collisions"]["vz"].to_numpy() == s).any(), "precondition: no collision at the split"
     base = d3.at_load
@@ -485,12 +491,17 @@ def test_j07_a_partition_of_the_collisions_adds_up_through_the_joins(d3):
         d3.check(high, "J07 high half")
         for target in TARGETS:
             a, b = low["mask:" + target], high["mask:" + target]
-            assert not (a & b).any(), f"J07 {target}: a row in both halves"
+            # PHASE_5_4: a row without a parent can be in both halves (a missing vz is kept, +∅); every other row in one
+            assert not (a & b & ~d3.orphans[target]).any(), f"J07 {target}: a row in both halves"
             drv.same_rows(a | b, base["mask:" + target], f"J07 {target}: the two halves against the baseline")
             assert 0 < a.sum() < len(a) and 0 < b.sum() < len(b), f"J07 {target}: a half is empty"
+        # PHASE_5_4: the rows in both halves (rows without a parent, +∅) count twice: numpy's histogram of them is added
+        both = {t: low["mask:" + t] & high["mask:" + t] for t in TARGETS}
         for name in HISTS:
-            drv.same_values(low["hist:" + name]["count"] + high["hist:" + name]["count"], base["hist:" + name]["count"],
-                            f"J07 histogram {name}: low + high against the baseline")
+            twice = np.asarray(d3.hist(name, both)["count"], float)
+            drv.same_values(low["hist:" + name]["count"] + high["hist:" + name]["count"],
+                            np.asarray(base["hist:" + name]["count"], float) + twice,
+                            f"J07 histogram {name}: low + high against the baseline (+ the rows in both halves)")
 
 
 @browser
@@ -536,9 +547,10 @@ def test_j09_the_masses_from_the_joined_tracks_agree_under_cuts(d3):
             want = d3.check(r, where, hists=names)
             for table, diff, vzdiff, target in (("V0J_full", "v0_massDiff", "v0_collisionVzDiff", "V0J"),
                                                 ("CascJ_full", "casc_massDiff", "casc_collisionVzDiff", "CascJ")):
-                m = r["col:" + table][diff][want[target]]
+                ok = want[target] & ~d3.orphans[target]      # PHASE_5_4: the rows without a parent have no such mass
+                m = r["col:" + table][diff][ok]
                 assert np.isfinite(m).all() and (np.abs(m) <= MASS_TOLERANCE).all(), f"{where}: {diff} beyond 1e-9 GeV/c2"
-                drv.every_value(r["col:" + table][vzdiff][want[target]], 0.0, f"{where}, {vzdiff}")
+                drv.every_value(r["col:" + table][vzdiff][ok], 0.0, f"{where}, {vzdiff}")
             d3.check_drawn(r, "V0J", ["v0_mass", "v0_massFromTracks"], where)
             d3.check_drawn(r, "CascJ", ["casc_mass", "casc_massFromV0AndBachelor"], where)
 
@@ -550,10 +562,11 @@ ORPHAN_STATES = [("all ON", []), ("Collisions OFF", ["Collisions"]),
 @browser
 @pytest.mark.feature("JOIN.recursive")
 @pytest.mark.feature("JOIN.cdsjoin.outer")
-def test_j10_rows_without_a_parent_are_hidden_while_a_mask_of_the_parent_is_on(d3):
-    """J10. The generator's rows without a parent (the last track, the last V0, the last three cascades): with every
-    mask ON they are hidden; with the Collisions mask OFF the track is shown; with the masks of its parents (and its
-    own, its mass is unknown) OFF the V0 is shown; with all OFF every row is shown."""
+def test_j10_rows_without_a_parent_are_shown_in_every_state(d3):
+    """J10. The generator's rows without a parent (the last track, the last V0, the last three cascades). PHASE_5_4
+    (decision 3 of 2026-12-13): their parent columns are missing and the default +∅ keeps them, so they are shown in
+    every state - every mask ON, the Collisions mask OFF, the masks of the V0's parents OFF, all OFF - and the page
+    equals the rule in each. Before PHASE_5_4 they were hidden while a mask of a parent was ON."""
     t, v = len(d3.raw["tracks"]) - 1, len(d3.raw["v0s"]) - 1
     cascades = list(range(len(d3.raw["cascades"]) - 3, len(d3.raw["cascades"])))
     assert d3.raw["tracks"]["collisionIdx"].iloc[t] == -1 and d3.raw["v0s"]["posTrackIdx"].iloc[v] == -1, "precondition"
@@ -563,9 +576,8 @@ def test_j10_rows_without_a_parent_are_hidden_while_a_mask_of_the_parent_is_on(d
             where = f"J10 {label}"
             d3.set(where, on=[x for x in TABS if x not in off and x in d3.off], off=[x for x in off if x not in d3.off])
             seen[label] = d3.check(d3.read(), where)
-        assert not seen["all ON"]["TrkJ"][t] and not seen["all ON"]["V0J"][v] and not seen["all ON"]["CascJ"][cascades].any()
-        assert seen["Collisions OFF"]["TrkJ"][t] and not seen["Collisions OFF"]["V0J"][v]
-        assert seen["the parents of V0s OFF"]["V0J"][v]
+        for label in seen:
+            assert seen[label]["TrkJ"][t] and seen[label]["V0J"][v] and seen[label]["CascJ"][cascades].all(), label
         assert all(m.all() for m in seen["all OFF"].values())
 
 
@@ -622,9 +634,9 @@ def test_j13_a_cascade_follows_the_cut_on_its_v0(d3):
             d3.set(where, cuts=cuts, full=[n for n in d3.cuts if n not in cuts])
             want = d3.check(d3.read(hists=["hCascV0Mass", "hCascMass", "hV0Mass"]), where,
                             hists=["hCascV0Mass", "hCascMass", "hV0Mass"])
-            sel = np.flatnonzero(want["CascJ"])
+            sel = np.flatnonzero(want["CascJ"] & ~d3.orphans["CascJ"])     # PHASE_5_4: those without a parent are shown
             assert (v0_idx[sel] >= 0).all() and want["V0J"][v0_idx[sel]].all(), f"{where}: a cascade whose V0 is not selected"
-            assert 0 < len(sel) < len(want["CascJ"]) and want["Collisions"].all() and want["TrkJ"].sum() == len(want["TrkJ"]) - 1
+            assert 0 < len(sel) < len(want["CascJ"]) and want["Collisions"].all() and want["TrkJ"].all()
 
 
 @browser
@@ -756,6 +768,9 @@ def test_j18_a_text_query_on_a_join_selects_its_rows(d3_query):
     expected = H.counts([pt], [nbins], [(lo, hi)], mask=keep)
     with page.case("J18", allowed_errors=J18_ALLOWED):
         field = page.pg.locator("textarea").first
+        # PHASE_5_4 iteration 2b (stage 2 item 10): the editor shows its active query at load ("return true"), no
+        # longer an empty field; it is set back to what it held
+        at_load = field.input_value()
         try:
             field.click()
             field.fill("return trk_pt > 1 && coll_vz > 0")
@@ -771,9 +786,9 @@ def test_j18_a_text_query_on_a_join_selects_its_rows(d3_query):
             assert "ri-problem" not in mine[0][2], f"J18: the field is red: {mine[0][1]!r}"
             drv.same_values(got, expected, "J18 hTrkPt under the query on TrkJ")
         finally:
-            # the field is not a control of the module's list: emptied again with the real keys, as at load, so that
-            # the end of the test, which reads every control back (group 8), finds the page as it was
-            field.fill("")
+            # the field is not a control of the module's list: set back with the real keys to its text at load, so
+            # that the end of the test, which reads every control back (group 8), finds the page as it was
+            field.fill(at_load)
             field.press("Enter")
             page.waited("J18 the field emptied again")
 
@@ -822,15 +837,14 @@ def test_j19_the_profile_through_the_joins_equals_numpy(d3):
 @pytest.mark.feature("HIST.profile_unbinned")
 def test_j20_the_whole_sequence_leaves_no_trace(d3):
     """J20. After J01 to J19 the page gives exactly the arrays it gave at load (masks, histograms, profile), and these
-    equal numpy at the baseline: every row but the rows without a parent selected."""
+    equal numpy at the baseline: every row selected (PHASE_5_4: the rows without a parent too, the default +∅)."""
     with d3.case("J20"):
         fp = d3.page.fingerprint()
         dirty = [k for k in d3.page.fingerprint_at_load if fp.get(k) != d3.page.fingerprint_at_load[k]]
         assert not dirty, f"J20: arrays differ from those at load: {dirty}"
         r = d3.read(prof=True)
         want = d3.check(r, "J20 baseline", prof=True)
-        assert [int(want[t].sum()) for t in TARGETS] == [len(want["Collisions"]), len(want["TrkJ"]) - 1,
-                                                          len(want["V0J"]) - 1, len(want["CascJ"]) - 3]
+        assert [int(want[t].sum()) for t in TARGETS] == [len(want[t]) for t in TARGETS]
     if d3.page.notes:
         pytest.fail("problems left by earlier tests that failed: " + "; ".join(d3.page.notes), pytrace=False)
 
@@ -848,8 +862,10 @@ def test_the_toymc_tables_and_the_fixed_range_oracle():
     assert raw["cascades"]["origin"].iloc[-3:].tolist() == ["missing_v0", "missing_bachelor", "missing_v0_daughter"]
     want = _selected(raw, {"selection_coll_vz": (-5.0, 5.0)})
     theirs = gen.select_collision_descendants(raw, np.flatnonzero(want["Collisions"]).tolist())
+    orphans = _orphans(raw)                     # PHASE_5_4: shown with the default +∅; the generator never selects them
     for target, table in (("TrkJ", "tracks"), ("V0J", "v0s"), ("CascJ", "cascades")):
-        assert np.flatnonzero(want[target]).tolist() == list(theirs[table]), target
+        assert np.flatnonzero(want[target] & ~orphans[target]).tolist() == list(theirs[table]), target
+        assert want[target][orphans[target]].all() and orphans[target].sum() >= 1, target
     h = O.histogram([np.array([0.0, 0.5, 1.0, np.nan, 2.0])], [2], np.ones(5, bool), ranges=[(0.0, 1.0)])
     assert h["count"].tolist() == [1.0, 2.0] and h["edges"][0].tolist() == [0.0, 0.5, 1.0]
     p = O.profile([np.zeros(3), np.array([1.0, 2.0, 10.0])], [1, 1], np.ones(3, bool), 1, [0.5], ranges=[(0, 1), (0, 20)])

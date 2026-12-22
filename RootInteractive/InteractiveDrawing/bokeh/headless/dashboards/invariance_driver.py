@@ -37,17 +37,24 @@ window.__g7 = {
     const c = this.all().filter(pred);
     if (c.length !== 1) throw new Error(what + ': ' + c.length + ' models found, exactly one expected');
     return c[0] },
+  // PHASE_5_4 stage 2 (7.1): a text query is switched off and on by its popup (items "off" and "on"), which replaced
+  // its "disable" toggle; the driver keeps the toggle's meaning: `active` true is off. The popup model gets that
+  // property here, in the driver only: reading it reads the popup's label, setting it chooses the item, as a click
   switchOf(k) {
-    return this.one(m => m.type === 'Toggle' && m.label === 'disable' &&
-      ((m.js_property_callbacks['change:active'] || [])[0]?.args?.filter?.name === 'customSelect' + k),
-      'the on/off switch of text query ' + k) },
+    const p = this.one(m => m.name === 'popup:customSelect' + k, 'the popup of text query ' + k);
+    if (!Object.getOwnPropertyDescriptor(p, 'active')) {
+      Object.defineProperty(p, 'active', {configurable: true,
+        get() { return this.label === 'off' },
+        set(v) { const {MenuItemClick} = Bokeh.require('core/bokeh_events'); this.trigger_event(new MenuItemClick(v ? 'off' : 'on')) }});
+    }
+    return p },
   widget(kind, key) {
     if (kind === 'range') return this.one(m => m.type === 'RangeSlider' && m.title === key, 'range slider ' + key);
     if (kind === 'list') return this.one(m => m.type === 'MultiSelect' && m.title === key, 'list ' + key);
     if (kind === 'select') return this.one(m => m.type === 'Select' && m.title === key, 'select ' + key);
     if (kind === 'spinner') return this.one(m => m.type === 'Spinner' && m.title === key, 'spinner ' + key);
     if (kind === 'text') return this.one(m => m.type === 'TextAreaInput' && m.name === key, 'text field ' + key);
-    if (kind === 'query') return this.switchOf(key).js_property_callbacks['change:active'][0].args.widget;
+    if (kind === 'query') return this.switchOf(key).js_event_callbacks['menu_item_click'][0].args.widgets[0];
     if (kind === 'off') return this.switchOf(key);
     if (kind === 'tabs') return this.one(m => m.type === 'LazyTabs' && m.tabs.length > 0 && m.tabs[0].title === key,
                                          'the tabs whose first tab is ' + key);
@@ -55,14 +62,39 @@ window.__g7 = {
     if (kind === 'slider') return this.one(m => m.type === 'RangeSlider' && m.name === key, 'range slider ' + key);
     if (kind === 'switch') return this.one(m => m.type === 'Toggle' && m.name === key, 'switch ' + key);
     if (kind === 'seltabs') return this.one(m => m.type === 'Tabs' && m.name === key, 'the tabs ' + key);
+    // PHASE_5_4 iteration 2a: a control's popup by the control's name (its value is the state code, its label), and
+    // a single-value slider by its name (D4)
+    if (kind === 'popup') return this.one(m => m.name === 'popup:' + key, 'the popup of control ' + key);
+    if (kind === 'vslider') return this.one(m => m.type === 'Slider' && m.name === key, 'slider ' + key);
     throw new Error('unknown kind of control: ' + kind) },
-  prop(kind) { return ['off', 'tabs', 'switch', 'seltabs'].includes(kind) ? 'active' : 'value' },
+  prop(kind) { return ['off', 'tabs', 'switch', 'seltabs'].includes(kind) ? 'active' : kind === 'popup' ? 'label' : 'value' },
+  // a popup's state is chosen as a click on its menu item does (MenuItemClick with the item's value); a value that is
+  // not in its menu is refused, so a test can never ask for a state the control does not have
+  choosePopup(key, value) {
+    const p = this.widget('popup', key);
+    const values = p.menu.filter(e => e != null).map(e => Array.isArray(e) ? e[1] : e);
+    if (!values.includes(value)) throw new Error('the popup of ' + key + ' has no state ' + value + ' (it has ' + values.join(' ') + ')');
+    const {MenuItemClick} = Bokeh.require('core/bokeh_events');
+    p.trigger_event(new MenuItemClick(value)) },
   bits(v, n, enc) {                         // the first n values of a filter's vector as 0/1, and the selected ones past n
+    // iteration 2c (review item 2C-03): the raw vector is checked before it is turned into 0/1: its length (it must
+    // cover the n rows) and every value must be true, false, 0 or 1 (`invalid`: how many are not, the first at
+    // `first_invalid`); before, [0.5, 0] and a vector shorter than the table were read as rows
     const u = new Uint8Array(n);
-    let extra = 0;
+    let extra = 0, invalid = 0, first = -1;
+    for (let i = 0; i < v.length; i++) {
+      const x = v[i];
+      if (!(x === true || x === false || x === 0 || x === 1)) { if (invalid++ === 0) first = i }
+    }
     for (let i = 0; i < n; i++) u[i] = v[i] ? 1 : 0;
     for (let i = n; i < v.length; i++) if (v[i]) extra++;
-    return {rows: this.pack(u, enc), n: n, padding_selected: extra} },
+    return {rows: this.pack(u, enc), n: n, padding_selected: extra, length: v.length, invalid: invalid,
+            first_invalid: first} },
+  // iteration 2c (2C-04): the rows a packed pass keeps among the first n (bit i of word i >> 5)
+  passRows(pass, n, enc) {
+    const u = new Uint8Array(n);
+    for (let i = 0; i < n; i++) u[i] = (i >> 5) < pass.length && ((pass[i >> 5] >>> (i & 31)) & 1) ? 1 : 0;
+    return {rows: this.pack(u, enc), n: n, words: pass.length} },
   values(list) {
     return list.map(([kind, key]) => { const v = this.widget(kind, key)[this.prop(kind)];
                                         return Array.isArray(v) ? Array.from(v) : v }) },
@@ -73,7 +105,7 @@ window.__g7 = {
     const prop = {RangeSlider: 'value', Slider: 'value', Select: 'value', MultiSelect: 'value', MultiChoice: 'value',
                   Spinner: 'value', TextInput: 'value', TextAreaInput: 'value', AutocompleteInput: 'value',
                   Toggle: 'active', CheckboxGroup: 'active', RadioGroup: 'active', RadioButtonGroup: 'active',
-                  CheckboxButtonGroup: 'active', Tabs: 'active', LazyTabs: 'active'};
+                  CheckboxButtonGroup: 'active', Tabs: 'active', LazyTabs: 'active', PopupButton: 'label'};
     const out = {};
     for (const m of this.all()) {
       const p = prop[m.type];
@@ -90,7 +122,9 @@ window.__g7 = {
     return {ms: performance.now() - t0, settled: s.settled, rounds: s.rounds, error: s.error || null} },
   async set(changes, probes) {
     const t0 = performance.now();
-    for (const [kind, key, value] of changes) this.widget(kind, key)[this.prop(kind)] = value;
+    for (const [kind, key, value] of changes) {
+      if (kind === 'popup') this.choosePopup(key, value);
+      else this.widget(kind, key)[this.prop(kind)] = value }
     const s = await this.wait(probes);
     s.ms = performance.now() - t0;
     return s },
@@ -126,7 +160,7 @@ window.__g7 = {
       out['col:' + table] = o }
     for (const name of spec.hist || []) {
       const h = this.one(m => m.type === 'HistoNdCDS' && m.name === name, 'histogram ' + name);
-      const nb = Array.from(h.nbins), edges = [];
+      const nb = Array.from(h.nbins), edges = [], bottoms = [], tops = [];
       const count = h.get_column('bin_count');
       let stride = 1;
       for (let a = 0; a < nb.length; a++) {
@@ -134,14 +168,18 @@ window.__g7 = {
         for (let k = 0; k < nb[a]; k++) e[k] = bot[k * stride];
         e[nb[a]] = top[(nb[a] - 1) * stride];
         edges.push(this.pack(new Uint8Array(e.buffer), enc));
+        // iteration 2c (2C-05): the full edge fields too (every cell), checked against the edges in invariance_compare
+        bottoms.push(this.f64(bot, enc)); tops.push(this.f64(top, enc));
         stride *= nb[a] }
-      out['hist:' + name] = {nbins: nb, vars: Array.from(h.sample_variables), count: this.f64(count, enc), edges: edges} }
+      out['hist:' + name] = {nbins: nb, vars: Array.from(h.sample_variables), count: this.f64(count, enc), edges: edges,
+                             bottoms: bottoms, tops: tops} }
     for (const [name, cols] of spec.hist1 || []) {        // a 1D histogram (HistogramCDS), with extra counts `cols`
       const h = this.one(m => m.type === 'HistogramCDS' && m.name === name, '1D histogram ' + name);
       const bot = h.get_column('bin_bottom'), top = h.get_column('bin_top'), nb = bot.length, e = new Float64Array(nb + 1);
       for (let k = 0; k < nb; k++) e[k] = bot[k];
       e[nb] = top[nb - 1];
-      const o = {nbins: [nb], vars: [h.sample], count: this.f64(h.get_column('bin_count'), enc), edges: [this.pack(new Uint8Array(e.buffer), enc)]};
+      const o = {nbins: [nb], vars: [h.sample], count: this.f64(h.get_column('bin_count'), enc), edges: [this.pack(new Uint8Array(e.buffer), enc)],
+                 bottoms: [this.f64(bot, enc)], tops: [this.f64(top, enc)]};      // iteration 2c (2C-05)
       for (const c of cols) { const v = h.get_column(c); o[c] = v == null ? null : this.f64(v, enc) }
       out['hist:' + name] = o }
     for (const name of spec.stack || []) {                  // which series a stacked table holds, and its length
@@ -151,6 +189,15 @@ window.__g7 = {
       const p = this.one(m => m.type === 'HistoNdProfile' && m.name === name, 'profile ' + name), o = {};
       for (const c of cols) { const v = p.get_column(c); o[c] = v == null ? null : this.f64(v, enc) }
       out['prof:' + name] = o }
+    if (spec.ri) {                                          // PHASE_5_4 iteration 2a: every table, control and line
+      const r = this.riRead(enc);
+      for (const [t, v] of Object.entries(r.tables)) out['ri:table:' + t] = v;
+      for (const [c, v] of Object.entries(r.controls)) out['ri:control:' + c] = v;
+      out['ri:problems'] = r.problems;
+      out['ri:association'] = r.association;
+      // the selection table's column "value" is left out: Python writes the numbers at load as 0.0, 16.0, the page
+      // after a change as 0, 16 (the same values; seen by the D4 restore check, a display detail only)
+      if (r.seltab) { const d = {...r.seltab.data}; delete d.value; out['ri:seltab'] = {...r.seltab, data: d} } }
     if ((spec.alias || []).length) {
       const t = this.one(m => m.name === 'cdsFull' && m.type === 'CDSAlias', 'the alias table cdsFull');
       for (const c of spec.alias) { const v = t.get_column(c); out['alias:' + c] = v == null ? null : this.f64(v, enc) } }
@@ -167,6 +214,60 @@ window.__g7 = {
     const prof = this.all().filter(m => m.type === 'HistoNdProfile').map(m => [m.name, Array.from(m.quantiles || []).length]).sort();
     const hist1 = this.all().filter(m => m.type === 'HistogramCDS').map(m => [m.name, Object.keys(m.histograms || {}).sort()]).sort();
     return {hist, prof, hist1} },
+  // PHASE_5_4 iteration 2a: what the statistics model declares about the page, read through it (its tables, their
+  // selection masks and row ids, its controls with their filters, popups and texts, the table lines, the problems of
+  // its self-consistency checks) and the selection table. Every table of the page that has statistics is read, not
+  // only the first one; a table without a column `rid` gives rid null (the positions are then the only ids).
+  riRead(enc) {
+    const st = this.one(m => m.type === 'RIStatistics', 'the statistics model');
+    const doc = Bokeh.documents[0], get = id => (id ? doc.get_model_by_id(id) : null);
+    const out = {tables: {}, controls: {}, check_mode: st.check_mode, problems: Array.from(st.ri_problems || []),
+                 check_runs: st.check_runs ?? null, association: []};
+    st.table_names.forEach((t, k) => {
+      const f = get(st.intersections[k]);
+      if (f == null) { out.tables[t] = {error: 'the intersection ' + st.intersections[k] + ' is not in the page'}; return }
+      const srcs = [...new Set(f.filters.map(x => x.source).filter(x => x != null))];
+      const lengths = srcs.map(x => x.get_length());
+      const n = lengths.length ? lengths[0] : null;
+      const orig = srcs.find(x => x.get_column('rid') != null && x.type === 'ColumnDataSource') ?? srcs.find(x => x.get_column('rid') != null);
+      const rid = orig ? orig.get_column('rid') : null;
+      // the line is read by its own name, not through the statistics model's ids: a line attached to the wrong
+      // table must be seen (the model's association is compared separately below)
+      const byName = this.all().filter(m => m.name === 'ri_table_line:' + t);
+      const line = byName.length === 1 ? byName[0] : null;
+      if (line == null || line.id !== st.table_lines[k]) out.association.push('table ' + t + ': its line is model ' +
+          st.table_lines[k] + ', the model named ri_table_line:' + t + ' is ' + (line ? line.id : 'absent'));
+      out.tables[t] = {n, lengths, mask: n == null ? null : this.bits(f.v_compute(), n, enc),
+                       rid: rid == null ? null : this.f64(rid, enc), filters: f.filters.map(x => x.name),
+                       line: line ? line.text : null, intersection: f.id} });
+    st.control_names.forEach((c, k) => {
+      const f = get(st.filters[k]), p = get(st.popups[k]);
+      const named = this.all().filter(m => m.name === 'ri_stats:' + c), tx = named.length === 1 ? named[0] : null;
+      if (tx == null || tx.id !== st.texts[k]) out.association.push('control ' + c + ': its text is model ' + st.texts[k] +
+          ', the model named ri_stats:' + c + ' is ' + (tx ? tx.id : 'absent'));
+      const pn = this.all().filter(m => m.name === 'popup:' + c);
+      if (p != null && (pn.length !== 1 || pn[0] !== p)) out.association.push('control ' + c + ': its popup is not the model named popup:' + c);
+      // iteration 2c (2C-04): the control's own rows, as its table's intersection counts them (the pass it remembers for
+      // the control's filter; null when the filter is off: every row); own_error when the filter is not in it
+      const x = get(st.intersections[st.control_tables[k]]);
+      let own = null, own_error = null;
+      if (x == null || f == null) own_error = 'no intersection or no filter';
+      else {
+        const j = x.filters.indexOf(f), n = x.row_count();
+        if (j < 0) own_error = 'the filter is not in its table\'s intersection';
+        else if (f.active) {
+          const pass = x.old_values[j];
+          own = pass == null ? null : this.passRows(pass, n, enc) } }
+      out.controls[c] = {label: p ? p.label : null, active: f ? f.active : null, invert: f ? !!f.invert : null,
+                         missing: f && f.missing != null ? f.missing : null, outside: f && f.outside != null ? !!f.outside : null,
+                         text: tx ? tx.text : null, table: st.table_names[st.control_tables[k]], filter: f ? f.id : null,
+                         own: own, own_error: own_error} });
+    const tab = this.all().find(m => m.type === 'DataTable');
+    if (tab) {
+      const d = tab.source.data;
+      out.seltab = {titles: tab.columns.map(c => c.title), fields: tab.columns.map(c => c.field),
+                    data: Object.fromEntries(Object.keys(d).map(k => [k, Array.from(d[k]).map(x => x == null ? null : String(x))]))} }
+    return out },
   view(kind, key) {
     const m = this.widget(kind, key);
     const v = [...Bokeh.index.query(v => v.model === m)][0];
@@ -180,6 +281,20 @@ def _f64(b: Optional[str]) -> Optional[np.ndarray]:
     return None if b is None else np.frombuffer(base64.b64decode(b), dtype="<f8").copy()
 
 
+class RawSelectionError(ValueError):
+    """PHASE_5_4 iteration 3 (2C-03): a page's raw selection vector that cannot be read as rows."""
+
+
+def check_raw_selection(v: dict, where: str) -> None:
+    """PHASE_5_4 iteration 3 (2C-03): the raw selection vector a mask was made of must cover its n rows and hold only
+    true, false, 0 or 1; checked by every decoder before the vector becomes rows (before, only the statistics read did)."""
+    if v.get("invalid"):
+        raise RawSelectionError(f"{where}: the selection vector holds {v['invalid']} values that are not true, false, 0 "
+                                f"or 1 (the first at row {v.get('first_invalid')})")
+    if v.get("length") is not None and v.get("n") is not None and v["length"] < v["n"]:
+        raise RawSelectionError(f"{where}: the selection vector has {v['length']} values for {v['n']} rows")
+
+
 def decode(raw: dict) -> dict:
     """The arrays of a `read` in numpy: mask (bool per row), mask:<target> (the same for a named mask; its padding
     in mask:<target>:padding), col:<table> {column: array}, hist:<name> {count, edges[], nbins, vars, and the extra
@@ -188,6 +303,7 @@ def decode(raw: dict) -> dict:
     out = {}
     for k, v in raw.items():
         if k == "mask" or k.startswith("mask:"):
+            check_raw_selection(v, k)
             out[k] = np.frombuffer(base64.b64decode(v["rows"]), dtype=np.uint8).astype(bool)
             out["mask_padding_selected" if k == "mask" else k + ":padding"] = v["padding_selected"]
         elif k.startswith("col:"):
@@ -195,7 +311,10 @@ def decode(raw: dict) -> dict:
         elif k.startswith("hist:"):
             out[k] = {"count": _f64(v["count"]), "edges": [_f64(e) for e in v["edges"]], "nbins": v["nbins"],
                       "vars": v["vars"]}
-            out[k].update({c: _f64(x) for c, x in v.items() if c not in ("count", "edges", "nbins", "vars")})
+            for c in ("bottoms", "tops"):                       # iteration 2c (2C-05): the full edge fields
+                if v.get(c) is not None:
+                    out[k][c] = [_f64(e) for e in v[c]]
+            out[k].update({c: _f64(x) for c, x in v.items() if c not in ("count", "edges", "nbins", "vars", "bottoms", "tops")})
         elif k.startswith("stack:"):
             out[k] = v
         elif k.startswith("prof:") or k.startswith("drawn:"):
@@ -409,6 +528,28 @@ class Page:
             self.timings[-1]["read_s"] = round(self.timings[-1].get("read_s", 0) + time.perf_counter() - t0, 4)
         return out
 
+    def read_ri(self) -> dict:
+        """PHASE_5_4 iteration 2a: the statistics model's view of the page (window.__g7.riRead), decoded: per table its
+        mask (bool per row), padding (rows past the end selected), rid (int64 or None), line and filters; per control its
+        popup label, filter state and title text; the problems of the self-consistency checks; the selection table."""
+        t0 = time.perf_counter()
+        raw = self.pg.evaluate("e => window.__g7.riRead(e)", "b64")
+        for t in raw["tables"].values():
+            if t.get("mask") is not None:
+                t["padding"] = t["mask"]["padding_selected"]
+                # iteration 2c (2C-03): what the raw vector was, before it became 0/1 (checked by the snapshot)
+                t["raw"] = {k: t["mask"].get(k) for k in ("length", "invalid", "first_invalid")}
+                t["mask"] = np.frombuffer(base64.b64decode(t["mask"]["rows"]), dtype=np.uint8).copy()
+            if t.get("rid") is not None:
+                f = _f64(t["rid"])
+                t["rid"] = f.astype(np.int64) if np.all(f == np.round(f)) else f
+        for c in raw["controls"].values():                      # iteration 2c (2C-04): the control's own rows
+            if c.get("own") is not None:
+                c["own"] = np.frombuffer(base64.b64decode(c["own"]["rows"]), dtype=np.uint8).astype(bool)
+        if self.timings:
+            self.timings[-1]["read_s"] = round(self.timings[-1].get("read_s", 0) + time.perf_counter() - t0, 4)
+        return raw
+
     def fingerprint(self) -> Dict[str, object]:
         return self.pg.evaluate("([s, e]) => window.__g7.read(s, e)", [self.fingerprint_spec, "fp"])
 
@@ -505,6 +646,18 @@ class Page:
               "upper": "v => v.shadow_el.querySelector('.noUi-handle-upper')",
               "button": "v => v.shadow_el.querySelector('button') ?? v.el.querySelector('button')"}[part]
         return self.pg.evaluate_handle(f"([k, x]) => ({js})(window.__g7.view(k, x))", [kind, key]).as_element()
+
+    def choose(self, kind: str, key, value: str):
+        """PHASE_5_4 stage 2: a real click on the popup button of `kind` `key` (a text query: "off"), then on its menu
+        item `value` ("off", "on", ...)."""
+        self.element(kind, key, "button").click()
+        item = self.pg.evaluate_handle(
+            """([k, x, value]) => { const v = window.__g7.view(k, x), m = v.shadow_el.querySelector('.bk-menu');
+                 const i = v.model.menu.findIndex(e => (Array.isArray(e) ? e[1] : e) === value);
+                 return m && i >= 0 ? m.children[i] : null }""", [kind, key, value]).as_element()
+        if item is None:
+            raise AssertionError(f"no menu item {value!r} in the popup of {kind} {key}")
+        item.click()
 
     def click_tab(self, title: str, which: Optional[str] = None):
         """A real click on the tab `title`; `which` = "first" or "last" when two sets of tabs hold that title (the

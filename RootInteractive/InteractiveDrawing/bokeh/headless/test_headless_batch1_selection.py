@@ -373,9 +373,13 @@ ACT_JS = """async ([op, name, value, probes]) => {
     if (!s) throw new Error('range widget ' + name + ' found ' + H.sliders(name).length + ' times');
     s.value = value === 'full' ? [s.start, s.end] : value;
   } else if (op === 'enable') {
-    const t = H.models().filter(m => m.type === 'Toggle' && m.label === 'disable');
-    if (t.length !== 1) throw new Error('toggle of ' + name + ' found ' + t.length + ' times');
-    t[0].active = false;
+    // PHASE_5_4: the control's popup replaces the old "disable" toggle (6.2): "off", or back on in the state
+    // the control starts in ("on" on a column without missing values, else "+∅")
+    const p = H.models().filter(m => m.name === 'popup:' + name);
+    if (p.length !== 1) throw new Error('popup of ' + name + ' found ' + p.length + ' times');
+    const items = p[0].menu.map(m => Array.isArray(m) ? m[1] : m);
+    const {MenuItemClick} = Bokeh.require('core/bokeh_events');
+    p[0].trigger_event(new MenuItemClick(op === 'disable' ? 'off' : (items.includes('on') ? 'on' : '+∅')));
   } else throw new Error('unknown action ' + op);
   return await H.settle(probes, 50);
 }"""
@@ -558,7 +562,8 @@ SELECTION_TABLE_JS = """() => {
   const t = window.__riH.models().filter(m => m.type === 'DataTable');
   if (t.length !== 1) throw new Error('selection table found ' + t.length + ' times');
   const d = t[0].source.data;
-  return Object.fromEntries(Array.from(d.field, (f, i) => [f, d.value[i]]));
+  // PHASE_5_4 stage 3 (8.3): the table also has one row "all controls" per table, which shows no widget value
+  return Object.fromEntries(Array.from(d.field, (f, i) => [f, d.value[i]]).filter((_, i) => d.type[i] !== 'all controls'));
 }"""
 
 
@@ -936,9 +941,13 @@ C1_ACT_JS = """async ([op, name, value, probes]) => {
     if (!s) throw new Error('range widget ' + name + ' found ' + H.sliders(name).length + ' times');
     s.value = value === 'full' ? [s.start, s.end] : value;
   } else {
-    const t = H.models().filter(m => m.type === 'Toggle' && m.label === 'disable');
-    if (t.length !== 1) throw new Error('toggle of ' + name + ' found ' + t.length + ' times');
-    t[0].active = (op === 'disable');
+    // PHASE_5_4: the control's popup replaces the old "disable" toggle (6.2): "off", or back on in the state
+    // the control starts in ("on" on a column without missing values, else "+∅")
+    const p = H.models().filter(m => m.name === 'popup:' + name);
+    if (p.length !== 1) throw new Error('popup of ' + name + ' found ' + p.length + ' times');
+    const items = p[0].menu.map(m => Array.isArray(m) ? m[1] : m);
+    const {MenuItemClick} = Bokeh.require('core/bokeh_events');
+    p[0].trigger_event(new MenuItemClick(op === 'disable' ? 'off' : (items.includes('on') ? 'on' : '+∅')));
   }
   return await H.settle(probes, 50);
 }"""
@@ -1066,13 +1075,16 @@ C2_JS = """(k) => {
   const idx = () => Array.from(f.get_indices());
   const length = () => f.v_compute().length;
   const s0 = idx(), len0 = length();
-  const before = Array.from(f1.as_bits(null));
+  const held = f1.as_bits(null);                  // the buffer handed out (to the intersection too), kept as it is
+  const before = Array.from(held);                // and a copy of its contents (review H04)
   f1.active = false;
   const s1 = idx(), mid = Array.from(f1.as_bits(null));
   f1.active = true;
   const s2 = idx();
   return {packed: Boolean(f._vectorize), s0, s1, s2, vector_length: len0,
-          cache_kept: before.length === mid.length && before.every((x, i) => x === mid[i]), mid_all_ones: mid.every(x => x === -1)};
+          cache_kept: before.length === mid.length && before.every((x, i) => x === mid[i]), mid_all_ones: mid.every(x => x === -1),
+          held_kept: held.length === before.length && before.every((x, i) => x === held[i]),
+          held_now: Array.from(held)};
 }"""
 
 
@@ -1089,7 +1101,8 @@ def c2_run(node_session, tmp_path, k: int, n: int = C2_N) -> dict:
 def c2_expected(n: int = C2_N) -> dict:
     a = np.linspace(-3.0, 3.0, n)
     both = np.flatnonzero(range_mask(a, -1.0, 1.0) & range_mask(a, -0.5, 2.0)).tolist()
-    return {"s0": both, "s1": np.flatnonzero(range_mask(a, -1.0, 1.0)).tolist(), "s2": both, "cache_kept": True}
+    return {"s0": both, "s1": np.flatnonzero(range_mask(a, -1.0, 1.0)).tolist(), "s2": both, "cache_kept": True,
+            "held_kept": True}
 
 
 @_node
@@ -1097,8 +1110,9 @@ def c2_expected(n: int = C2_N) -> dict:
 @pytest.mark.parametrize("k", C2_FILTERS, ids=[f"{k}_filters" for k in C2_FILTERS])
 def test_strict_c2_disabling_a_filter_keeps_its_own_cached_selection(node_session, tmp_path, k):
     """C2: the second of k filters is disabled and enabled again without a move. Its own cached bits must not change,
-    and the selection must be the intersection, then the first filter alone, then the intersection again. 2 and 255
-    filters (packed counting) are the controls."""
+    the buffer of bits it handed out before must not change either (review H04: the buffer itself, kept, and a copy of
+    its contents compared), and the selection must be the intersection, then the first filter alone, then the
+    intersection again. 2 and 255 filters (packed counting) are the controls."""
     got = c2_run(node_session, tmp_path, k)
     want = c2_expected()
     assert got["packed"] == (k < 256)
@@ -1303,12 +1317,19 @@ def test_falsifier_c1_phantom_rows_put_back_are_caught_by_the_general_check(revi
 
 @_node
 @pytest.mark.feature("FILTER.intersection")
-def test_falsifier_c2_a_written_filter_cache_is_caught_as_a_regression(review_fault_sessions, tmp_path):
-    """With disabling writing the filter's cache again (fault filter_cache_written), the C2 check fails on 256 filters
-    with C2's old signature, and 255 filters (packed counting, another path) stay right."""
+def test_falsifier_c2_the_held_buffer_written_by_the_intersection_is_caught(review_fault_sessions, tmp_path):
+    """With the fault filter_cache_written put back (the intersection fills the bits it was handed when a filter is
+    switched off), C2's fault is still seen (review H04). PHASE_5_4 stage 1b (6.6) makes a filter switched off or on
+    compute its bits again into a new buffer, so the selections stay right with the fault; but the buffer handed out
+    earlier is still overwritten: on 256 filters (one count per row) the held buffer changes (to all ones), which the
+    strict test refuses; on 255 filters (packed counting, another path) it does not change (negative control). The
+    rows are restored right in both (the improvement of stage 1b). Before PHASE_5_4 the fault also gave wrong rows."""
     s = review_fault_sessions["filter_cache_written"]
     bad, good, want = c2_run(s, tmp_path, 256), c2_run(s, tmp_path, 255), c2_expected()
-    assert not bad["cache_kept"] and bad["mid_all_ones"] and bad["s2"] == want["s1"], bad
+    rows = ("s0", "s1", "s2")
+    assert all(bad[key] == want[key] for key in rows), bad
+    assert not bad["held_kept"] and all(x == -1 for x in bad["held_now"]), \
+        f"256 filters with the fault: the held buffer was not overwritten: {bad['held_now']}"
     assert all(good[key] == want[key] for key in want), good
 
 

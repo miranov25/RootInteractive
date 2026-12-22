@@ -15,7 +15,7 @@ from bokeh.models import Legend
 from bokeh.layouts import row, column, gridplot
 import logging
 from IPython import get_ipython
-from bokeh.models.widgets import Select, Slider, RangeSlider, MultiSelect, TableColumn, TextAreaInput, Toggle, Spinner
+from bokeh.models.widgets import Select, Slider, RangeSlider, MultiSelect, TableColumn, TextAreaInput, Toggle, Spinner, Dropdown
 from bokeh.models import CustomJS, ColumnDataSource, InlineStyleSheet, CategoricalColorMapper
 from RootInteractive.InteractiveDrawing.bokeh.bokehVisJS3DGraph import BokehVisJSGraph3D
 from RootInteractive.InteractiveDrawing.bokeh.HistogramCDS import HistogramCDS
@@ -31,6 +31,9 @@ from RootInteractive.InteractiveDrawing.bokeh.CDSJoin import CDSJoin
 from RootInteractive.InteractiveDrawing.bokeh.MultiSelectFilter import MultiSelectFilter
 from RootInteractive.InteractiveDrawing.bokeh.LazyTabs import LazyTabs
 from RootInteractive.InteractiveDrawing.bokeh.RangeFilter import RangeFilter
+from RootInteractive.InteractiveDrawing.bokeh.PopupButton import PopupButton  # noqa: F401  (PHASE_5_4: registers the model)
+from RootInteractive.InteractiveDrawing.bokeh.StatsText import StatsText  # noqa: F401  (PHASE_5_4 stage 3: registers the model)
+from RootInteractive.InteractiveDrawing.bokeh.RIStatistics import RIStatistics  # noqa: F401  (PHASE_5_4 stage 3)
 from RootInteractive.InteractiveDrawing.bokeh.ColumnFilter import ColumnFilter
 from RootInteractive.InteractiveDrawing.bokeh.BandPolygons import BandPolygons
 from RootInteractive.InteractiveDrawing.bokeh.HistogramQuantiles import HistogramQuantiles
@@ -1269,6 +1272,17 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
         #p.xaxis.axis_label_text_font_size = "40pt"
     }
     options.update(kwargs)
+    pageMissing = options.get("missing", "include")
+    # PHASE_5_4 stage 3 (8.3): the title-row numbers and the table lines (the selection table counts in any case)
+    controlCounts = options.get("controlCounts", True)
+    if not isinstance(controlCounts, (bool, np.bool_)):
+        raise ValueError(f"the page-wide option controlCounts={controlCounts!r} must be True or False")
+    # PHASE_5_4 stage 4: the self-consistency checks of the statistics ("basic" by default; "full" for debugging)
+    statisticsCheck = options.get("statisticsCheck", STATISTICS_CHECK_DEFAULT)
+    if statisticsCheck not in STATISTICS_CHECK_MODES:
+        raise ValueError(f"the page-wide option statisticsCheck={statisticsCheck!r} must be one of {STATISTICS_CHECK_MODES}")
+    if pageMissing not in ("include", "reject"):
+        raise ValueError(f"the page-wide option missing={pageMissing!r} is not one of 'include', 'reject'")
     if query is not None:
         dfQuery = dataFrame.query(query).copy()
         if hasattr(dataFrame, 'metaData'):
@@ -1517,9 +1531,20 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                 TableColumn(title="Field", field="field"),
                 TableColumn(title="Widget type", field="type"),
                 TableColumn(title="Value", field="value"),
-                TableColumn(title="Is active", field="active"),
+                # PHASE_5_4 iteration 2b (stage 3 item 2): no column "Is active": the column State shows the popup's
+                # live state (the data field "active" stays, for the code that reads it)
+                # PHASE_5_4 stage 3 (8.3): the name, the popup's state and the exact numbers of each control; one row
+                # "all controls" per table
+                TableColumn(title="Control", field="control"),
+                TableColumn(title="State", field="state"),
+                TableColumn(title="Missing", field="missing"),
+                TableColumn(title="Selected", field="selected"),
+                TableColumn(title="Rejected", field="rejected"),
+                TableColumn(title="Only here", field="only_here"),
             ]
             widget = DataTable(columns=columns, sizing_mode=optionLocal.get("sizing_mode", "inherit"))
+            if "name" in optionLocal:                # PHASE_5_4 stage 3: the table can be found by its name
+                widget.name = optionLocal["name"]
             selectionTables.append(widget)
             plotArray.append(widget)
             if "name" in optionLocal:
@@ -1584,6 +1609,7 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                 optionWidget = variables[2].copy()
             fakeDf = None
             widgetFilter = None
+            filterField = variables[1][0]
             if "callback" not in optionLocal:
                 if variables[1][0] in paramDict:
                     optionWidget["callback"] = "parameter"
@@ -1593,15 +1619,58 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                     column, cds_names, memoized_columns, used_names_local = getOrMakeColumns(variables[1][0], None, cdsDict, paramDict, jsFunctionDict, memoized_columns, aliasDict, cdsFullGetter=getOrMakeCdsFull)
                     varName = column[0]["name"]
                     if column[0]["type"] == "column":
-                        fakeDf = {varName: dfQuery[varName]}
+                        # PHASE_5_4 stage 3 (T25): a control on another table's column ("tr.pt") takes the values of
+                        # that table, under both names (the control's and the table's own)
+                        if cds_names[0] is not None and "data" not in cdsDict[cds_names[0]]:
+                            # PHASE_5_4 iteration 2c (2C-12): a joined view has no rows of its own to filter (its rows
+                            # are its child table's); the control is refused by name (it failed with KeyError 'data')
+                            raise ValueError(f"control {optionWidget.get('name', variables[1][0])!r} on "
+                                             f"{variables[1][0]!r}: {cds_names[0]!r} is a joined view, not a table with "
+                                             f"rows of its own; put the control on the table it joins")
+                        ownData = dfQuery if cds_names[0] is None else cdsDict[cds_names[0]]["data"]
+                        fakeDf = {varName: ownData[varName]}
+                        if variables[1][0] != varName:
+                            fakeDf[variables[1][0]] = fakeDf[varName]
+                        if cds_names[0] is not None:
+                            filterField = varName       # the filter reads the column in its own table
                     elif column[0]["type"] == "server_derived_column":
                         fakeDf = {varName: column[0]["value"]}
                     if variables[0] != 'multiSelect':
                         sources.update(used_names_local)
+            rangeKind = variables[0] in ("slider", "range", "spinnerRange")
+            popupState = None
+            popup = statsText = controlName = None        # PHASE_5_4 stage 3: kept with the control for the statistics
+            if rangeKind and optionWidget["callback"] == "parameter":
+                bad = [k for k in ("missing", "outside") if k in optionWidget]
+                if bad:
+                    raise ValueError(f"{variables[0]} control {variables[1][0]!r} is a control of a parameter and selects "
+                                     f"no rows; the option {bad[0]!r} does not apply")
+            if rangeKind and optionWidget["callback"] == "selection":
+                proven = _provenWithoutMissing(fakeDf, varName, column[0]["type"], options.get("arrayCompression"))
+                popupState = _rangeControlState(variables[0], variables[1][0], optionWidget, pageMissing, proven)
+            # PHASE_5_4 stage 2 (7.1, 6.4 for lists): the list and bit-mask controls get the same popup and options
+            listKind = variables[0] in ("select", "multiSelect", "multiSelectBitmask")
+            if listKind and optionWidget["callback"] == "parameter":
+                bad = [k for k in ("missing", "outside") if k in optionWidget]
+                if bad:
+                    raise ValueError(f"{variables[0]} control {variables[1][0]!r} is a control of a parameter and selects "
+                                     f"no rows; the option {bad[0]!r} does not apply")
+            if listKind and optionWidget["callback"] == "selection":
+                if variables[0] == "multiSelectBitmask":
+                    if "missing" in optionWidget:
+                        raise ValueError(f"multiSelectBitmask control {variables[1][0]!r} has no missing-value setting; "
+                                         f"the option 'missing' does not apply")
+                    proven = True                     # raw integer masks: every integer is a valid value
+                else:
+                    proven = fakeDf is not None and not _listMissingMask(fakeDf[varName]).any()
+                popupState = _rangeControlState(variables[0], variables[1][0], optionWidget, pageMissing, proven)
             if variables[0] == 'slider':
                 localWidget = makeBokehSliderWidget(fakeDf, False, variables[1], paramDict, **optionWidget)
                 if optionWidget["callback"] == "selection":
-                    widgetFilter = RangeFilter(range=(localWidget.value-.5*localWidget.step, localWidget.value+.5*localWidget.step), field=variables[1][0], name=variables[1][0])
+                    widgetFilter = RangeFilter(range=(localWidget.value-.5*localWidget.step, localWidget.value+.5*localWidget.step), field=filterField, name=variables[1][0],
+                                               **_filterState(popupState))
+                    _browserLimits(widgetFilter, [localWidget], "slider", optionWidget,
+                                   getattr(localWidget, "_ri_limits_flag", "") == "browser")
                     localWidget.js_on_change("value", CustomJS(args={"target":widgetFilter}, code="""
                         target.range = [this.value-.5*this.step, this.value+.5*this.step]
                     """
@@ -1616,7 +1685,9 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                     # C4: no slider position is ever swallowed; arrow keys can stop a few float spacings short of it).
                     openEnds = len(variables[1]) == 1 and optionWidget.get("type", "auto") in ("auto", "minmax", "unique")
                     initialRange = [float("-inf"), float("inf")] if openEnds else list(localWidget.value)
-                    widgetFilter = RangeFilter(range=initialRange, field=variables[1][0], name=variables[1][0])
+                    widgetFilter = RangeFilter(range=initialRange, field=filterField, name=variables[1][0], **_filterState(popupState))
+                    _browserLimits(widgetFilter, [localWidget], "range", optionWidget,
+                                   getattr(localWidget, "_ri_limits_flag", "") == "browser")
                     localWidget.js_on_change("value", CustomJS(args={"target": widgetFilter, "open_ends": openEnds}, code="""
                         const w = cb_obj, span = w.end - w.start
                         const ulp = x => Math.max(Math.abs(x) * 2.220446049250313e-16, 5e-324)   // float spacing at x
@@ -1664,42 +1735,62 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                 localWidget = Spinner(title=label, value=value, format=formatter, sizing_mode="stretch_width")
                 widgetFull = localWidget
             if variables[0] == 'spinnerRange':
-                # TODO: Make a spinner pair custom widget, or something similar
                 label = variables[1][0]
-                start, end, step = makeSliderParameters(fakeDf, variables[1], **optionWidget)
+                if optionWidget["callback"] == "parameter":
+                    start, end, step, flag = 0, 1, 0.1, ""
+                else:
+                    limitOptions = {k: optionWidget[k] for k in ("type", "bins", "sigma", "limits") if k in optionWidget}
+                    # the spinner pair takes the column's own limits, also when limits are written (kept as today,
+                    # the Architect's decision of 2026-12-13)
+                    start, end, step, flag, _ = sliderLimits(fakeDf, variables[1][:1], "spinnerRange", **limitOptions)
                 formatter = optionWidget.get("format", "0.[0000]")
                 relativeStep = optionWidget.get("relativeStep", .05)
-                zero_step = False
-                if step == 0:
-                    zero_step = True
-                    step = 1
+                step = max(step, SPINNER_MIN_STEP)
                 localWidgetMin = Spinner(title=f"min({label})", value=start, step=step, format=formatter, sizing_mode="stretch_width")
                 localWidgetMax = Spinner(title=f"max({label})", value=end, step=step, format=formatter, sizing_mode="stretch_width")
-                if zero_step:
+                if flag == "degenerate":
                     localWidgetMin.disabled = True
                     localWidgetMax.disabled = True
                 if optionWidget["callback"] == "parameter":
                     pass
                 else:
-                    widgetFilter = RangeFilter(range=[start, end], field=variables[1][0], name=variables[1][0])
-                    if zero_step:
-                        widgetFilter.active = False
-                    localWidgetMin.js_on_change("value", CustomJS(args={"other":localWidgetMax, "filter": widgetFilter, "relative_step":relativeStep}, code="""
-                        other.step = this.step = (other.value - this.value) * relative_step
-                        filter.range[0] = this.value
-                        filter.properties.range.change.emit()
-                        filter.change.emit()
-                        """))
-                    localWidgetMax.js_on_change("value", CustomJS(args={"other":localWidgetMin, "filter": widgetFilter, "relative_step":relativeStep}, code="""
-                        other.step = this.step = (this.value - other.value) * relative_step
-                        filter.range[1] = this.value
-                        filter.properties.range.change.emit()
-                        filter.change.emit()
-                        """))
+                    widgetFilter = RangeFilter(range=[start, end], field=filterField, name=variables[1][0], **_filterState(popupState))
+                    _browserLimits(widgetFilter, [localWidgetMin, localWidgetMax], "spinner", optionWidget, flag == "browser")
+                    for index, (this, other) in enumerate(((localWidgetMin, localWidgetMax), (localWidgetMax, localWidgetMin))):
+                        this.js_on_change("value", CustomJS(args={"other": other, "filter": widgetFilter, "relative_step": relativeStep,
+                                                                  "index": index}, code=_SPINNER_JS))
                 widgetFull=localWidget=row([localWidgetMin, localWidgetMax])
-            if "toggleable" in optionWidget:
+            if popupState is not None and listKind:
+                missing, outside, off, label, _ = popupState
+                controlName = optionWidget.get("name", variables[1][0])
+                if getattr(widgetFilter, "_ri_only_missing", False) and not off:
+                    missing, label = "only", "∅"        # an old default "nan": only the missing rows (7.2)
+                    popupState = (missing, outside, off, label, popupState[4])
+                widgetFilter.update(name=controlName, outside=outside, **({} if variables[0] == "multiSelectBitmask"
+                                                                          else {"missing": missing}))
+                if off:
+                    widgetFilter.active = False
+                    localWidget.disabled = True
+                popup = _makeControlPopup(label, popupState, widgetFilter, [localWidget], controlName, texts=_LIST_TEXTS)
+                statsText = _statsText(controlName) if controlCounts else None
+                widgetFull = _listTitleRow(localWidget, popup, statsText)
+            elif popupState is not None:
+                spinners = [localWidgetMin, localWidgetMax] if variables[0] == "spinnerRange" else [localWidget]
+                degenerate = all(w.disabled for w in spinners)
+                widgetFilter.degenerate = degenerate      # the popup's "on" asks the filter (review H06)
+                missing, outside, off, label, _ = popupState
+                if off:
+                    widgetFilter.active = False
+                    for w in spinners:
+                        w.disabled = True
+                controlName = optionWidget.get("name", variables[1][0])
+                popup = _makeControlPopup(label, popupState, widgetFilter, spinners, controlName)
+                statsText = _statsText(controlName) if controlCounts else None
+                widgetFull = _titleRow(variables[0], variables[1][0], optionWidget, spinners, popup, widgetFull, statsText)
+            if "toggleable" in optionWidget and popupState is None:
                 widgetToggle = Toggle(label="disable", active=True, width=70, sizing_mode="stretch_width")
-                widgetFilter.active = False
+                if widgetFilter is not None:
+                    widgetFilter.active = False
                 if variables[0] == 'spinnerRange':
                     localWidgetMin.disabled = True
                     localWidgetMax.disabled = True
@@ -1730,7 +1821,8 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                 cds_used = cds_names[0]
                 if cds_used not in widgetDict:
                     widgetDict[cds_used] = {"widgetList":[]}
-                widgetDictLocal = {"widget": localWidget, "type": variables[0], "key": varName, "filter": widgetFilter, "isIndex": optionWidget.get("index", False)}
+                widgetDictLocal = {"widget": localWidget, "type": variables[0], "key": varName, "filter": widgetFilter, "isIndex": optionWidget.get("index", False),
+                                   "name": controlName, "popup": popup, "stats": statsText}
                 widgetDict[cds_used]["widgetList"].append(widgetDictLocal)
             continue
         elif variables[0] == "textQuery":
@@ -1738,6 +1830,9 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
             if len(variables) >= 2:
                 optionWidget.update(variables[-1])
             cds_used = optionWidget.get("source", None)
+            if "missing" in optionWidget:
+                raise ValueError(f"textQuery {optionWidget.get('name', '')!r} has no missing-value setting; the option "
+                                 f"'missing' does not apply")
             # By default, uses all named variables from the data source - but they can't be known at this point yet
             localWidget = TextAreaInput(sizing_mode="scale_width", **optionWidget.get("options", {}))
             widgetName = optionWidget.get("name", f"$widget_{len(plotArray)}")
@@ -1746,7 +1841,15 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
             # (TQ-D2): an empty text is no condition ("return true"); before, it dropped the function, the previous
             # selection stayed, and the next query logged a TypeError.
             queryParameters = {j: paramDict[j]["value"] for j in paramDict}
-            queryText = optionWidget.get("value", "return true")
+            # PHASE_5_4 iteration 2c (2C-10): one query, shown and applied: `value`, else the editor's own options.value
+            # (applied too: before, only shown, and "return true" applied); two different ones are refused by name
+            editorText = optionWidget.get("options", {}).get("value", None)
+            queryValue = optionWidget.get("value", None)
+            if queryValue is not None and editorText is not None and queryValue != editorText:
+                raise ValueError(f"textQuery {optionWidget.get('name', '')!r}: two different queries, value "
+                                 f"{queryValue!r} and options.value {editorText!r}; give one")
+            queryText = queryValue if queryValue is not None else (editorText if editorText is not None else "return true")
+            localWidget.value = queryText
             transform = CustomJSNAryFunction(parameters=queryParameters, fields=[], func=queryText if queryText.strip() else "return true")
             localWidget.js_on_change("value", CustomJS(args={"mapper":transform}, code="""
                 mapper.func = this.value.trim() === "" ? "return true" : this.value
@@ -1765,24 +1868,23 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
             memoized_columns[cds_used][widgetName] = {"type":"alias", "name":widgetName}
             widgetFilter = ColumnFilter(field=widgetName, name=widgetName)
             markTextFunctionField(localWidget, [transform])   # PHASE_5 Group 6c (TQ-D3)
-            if "toggleable" in optionWidget:
-                widgetToggle = Toggle(label="disable", active=True, width=70, sizing_mode="stretch_width")
+            # PHASE_5_4 stage 2 (7.1): the popup off / on / ¬ replaces the "disable" button; `toggleable` starts off
+            _, outside, off, label, _ = _rangeControlState("textQuery", widgetName, optionWidget, pageMissing, True)
+            widgetFilter.outside = outside
+            if off:
                 localWidget.disabled = True
                 localWidget.css_classes = list(localWidget.css_classes) + ["ri-off"]    # Group 6c: no colour while off
                 widgetFilter.active = False
-                widgetToggle.js_on_change("active", CustomJS(args={"widget":localWidget, "filter":widgetFilter}, code="""
-                    widget.disabled = this.active
-                    widget.css_classes = this.active ? [...widget.css_classes.filter((c) => c !== "ri-off"), "ri-off"]
-                                                     : widget.css_classes.filter((c) => c !== "ri-off")
-                    filter.active = !this.active
-                    widget.properties.value.change.emit()
-                """))
-                localWidget = layoutColumn([localWidget, widgetToggle], sizing_mode=optionLocal.get("sizing_mode", "inherit"))
+            popup = _makeControlPopup(label, ("include", outside, off, label, True), widgetFilter, [localWidget],
+                                      widgetName, texts=_QUERY_TEXTS)
+            statsText = _statsText(widgetName) if controlCounts else None
+            localWidget = _listTitleRow(localWidget, popup, statsText)
             plotArray.append(localWidget)
             plotDict[widgetName] = localWidget
             if cds_used not in widgetDict:
                 widgetDict[cds_used] = {"widgetList":[]}
-            widgetDict[cds_used]["widgetList"].append({"widget": localWidget, "type": variables[0], "key": widgetName, "filter": widgetFilter})
+            widgetDict[cds_used]["widgetList"].append({"widget": localWidget, "type": variables[0], "key": widgetName, "filter": widgetFilter,
+                                                       "name": widgetName, "popup": popup, "stats": statsText})
             continue
         elif variables[0] == "text":
             optionWidget = {"title": variables[1][0]}
@@ -2279,6 +2381,12 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
     for fitSource, fitColumns in fitterColumns:
         _, _, memoized_columns, fit_sources = getOrMakeColumns(fitColumns, fitSource, cdsDict, paramDict, jsFunctionDict, memoized_columns, aliasDict, cdsFullGetter=getOrMakeCdsFull)
         sources.update(fit_sources)
+    # PHASE_5_4 iteration 2c (2C-12): a table with its own controls but no figure gets its tables made too (they are
+    # made when a figure or a histogram uses the table); its controls' filters read them. Before, the page build failed
+    # ("source doesn't have a value set").
+    for iName, widgets in widgetDict.items():
+        if iName in cdsDict and any("filter" in w for w in widgets.get("widgetList", [])):
+            getOrMakeCdsFull(cdsDict, paramDict, iName)
     histoList = []
     for cdsKey, cdsValue in cdsDict.items():
         # Ignore unused data sources
@@ -2362,6 +2470,8 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                                                                                             """)])
         cdsFull.columnDependencies = list(aliasArrayLocal)
 
+    tableIntersections = {}       # PHASE_5_4 stage 3: each table's intersection of its controls' filters
+    unattachedIntersections = []  # iteration 2c (2C-12): those no figure, histogram or drawn table uses
     for iName, iCds in cdsDict.items():
         if "cdsFull" not in iCds:
             continue
@@ -2384,11 +2494,23 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
         for iWidget in widgetList:
             if "filter" in iWidget:
                 field = iWidget["filter"].field
-                if memoized_columns[iName][field]["type"] in ["alias", "expr"]:
+                # iteration 2c (2C-12): a control's column on a table without figures is known only under its full name
+                # ("coll.vz"), not under the field its filter reads ("vz"): then it is a column of the table
+                memo = memoized_columns.get(iName, {}).get(field, {"type": "column"})
+                if memo["type"] in ["alias", "expr"]:
                     iWidget["filter"].source = cdsFull
                 else:
                     iWidget["filter"].source = cdsOrig    
                 intersectionFilter.filters.append(iWidget["filter"])
+        # PHASE_5_4 stage 4: the statistics count a table only when its intersection is part of the page (a figure or a
+        # histogram of the table uses it); else no model id would name it (found by the checks on a joined page)
+        # iteration 2c (2C-12): also a table with controls and no figure; its intersection is then made part of the page
+        # by the statistics model (its tags), so that the model finds it by its id
+        onPage = len(intersectionFilter.filters) > 0
+        if onPage:
+            tableIntersections[iName] = intersectionFilter
+            if not (histoList or cdsSel):
+                unattachedIntersections.append(intersectionFilter)
         if cdsSel is not None:
             for iFilter, iCdsSel in cdsSel.items():
                 filterNew = iCds.get("filters", {}).get(iFilter, None)
@@ -2451,18 +2573,79 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                             """))
                     else:
                         widgetValues.append("true")
+                iWidget["row"] = i            # PHASE_5_4 stage 3: the control's row, for its numbers
                 i += 1
-        selectionTableData={"type":widgetTypes, "cdsName":widgetNames, "field":widgetFields, "value":widgetValues, "active":widgetActive}
+        # PHASE_5_4 stage 3 (8.3): one row "all controls" per table with controls, after the controls' rows
+        controlColumn = [w.get("name") or w["filter"].field for widgets in widgetDict.values() for w in widgets["widgetList"]]
+        tableRows = {}
+        for iCds in widgetDict:
+            if iCds in tableIntersections:
+                tableRows[iCds] = i
+                i += 1
+                widgetTypes.append("all controls")
+                widgetNames.append(iCds if iCds is not None else "")
+                widgetFields.append("")
+                widgetValues.append("")
+                widgetActive.append("")
+                controlColumn.append("")
+        blank = [""] * len(widgetTypes)
+        selectionTableData={"type":widgetTypes, "cdsName":widgetNames, "field":widgetFields, "value":widgetValues, "active":widgetActive,
+                            "control": controlColumn, "state": list(blank), "missing": list(blank), "selected": list(blank),
+                            "rejected": list(blank), "only_here": list(blank)}
         selectionCDS.data = selectionTableData
     for i in selectionTables:
         i.source = selectionCDS
         i.view = CDSView()
+    _stats = _makeStatistics(widgetDict, tableIntersections, controlCounts, selectionCDS if selectionTables else None,
+                             tableRows if selectionTables else {}, selectionTables, plotDict, statisticsCheck)
+    if _stats is not None and unattachedIntersections:
+        _stats.tags = list(_stats.tags) + unattachedIntersections
     if isinstance(options['layout'], list) or isinstance(options['layout'], dict):
         pAll = processBokehLayoutArray(options['layout'], plotArray, plotDict)
     if options['doDraw']:
         show(pAll)
     # PHASE_5 Group 4 (R-4): the main table's model exists only if something on the page uses the main table
     return pAll, makeCdsSel(cdsDict, paramDict, cds_name), plotArray, colorMapperDict, cdsDict.get(None, {}).get("cdsOrig"), histoList, cdsHistoSummary, [], paramDict, aliasDict, plotDict
+
+
+def _makeStatistics(widgetDict, tableIntersections, controlCounts, tableSource, tableRows, selectionTables, plotDict,
+                    checkMode=None):
+    """PHASE_5_4 stage 3 (proposal v0.4, section 8): one RIStatistics model for the page, when anything shows the
+    numbers (the title rows and table lines with controlCounts, or a selection table); none otherwise - then nothing is
+    computed. Each table line is registered in plotDict under its name, for the tab's legend line."""
+    if not tableIntersections or not (controlCounts or tableSource is not None):
+        return None
+    from RootInteractive.InteractiveDrawing.bokeh.RIStatistics import RIStatistics
+    tables, controls = [], []
+    for iCds, widgets in widgetDict.items():
+        intersection = tableIntersections.get(iCds)
+        if intersection is None:
+            continue
+        t = len(tables)
+        tables.append((iCds, intersection))
+        for w in widgets["widgetList"]:
+            if w.get("filter") is not None and w["filter"] in intersection.filters:
+                controls.append((t, w))
+    names = ["main" if iCds is None else str(iCds) for iCds, _ in tables]
+    lines = [_tableLine(name) if controlCounts else None for name in names]
+    ident = lambda m: m.id if m is not None else ""
+    stats = RIStatistics(
+        table_names=names, intersections=[x.id for _, x in tables], table_lines=[ident(x) for x in lines],
+        all_rows=[tableRows.get(iCds, -1) for iCds, _ in tables],
+        control_names=[w.get("name") or w["filter"].field for _, w in controls], control_tables=[t for t, _ in controls],
+        filters=[w["filter"].id for _, w in controls], popups=[ident(w.get("popup")) for _, w in controls],
+        texts=[ident(w.get("stats")) for _, w in controls], table_rows=[w.get("row", -1) for _, w in controls],
+        table_source=ident(tableSource), only_here=tableSource is not None,
+        check_mode=checkMode or STATISTICS_CHECK_DEFAULT)
+    # the model is part of the page through every element that shows its numbers (any of them may be laid out alone);
+    # it holds only ids, so nothing else becomes reachable from these elements
+    for m in [x for x in lines if x is not None] + [w.get("stats") for _, w in controls if w.get("stats") is not None] \
+            + list(selectionTables):
+        m.tags = list(m.tags) + [stats]
+    for line in lines:
+        if line is not None:
+            plotDict[line.name] = line
+    return stats
 
 
 def addHisto2dGlyph(fig, histoHandle, marker, options):
@@ -2541,6 +2724,136 @@ def addHistogramGlyph(fig, histoHandle, marker, colorHisto, size, options):
     if tooltips is not None:
         fig.add_tools(HoverTool(renderers=[histoGlyphRenderer], tooltips=tooltips))
 
+_SIGMA_TYPES = ("sigma", "sigmaMed", "sigmaTM")
+_AUTOMATIC_TYPES = ("auto", "minmax", "unique") + _SIGMA_TYPES
+SPINNER_MIN_STEP = 1e-16          # Bokeh 3.3: Spinner.step is a Float in [1e-16, inf]
+
+
+def _isNumber(x) -> bool:
+    return isinstance(x, (int, float, np.integer, np.floating)) and not isinstance(x, (bool, np.bool_))
+
+
+def _padConstant(v: float):
+    """PHASE_5_4 6.7: the limits around a constant v: [v - 0.5, v + 0.5] when those differ; otherwise a padding of a
+    few float spacings, one-sided at the largest double."""
+    lo, hi = v - 0.5, v + 0.5
+    if lo != hi and math.isfinite(lo) and math.isfinite(hi):
+        return lo, hi
+    a = abs(v)
+    spacing = float(np.nextafter(a, np.inf) - a)
+    if not math.isfinite(spacing):               # at the largest double: the spacing below it
+        spacing = float(a - np.nextafter(a, 0.0))
+    d = 4 * spacing                              # the same distance on both sides, so that the midpoint is v
+    lo, hi = v - d, v + d
+    if not math.isfinite(hi):
+        lo, hi = v - 2 * d, v
+    if not math.isfinite(lo):
+        lo, hi = v, v + 2 * d
+    return lo, hi
+
+
+def sliderLimits(df, params: list, kind: str = "range", **kwargs):
+    """PHASE_5_4 6.7: (start, end, step, flag, centre) of a control on a column (centre: where a single slider
+    starts, the midpoint, or the value of a constant column): flag is "" for ordinary limits, "degenerate"
+    for a column without two distinct finite values (editing disabled), "browser" for a column whose values only the
+    browser knows (the page takes its finite limits at the first load). Every refusal is a ValueError naming the
+    control."""
+    options = {'type': 'auto', 'bins': 30, 'sigma': 4, 'limits': (0.05, 0.05)}
+    options.update(kwargs)
+    name = params[0]
+    who = f"{kind} control {name!r}"
+    t = options['type']
+    bins = options['bins']
+    if not (_isNumber(bins) and math.isfinite(bins) and float(bins).is_integer() and bins > 0):
+        raise ValueError(f"{who}: bins={bins!r} must be a positive integer")
+    sigma = options['sigma']
+    if not (_isNumber(sigma) and math.isfinite(sigma) and sigma > 0):
+        raise ValueError(f"{who}: sigma={sigma!r} must be a positive finite number")
+    if len(params) > 1:
+        t = "user"
+    if t == "sigmaTM":
+        try:
+            from scipy.stats import mstats
+            mstats.trimmed_mean(np.arange(100.0), limits=options['limits'])
+            mstats.trimmed_std(np.arange(100.0), limits=options['limits'])
+        except Exception as e:                                       # noqa: BLE001 - SciPy decides
+            raise ValueError(f"{who}: limits={options['limits']!r} are not accepted by SciPy: {e}") from None
+    if t == "user":
+        start, end = params[1], params[2]
+        if not (_isNumber(start) and _isNumber(end) and math.isfinite(start) and math.isfinite(end)):
+            raise ValueError(f"{who}: the explicit limits {start!r}, {end!r} must be finite numbers")
+        # PHASE_5_4 iteration 2b (register A1): NumPy numbers are made Python floats first; subtracted in their own
+        # type (int8 -128 .. 127) the difference overflowed into a reversed range or a negative step
+        start, end = float(start), float(end)
+        if start > end:
+            raise ValueError(f"{who}: the explicit limits {start!r}, {end!r} are reversed")
+        if len(params) > 3 and not (_isNumber(params[3]) and math.isfinite(params[3]) and params[3] > 0):
+            raise ValueError(f"{who}: the explicit step {params[3]!r} must be a positive finite number")
+        if df is not None and name in df and np.asarray(df[name]).dtype.kind not in "fiub":
+            raise ValueError(f"{who}: the column {name!r} is not numeric ({np.asarray(df[name]).dtype}); a range "
+                             f"control needs numbers, also with explicit limits")
+        if not math.isfinite(end - start):
+            raise ValueError(f"{who}: the explicit span {start!r} to {end!r} cannot be represented (it is wider than "
+                             f"the largest double)")
+        if start == end:
+            v = float(start)
+            start, end = _padConstant(v)
+            return start, end, (end - start) / bins, "degenerate", v
+        step = (end - start) / bins
+        if not step > 0:                      # a span of a few subnormal numbers: the smallest positive step
+            step = min(end - start, 5e-324)
+        return start, end, step, "", start / 2 + end / 2
+    if t not in _AUTOMATIC_TYPES:
+        raise ValueError(f"{who}: unknown type {t!r}; the automatic types are {list(_AUTOMATIC_TYPES)}")
+    if df is None or name not in df:
+        if t in _SIGMA_TYPES:
+            raise ValueError(f"{who}: the type {t!r} needs statistics that only Python computes, and the column "
+                             f"{name!r} is computed in the browser; give explicit limits")
+        return 0.0, 1.0, 1.0 / bins, "browser", 0.5
+    values = np.asarray(df[name])
+    if values.dtype.kind not in "fiub":
+        raise ValueError(f"{who}: the column {name!r} is not numeric ({values.dtype}); a range control needs numbers")
+    v = values.astype(np.float64)
+    fin = v[np.isfinite(v)]
+    if fin.size == 0:
+        return 0.0, 1.0, 1.0 / bins, "degenerate", 0.5
+    nUnique = None
+    if t in ("auto", "minmax", "unique"):
+        start, end = float(fin.min()), float(fin.max())
+        if t == "unique":
+            nUnique = np.unique(fin).size
+    else:
+        # computed around the median, so that a sum of large equal values cannot overflow
+        ordered = np.sort(fin)
+        half = ordered.size // 2
+        shift = float(ordered[half])
+        median = shift if ordered.size % 2 else float(ordered[half - 1]) / 2 + shift / 2   # cannot overflow
+        with np.errstate(over="ignore", invalid="ignore"):
+            rel = fin - shift
+        if t == "sigmaTM":
+            from scipy.stats import mstats
+            centre = mstats.trimmed_mean(rel, limits=options['limits'])
+            spread = mstats.trimmed_std(rel, limits=options['limits'])
+            if np.ma.is_masked(centre) or np.ma.is_masked(spread):
+                raise ValueError(f"{who}: the trim limits {options['limits']!r} leave no value of the column")
+            centre, spread = shift + float(centre), float(spread)
+        else:
+            centre = median if t == "sigmaMed" else shift + float(rel.mean())
+            spread = float(rel.std(ddof=1)) if fin.size > 1 else 0.0
+        start, end = centre - sigma * spread, centre + sigma * spread
+    if not (math.isfinite(start) and math.isfinite(end) and math.isfinite(end - start)):
+        raise ValueError(f"{who}: the span {start!r} to {end!r} cannot be represented (it is wider than the largest "
+                         f"double); give explicit limits")
+    if start == end:
+        v = start
+        start, end = _padConstant(v)
+        return start, end, (end - start) / bins, "degenerate", v
+    step = (end - start) / (nUnique - 1) if nUnique else (end - start) / bins
+    if not step > 0:
+        step = min(end - start, 5e-324) if end - start > 0 else 5e-324
+    return start, end, step, "", start / 2 + end / 2
+
+
 def makeBokehSliderWidget(df: pd.DataFrame, isRange: bool, params: list, paramDict: dict, **kwargs):
     options = {
         'type': 'auto',
@@ -2558,6 +2871,8 @@ def makeBokehSliderWidget(df: pd.DataFrame, isRange: bool, params: list, paramDi
     end = 0
     step = 0
     value=None
+    flag = ""
+    centre = None
     if options['callback'] == 'parameter':
         if options['type'] == 'user':
             start, end, step = params[1], params[2], params[3]
@@ -2565,7 +2880,7 @@ def makeBokehSliderWidget(df: pd.DataFrame, isRange: bool, params: list, paramDi
             param = paramDict[params[0]]
             start = param['range'][0]
             end = param['range'][1]
-            bins = options['bins']   
+            bins = options['bins']
             if 'bins' in param:
                 bins = param['bins']
             if 'step' in param:
@@ -2573,180 +2888,495 @@ def makeBokehSliderWidget(df: pd.DataFrame, isRange: bool, params: list, paramDi
             else:
                 step = (end - start) / bins
             value = paramDict[params[0]]["value"]
+        if isRange and start == end:
+            start -= 1
+            end += 1
     else:
-        if len(params) > 1:
-            options['type'] = "user"
-        start, end, step = makeSliderParameters(df, params, **options)
+        limitOptions = {k: options[k] for k in ("type", "bins", "sigma", "limits") if k in options}
+        start, end, step, flag, centre = sliderLimits(df, params, "range" if isRange else "slider", **limitOptions)
     if isRange:
-        if (start==end):
-            start-=1
-            end+=1
         if value is None:
             value = (start, end)
         slider = RangeSlider(title=title, start=start, end=end, step=step, value=value, name=name, sizing_mode="stretch_width")
     else:
         if value is None:
-            value = (start + end) * 0.5
+            value = centre if centre is not None else start / 2 + end / 2   # PHASE_5_4 6.7: the midpoint
         slider = Slider(title=title, start=start, end=end, step=step, value=value, name=name, sizing_mode="stretch_width")
+    if flag == "degenerate":
+        slider.disabled = True
+    slider._ri_limits_flag = flag
     return slider
 
 
 def makeSliderParameters(df: pd.DataFrame, params: list, **kwargs):
-    options = {
-        'type': 'auto',
-        'bins': 30,
-        'sigma': 4,
-        'limits': (0.05, 0.05),
-        'title': '',
-    }
-    options.update(kwargs)
-    name = params[0]
-    start = 0
-    end = 0
-    step = 0
-    #df[name].loc[ abs(df[name])==np.inf]=0
+    """start, end, step of a control (PHASE_5_4: see sliderLimits)."""
+    limitOptions = {k: kwargs[k] for k in ("type", "bins", "sigma", "limits") if k in kwargs}
+    start, end, step, _, _ = sliderLimits(df, params, kwargs.get("_kind", "range"), **limitOptions)
+    return start, end, step
+
+
+# ------------------------------------------------------------------ PHASE_5_4 stage 1: the control's popup (6.1 - 6.4)
+_POPUP_TEXTS = {"off": "off: all rows", "on": "inside the range", "¬": "outside the range",
+                "+∅": "inside the range, keep missing values", "−∅": "inside the range, remove missing values",
+                "¬+∅": "outside the range, keep missing values", "¬−∅": "outside the range, remove missing values",
+                "∅": "only the rows with missing values"}
+_LOSSY_ACTIONS = ("relative", "delta", "sqrt_scaling")
+# PHASE_5_4 stage 2 (7.1): the texts of the list controls' and the text query's popups
+_LIST_TEXTS = {"off": "off: all rows", "on": "the selected values", "¬": "all except the selected values",
+               "+∅": "the selected values, keep missing values", "−∅": "the selected values, remove missing values",
+               "¬+∅": "all except the selected values, keep missing values",
+               "¬−∅": "all except the selected values, remove missing values",
+               "∅": "only the rows with missing values"}
+_QUERY_TEXTS = {"off": "off: all rows", "on": "the rows where the query is true",
+                "¬": "the rows where the query is false (this includes rows where a missing value makes the query false)"}
+
+
+def _isMissingScalar(x) -> bool:
+    """PHASE_5_4 iteration 2c (2C-09): one value of a list, missing or not: None, pandas' NA and NaT, and a number that
+    is not finite (NaN, +inf, -inf), also inside a column of mixed values. Texts ("inf", "nan", "<NA>", "") are values."""
+    if x is None or x is pd.NA or x is pd.NaT:
+        return True
+    if isinstance(x, (float, np.floating)):
+        return not np.isfinite(x)
+    if isinstance(x, (str, bytes)):
+        return False
     try:
-        if df[name].dtype=="float":                    #if type is float and has inf print error message and replace
-            if (np.isinf(df[name])).sum()>0:
-                print(f"makeBokehSliderWidget() - Invalid column {name} with infinity")
-                raise
-    except:
-        pass
-    if options['type'] == 'user':
-        start, end = params[1], params[2]
-        if "bins" in options:
-            step = (end-start) / options["bins"]
-        else:
-            step = params[3]
-    elif df is not None and name in df and not _hasFiniteValue(df[name]):
-        # PHASE_5 group 6 (answer G5 a): a table without rows (or a column without a finite value) is a normal state
-        # of an analysis; the automatic slider gets the neutral range 0 to 1. Before, NumPy stopped the page build
-        # with "zero-size array to reduction operation minimum which has no identity".
-        start, end = 0, 1
-        step = (end - start) / options['bins']
-    elif (options['type'] == 'auto') or (options['type'] == 'minmax'):
-        if df is not None and name in df:
-            start = np.nanmin(df[name])
-            end = np.nanmax(df[name])
-        else:
-            start = 0
-            end = 1
-        step = (end - start) / options['bins']
-    elif (options['type'] == 'unique'):
-        start = np.nanmin(df[name])
-        end = np.nanmax(df[name])
-        nbins=df[name].unique().size-1
-        step = (end - start) / float(nbins)
-    elif options['type'] == 'sigma':
-        mean = df[name].mean()
-        sigma = df[name].std()
-        start = mean - options['sigma'] * sigma
-        end = mean + options['sigma'] * sigma
-        step = (end - start) / options['bins']
-    elif options['type'] == 'sigmaMed':
-        mean = df[name].median()
-        sigma = df[name].std()
-        start = mean - options['sigma'] * sigma
-        end = mean + options['sigma'] * sigma
-        step = (end - start) / options['bins']
-    elif options['type'] == 'sigmaTM':
-        mean = df[name].trimmed_mean(options['limits'])
-        sigma = df[name].trimmed_std(options['limits'])
-        start = mean - options['sigma'] * sigma
-        end = mean + options['sigma'] * sigma
-        step = (end - start) / options['bins']
-    return start, end, step    
+        return bool(pd.isna(x))
+    except (TypeError, ValueError):
+        return False
+
+
+def _listMissingMask(values) -> np.ndarray:
+    """PHASE_5_4 stage 2 (7.2): missing values of a list column, decided on the original values: a number that is not
+    finite (NaN, +inf, -inf); a text pandas calls missing (None, NaN). The texts "nan", "None", "inf", "" are values.
+    Iteration 2c (2C-09): in a column of mixed values too, a number that is not finite is missing (before, +-inf were
+    taken as choices there), and pandas' NA."""
+    a = np.asarray(values)
+    if a.dtype.kind == "f":
+        return ~np.isfinite(a)
+    if a.dtype.kind in "iub":
+        return np.zeros(len(a), dtype=bool)
+    miss = np.asarray(pd.isna(pd.Series(a, dtype=object)), dtype=bool)
+    numeric = np.fromiter((isinstance(x, (float, np.floating)) for x in a.tolist()), dtype=bool, count=len(a))
+    if numeric.any():
+        miss |= numeric & np.fromiter((_isMissingScalar(x) for x in a.tolist()), dtype=bool, count=len(a))
+    return miss
+
+
+def _numericListEncoding(a, miss, authorList, name=None):
+    """PHASE_5_4 iteration 3 (stage 2 item 8): _listEncoding of a column of numbers (integers or floats) with the same
+    result - the entries, codes and missing rows - found by sorting and binary search instead of one Python object per
+    row (1.6 s for a million float32 rows before). None when the column or the author's list is not one this path
+    reproduces exactly (booleans, objects, texts or very large integers in the list): the general path is used then."""
+    if a.ndim != 1 or a.dtype.kind not in "iuf":
+        return None
+    present = a[~miss]
+    # iteration 4 (GPT49 finding 3, Claude3 N1): an integer column with a value beyond 2^53 cannot be compared as float64
+    # (2^53 and 2^53 + 1 are the same float64): the general, exact path. Ordinary columns keep the fast path
+    if a.dtype.kind in "iu" and present.size and (int(present.max()) > 2 ** 53 or int(present.min()) < -(2 ** 53)):
+        return None
+    if authorList is None:
+        uniq, first = np.unique(present, return_index=True)
+        entries = list(present[first])           # of equal values (0.0 and -0.0) the first one seen
+        codes = np.full(len(a), -2, dtype=np.int32)
+        codes[~miss] = np.searchsorted(uniq, present).astype(np.int32)
+        codes[miss] = -1
+        return [str(e) for e in entries], codes, miss
+    entries, keys, index = [], [], []
+    for e in dict.fromkeys(authorList):
+        if _isMissingScalar(e):             # logged by the general path's rule, below
+            continue
+        if isinstance(e, (bool, np.bool_)) or not isinstance(e, (int, float, np.integer, np.floating)):
+            if isinstance(e, (str, bytes)):          # a text is never equal to a number: no match, kept as an entry
+                entries.append(e)
+                continue
+            return None
+        if isinstance(e, (int, np.integer)) and abs(int(e)) > 2 ** 53:
+            return None
+        entries.append(e)
+        keys.append(float(e))
+        index.append(len(entries) - 1)
+    # the same texts rule as the general path: two entries shown alike are refused there
+    if len({str(e) for e in entries}) != len(entries):
+        return None
+    dropped = [e for e in authorList if _isMissingScalar(e)]
+    if dropped:
+        logging.getLogger(__name__).info("list control on column %r: %r in the author's list are missing values, "
+                                         "not entries; their rows are selected by the popup's states", name, dropped)
+    codes = np.full(len(a), -2, dtype=np.int32)
+    if keys:
+        k = np.asarray(keys, dtype=np.float64)
+        order = np.argsort(k, kind="stable")
+        k, idx = k[order], np.asarray(index, dtype=np.int32)[order]
+        v = present.astype(np.float64)
+        pos = np.clip(np.searchsorted(k, v), 0, len(k) - 1)
+        hit = k[pos] == v
+        sub = np.full(v.size, -2, dtype=np.int32)
+        sub[hit] = idx[pos[hit]]
+        codes[~miss] = sub
+    codes[miss] = -1
+    return [str(e) for e in entries], codes, miss
+
+
+def _listEncoding(values, authorList=None):
+    """PHASE_5_4 stage 2 (7.2): (labels, codes, missingMask) of a list control: the entries are the distinct
+    non-missing values (sorted), or the author's list; each row's code is its entry's index, -1 for a missing value,
+    -2 for a value outside the author's list."""
+    a = np.asarray(values)
+    miss = _listMissingMask(a)
+    fast = _numericListEncoding(a, miss, authorList, getattr(values, "name", None))
+    if fast is not None:            # iteration 3 (stage 2 item 8): numbers without a Python object per row
+        return fast
+    if authorList is None:
+        present = pd.unique(a[~miss])
+        try:
+            entries = sorted(present)
+        except TypeError:                       # mixed types: by their text
+            entries = sorted(present, key=str)
+    else:
+        # PHASE_5_4 iteration 2b (stage 2 item 6): a missing value in the author's list (None, NaN, +-inf) is no entry:
+        # its rows are the missing rows of the popup's states, never a choice; the texts 'inf', 'nan', 'None', '' stay
+        def _isMissingEntry(e):       # iteration 2c (2C-09): pandas' NA too (it became a choice "<NA>")
+            return _isMissingScalar(e)
+        dropped = [e for e in authorList if _isMissingEntry(e)]
+        if dropped:
+            logging.getLogger(__name__).info("list control on column %r: %r in the author's list are missing values, "
+                                             "not entries; their rows are selected by the popup's states",
+                                             getattr(values, "name", None), dropped)
+        entries = [e for e in dict.fromkeys(authorList) if not _isMissingEntry(e)]
+    # PHASE_5_4 iteration 2b (stage 2 item 3): an entry is chosen by its text; two different values with the same text
+    # (the number 1 and the text '1') could not be told apart: refused by name
+    texts = {}
+    for e in entries:
+        t = str(e)
+        if t in texts and texts[t] is not e and type(texts[t]) is not type(e):
+            raise ValueError(f"list control on column {getattr(values, 'name', None)!r}: the values {texts[t]!r} and "
+                             f"{e!r} are both shown as {t!r} and cannot be told apart; give one list of one type")
+        texts[t] = e
+    codes = np.full(len(a), -2, dtype=np.int32)
+    if len(entries):
+        # iteration 4: numpy's integer scalars compared with Python integers can go through float64 (np.uint64(2^53)
+        # equals 2^53 + 1): the entries are matched as Python integers, exactly; their texts are unchanged
+        keys = [int(e) if isinstance(e, np.integer) else e for e in entries]
+        pos = pd.Index(keys, dtype=object).get_indexer(pd.Index(a.tolist(), dtype=object))
+        codes[pos >= 0] = pos[pos >= 0]
+    codes[miss] = -1
+    return [str(e) for e in entries], codes, miss
+
+
+def _provenWithoutMissing(df, name, columnType, arrayCompression) -> bool:
+    """PHASE_5_4 6.1 (P-D2 a): True when Python proves the column has no missing value: an integer column, or a float
+    column whose values are all finite; not compressed lossily and not computed in the browser."""
+    if df is None or columnType not in ("column", "server_derived_column") or name not in df:
+        return False
+    values = np.asarray(df[name])
+    if values.dtype.kind in "iub":
+        proven = True
+    elif values.dtype.kind == "f":
+        proven = bool(np.isfinite(values).all())
+    else:
+        return False
+    for pattern, actions in (arrayCompression or []):
+        if re.match(pattern, name):
+            return proven and not any(isinstance(a, (tuple, list)) and a and a[0] in _LOSSY_ACTIONS for a in actions)
+    return proven
+
+
+def _rangeControlState(kind, name, optionWidget, pageMissing, proven):
+    """(missing, outside, off, label) of a range control at the start (6.4): toggleable first, then missing="only",
+    then outside, then missing; the options validated by name."""
+    who = f"{kind} control {name!r}"
+    if "missing" in optionWidget and optionWidget["missing"] is None:
+        raise ValueError(f"{who}: missing=None is not one of 'include', 'reject', 'only'; leave the option out to "
+                         f"take the page's default")
+    missing = optionWidget.get("missing", None)
+    if missing is not None and missing not in ("include", "reject", "only"):
+        raise ValueError(f"{who}: missing={missing!r} is not one of 'include', 'reject', 'only'")
+    outside = optionWidget.get("outside", False)
+    if not isinstance(outside, (bool, np.bool_)):
+        raise ValueError(f"{who}: outside={outside!r} must be True or False")
+    if missing == "only" and proven:
+        raise ValueError(f"{who}: missing='only' would keep no row: Python proves the column {name!r} has no "
+                         f"missing value")
+    if missing is None:
+        missing = pageMissing
+    off = "toggleable" in optionWidget
+    if proven:
+        label = "¬" if outside else "on"
+    elif missing == "only":
+        label = "∅"
+    else:
+        label = ("¬" if outside else "") + ("+∅" if missing == "include" else "−∅")
+    return missing, bool(outside), off, "off" if off else label, proven
+
+
+def _browserLimits(widgetFilter, display, kind, optionWidget, fromData: bool = True) -> None:
+    """PHASE_5_4 6.7 (review H01, H02): a control on a column computed in the browser takes its limits there, with the
+    same automatic type and bins as Python would use. Iteration 3 (R04): every range filter knows its editors, so that
+    a change of its column in the page gives them the new column's limits; only a browser column (`fromData`) takes
+    its limits there at the first load and follows its revisions."""
+    if not fromData:
+        widgetFilter.update(display=list(display), display_kind=kind)
+        return
+    widgetFilter.update(limits_from_data=True, display=list(display), display_kind=kind,
+                        bins=optionWidget.get("bins", 30), limits_type=optionWidget.get("type", "auto"))
+
+
+def _filterState(popupState) -> dict:
+    if popupState is None:
+        return {}
+    return {"missing": popupState[0], "outside": popupState[1]}
+
+
+_POPUP_JS = """
+const v = this.item
+// the text query's field shows no colour while off (PHASE_5 Group 6c, class ri-off); other editors keep their classes
+const offClass = (w, off) => { if (w.type === 'TextAreaInput')
+  w.css_classes = off ? [...w.css_classes.filter(c => c !== 'ri-off'), 'ri-off'] : w.css_classes.filter(c => c !== 'ri-off') }
+if (v === 'off') {
+  for (const w of widgets) { w.disabled = true; offClass(w, true) }
+  popup.label = 'off'
+  filter.active = false
+  return
+}
+let missing = filter.missing, outside = filter.outside
+if (v === 'on') outside = false
+else if (v === '¬') outside = true
+else if (v === '∅') missing = 'only'
+else { outside = v.startsWith('¬'); missing = v.endsWith('+∅') ? 'include' : 'reject' }
+for (const w of widgets) { w.disabled = !!filter.degenerate; offClass(w, false) }   // the data decide, as last seen
+popup.label = v
+filter.setv('missing' in filter.properties ? {active: true, missing, outside} : {active: true, outside})
+"""
+
+
+# the button keeps the longest state '¬−∅' whole in 40 px: a small caret (Bokeh's takes 18 px) and 2 px of padding
+_POPUP_CSS = (":host{--font-size:10px} .bk-btn{font-size:10px;line-height:12px;height:16px;padding:0 2px;min-width:0;"
+              "white-space:nowrap} .bk-caret{margin:0 0 0 2px;border-top-width:3px;border-left-width:3px;"
+              "border-right-width:3px}"
+              " .bk-menu{min-width:max-content;left:auto;right:0;font-size:12px} .bk-menu>*{white-space:nowrap}"
+              " .bk-menu>.bk-active{background-color:#e6e6e6}")
+# PHASE_5_4 stage 1b v0.2 (review H07, the lighter control): the slider keeps its own title line, which Bokeh updates
+# in place when the value moves (no extra text element to draw again); the title stops with an ellipsis 44 px before
+# the right edge, where the popup button lies over the same line
+_SLIDER_TITLE_CSS = (".bk-slider-title{display:block;margin-right:44px;white-space:nowrap;overflow:hidden;"
+                     "text-overflow:ellipsis}")
+# the button lies over the slider's title line, so it is drawn above the slider (the slider comes after it); while its
+# menu is open the button rises above every other control (PopupButton.ts)
+_POPUP_OVER_CSS = ":host{z-index:1}"
+# the spinner pair's titles min(..) and max(..) shorten the same way instead of running into each other
+_SPINNER_TITLE_CSS = (":host{min-width:0} .bk-input-group{min-width:0;max-width:100%} label{display:block;max-width:100%;"
+                      "min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}")
+LEGEND_TEXT = "∅ = missing (NaN, ±inf; no value in text) · +∅ kept · −∅ removed · ∅ only · ¬ outside / all except"
+
+# PHASE_5_4 stage 4: the self-consistency checks of the statistics (RIStatistics.ts explains them). "basic" reuses what
+# the statistics compute anyway and is on in every page; "full" counts everything again (debugging; the test harness
+# sets STATISTICS_CHECK_DEFAULT to "full" for the pages built by the tests, except the speed tests); "off" checks nothing.
+# A page chooses with its option statisticsCheck; in a browser, RI_STATISTICS_CHECK = "full" in the console overrides.
+STATISTICS_CHECK_MODES = ("off", "basic", "full")
+STATISTICS_CHECK_DEFAULT = "basic"
+
+# PHASE_5_4 stage 3 (8.3): a control's numbers "sel 812k ∅3.1k" on its title row, at the left of the popup button,
+# in a box of fixed width (the longest text, "sel 999k ∅999k", fits whole); the title stops before them
+_STATS_WIDTH = 84
+_STATS_CSS = (":host{font-size:10px;line-height:16px;white-space:nowrap;text-align:right;color:#444;"
+              "pointer-events:none;z-index:1;overflow:hidden}")
+_STATS_TITLE_MARGIN = 44 + _STATS_WIDTH + 10
+_TABLE_LINE_CSS = ":host{line-height:16px;font-size:12px;white-space:nowrap;font-weight:bold}"
+
+
+def _statsText(name):
+    from RootInteractive.InteractiveDrawing.bokeh.StatsText import StatsText
+    return StatsText(text="", name=f"ri_stats:{name}", render_as_text=True, width=_STATS_WIDTH, height=16,
+                     sizing_mode="fixed", stylesheets=[InlineStyleSheet(css=_STATS_CSS)])
+
+
+def _tableLine(table):
+    from RootInteractive.InteractiveDrawing.bokeh.StatsText import StatsText
+    return StatsText(text="", name=f"ri_table_line:{table}", render_as_text=True, margin=(2, 10, 0, 5),
+                     stylesheets=[InlineStyleSheet(css=_TABLE_LINE_CSS)])
+
+
+def _titleRow(kind, field, optionWidget, widgets, popup, body, stats=None):
+    """PHASE_5_4 6.2 (the compact title row the Architect chose, 2026-12-13): the control's title on one row with the
+    popup button at its right; the slider or the spinner pair below. Stage 1b v0.2 (review H07): the slider's own
+    title line is that row (Bokeh writes the value into it in place), and the button lies over its right end; per
+    control one column and the button are added to the slider, no text element and no row."""
+    if kind == "spinnerRange":
+        # the spinner pair keeps its two titles, min(..) and max(..); the button sits at the right of their title line
+        popup.margin = (5, 5, 0, 0)
+        for w in widgets:
+            w.stylesheets = list(w.stylesheets) + [InlineStyleSheet(css=_SPINNER_TITLE_CSS)]
+        if stats is not None:            # stage 3: the numbers between the spinners and the button
+            stats.margin = (5, 5, 0, 0)
+        return row(list(widgets) + ([stats] if stats is not None else []) + [popup], sizing_mode="stretch_width")
+    w = widgets[0]
+    w.stylesheets = list(w.stylesheets) + [InlineStyleSheet(css=_SLIDER_TITLE_CSS)]
+    if stats is not None:
+        w.stylesheets = list(w.stylesheets) + [InlineStyleSheet(css=f".bk-slider-title{{margin-right:{_STATS_TITLE_MARGIN}px}}")]
+    # the column takes the slider's outer margin of 5 px above and below, so that it is exactly as tall as the slider
+    # was alone; the button (Bokeh draws a dropdown positioned, so above the slider that follows it) takes no height
+    w.margin = (0, 5, 0, 5)
+    popup.align = "end"
+    popup.margin = (0, 5, -16, 0)
+    popup.stylesheets = list(popup.stylesheets) + [InlineStyleSheet(css=_POPUP_OVER_CSS)]
+    return column(_withStats(stats, [popup, body]), sizing_mode="stretch_width", margin=(5, 0, 5, 0))
+
+
+def _withStats(stats, children):
+    """PHASE_5_4 stage 3 (8.3): the numbers lie over the title line as the button does, at its left; no height."""
+    if stats is None:
+        return children
+    stats.align = "end"
+    stats.margin = (0, 50, -16, 0)
+    return [stats] + children
+
+
+# PHASE_5_4 stage 2 (7.1): a list editor's title stops before the popup button that lies over its right end
+_LIST_TITLE_CSS = ("label{display:block;margin-right:44px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}")
+
+
+def _listTitleRow(widget, popup, stats=None):
+    """PHASE_5_4 stage 2 (7.1): as _titleRow for a slider: the popup button lies over the right end of the editor's
+    title line (the text query has none: over the top right corner of its field), so the control is no taller."""
+    if isinstance(widget, TextAreaInput):
+        # the text query's field: in a row with the button, so that it fills the height of its row of controls as it
+        # did alone, and grows when its reason line is shown (PHASE_5 Group 6c); the button, after it, lies over its
+        # top right corner (a negative left margin as wide as the button)
+        popup.align = "start"
+        popup.margin = (5, 5, 0, -45)
+        if stats is not None:            # stage 3: the numbers at the right of the field, after the button
+            stats.margin = (5, 5, 0, 0)
+        return row([widget, popup] + ([stats] if stats is not None else []), sizing_mode=widget.sizing_mode or "stretch_width")
+    widget.stylesheets = list(widget.stylesheets) + [InlineStyleSheet(css=_LIST_TITLE_CSS)]
+    if stats is not None:
+        widget.stylesheets = list(widget.stylesheets) + [InlineStyleSheet(css=f"label{{margin-right:{_STATS_TITLE_MARGIN}px}}")]
+    widget.margin = (0, 5, 0, 5)
+    popup.align = "end"
+    popup.margin = (0, 5, -16, 0)
+    popup.stylesheets = list(popup.stylesheets) + [InlineStyleSheet(css=_POPUP_OVER_CSS)]
+    return column(_withStats(stats, [popup, widget]), sizing_mode="stretch_width", margin=(5, 0, 5, 0))
+
+
+def _makeControlPopup(label, popupState, widgetFilter, widgets, name="", texts=None):
+    from RootInteractive.InteractiveDrawing.bokeh.PopupButton import PopupButton
+    texts = texts or _POPUP_TEXTS
+    values = ["off", "on", "¬"] if popupState[4] else ["off", "+∅", "−∅", "¬+∅", "¬−∅", "∅"]
+    popup = PopupButton(label=label, menu=[(texts[v], v) for v in values], width=40, height=16,
+                        sizing_mode="fixed", align="start", margin=(0, 5, 0, 0), name=f"popup:{name}",
+                        stylesheets=[InlineStyleSheet(css=_POPUP_CSS)])
+    popup.js_on_event("menu_item_click", CustomJS(args={"filter": widgetFilter, "widgets": list(widgets), "popup": popup},
+                                                  code=_POPUP_JS))
+    return popup
+
+
+_SPINNER_JS = """
+const v = this.value, r = filter.range
+if (v == null || !((v - v) === 0)) {           // not a finite number: keep the previous value
+  if (this.value !== r[index]) this.value = r[index]
+  return
+}
+const lo = index === 0 ? v : r[0], hi = index === 0 ? r[1] : v
+if (lo === r[0] && hi === r[1]) return
+const s = (hi - lo) * relative_step
+if (s > 0 && isFinite(s)) { this.step = Math.max(s, 1e-16); other.step = Math.max(s, 1e-16) }   // else the last positive step
+const crossed = lo > hi
+for (const w of [this, other]) {
+  const c = (w.css_classes || []).filter(x => x !== 'ri-problem')
+  w.css_classes = crossed ? [...c, 'ri-problem'] : c
+}
+filter.range = [lo, hi]
+"""
+
+
+def _listColumnName(column: str, authorList) -> str:
+    """PHASE_5_4 stage 2 (7.2): the derived code column of a list control: one per column and list of choices (a
+    `select` and a `multiSelect` on one column share it, with the same codes); another list gets another name."""
+    if authorList is None:
+        return column + ".factor()"
+    import hashlib
+    # PHASE_5_4 iteration 2b (stage 2 item 3): the type of each choice is part of the key: [1] and ['1'] select other
+    # rows and must not share (and overwrite) one column
+    key = hashlib.sha1(repr([(type(x).__name__, str(x)) for x in authorList]).encode()).hexdigest()[:8]
+    return f"{column}.factor({key})"
 
 
 def makeBokehSelectWidget(df: pd.DataFrame, params: list, paramDict: dict, default=None, **kwargs):
     options = {'size': 10}
     options.update(kwargs)
-    # optionsPlot = []
     if options['callback'] == 'parameter':
-        optionsPlot = paramDict[params[0]]["options"]
-    else:
-        if len(params) > 1:
-            dfCategorical = df[params[0]].astype(pd.CategoricalDtype(ordered=True, categories=params[1:]))
+        optionsPlot = [str(i) for i in paramDict[params[0]]["options"]]
+        if isinstance(default, int):
+            if not 0 <= default < len(optionsPlot):
+                raise IndexError("Default value out of range for select widget.")
+            value = optionsPlot[default]
+        elif default is None:
+            value = str(paramDict[params[0]]["value"])
         else:
-            dfCategorical = df[params[0]]
-        if IS_PANDAS_1:
-            codes, optionsPlot = pd.factorize(dfCategorical, sort=True, na_sentinel=None)
-        else:
-            codes, optionsPlot = pd.factorize(dfCategorical, sort=True, use_na_sentinel=False)
-        optionsPlot = optionsPlot.dropna().to_list()
-    optionsPlot = [str(i) for i in optionsPlot]
-    default_value = 0
+            value = optionsPlot[optionsPlot.index(str(default))]
+        return Select(title=params[0], value=value, options=optionsPlot, sizing_mode="stretch_width"), None, None
+    # PHASE_5_4 stage 2 (7.2): the entries and codes from the original values; missing values are no entry
+    name = options.get("name", params[0])
+    authorList = list(params[1:]) if len(params) > 1 else None
+    labels, codes, miss = _listEncoding(df[params[0]], authorList)
+    onlyMissing = False
     if isinstance(default, int):
-        if 0 <= default < len(optionsPlot):
-            default_value = default
-        else:
-            raise IndexError("Default value out of range for select widget.")
-    elif default is None and options['callback'] == 'parameter':
-        default_value = optionsPlot.index(str(paramDict[params[0]]["value"]))
+        if not 0 <= default < len(labels):
+            raise IndexError(f"select control {name!r}: default={default} is out of the range of its "
+                             f"{len(labels)} entries")
+        value = labels[default]
     elif default is None:
-        default_value = 0
+        # PHASE_5_4 iteration 2b (stage 2 item 4): with the author's list, the first entry that the column holds (as
+        # before stage 2b); the first entry when none is present
+        present = [k for k in range(len(labels)) if (codes == k).any()] if authorList is not None else []
+        value = labels[present[0]] if present else (labels[0] if labels else "")
+    elif str(default) in labels:
+        value = str(default)
+    elif str(default) == "nan" and miss.any():
+        # the old pseudo-entry "nan" (the missing values): the control starts at "only the missing rows"
+        logging.getLogger(__name__).info("select control %r: default='nan' is translated to the state '∅' (only "
+                                         "the rows with missing values)", name)
+        value, onlyMissing = "", True
     else:
-        default_value = optionsPlot.index(str(default))
-    widget_local = Select(title=params[0], value=optionsPlot[default_value], options=optionsPlot, sizing_mode="stretch_width")
-    filterLocal = None
-    newColumn = None
-    js_callback_code="""
-        target.selected = [this.value]
-        target.change.emit()
-    """
-    if options['callback'] == 'parameter':
-        return widget_local, filterLocal, newColumn
-
-    mapping = {}
-    for i, val in enumerate(optionsPlot):
-        mapping[val] = i
-    filterLocal = MultiSelectFilter(selected=[optionsPlot[default_value]], field=params[0]+".factor()", how="whitelist", mapping=mapping)
-    widget_local.js_on_change("value", CustomJS(args={"target":filterLocal}, code=js_callback_code))
-    newColumn = {"name": params[0]+".factor()", "type": "server_derived_column", "value": codes.astype(np.int32)}
+        raise ValueError(f"select control {name!r}: default={default!r} is not one of its entries {labels[:10]}")
+    widget_local = Select(title=params[0], value=value, options=labels, sizing_mode="stretch_width")
+    mapping = {label: i for i, label in enumerate(labels)}
+    field = _listColumnName(params[0], authorList)
+    # PHASE_5_4 iteration 2b (stage 2 item 1): the empty text "" is an entry like any other; a select selects nothing
+    # only when its value is not one of its entries (a column without entries, or the old "nan" default)
+    filterLocal = MultiSelectFilter(selected=[value] if value in mapping else [], field=field, how="whitelist",
+                                    mapping=mapping, missing_code=-1)
+    filterLocal._ri_only_missing = onlyMissing
+    widget_local.js_on_change("value", CustomJS(args={"target": filterLocal}, code="""
+        const m = target.mapping
+        const known = m instanceof Map ? m.has(this.value) : Object.prototype.hasOwnProperty.call(m, this.value)
+        target.selected = known ? [this.value] : []
+    """))
+    newColumn = {"name": field, "type": "server_derived_column", "value": codes}
     return widget_local, filterLocal, newColumn
 
 
 def makeBokehMultiSelectWidget(df: pd.DataFrame, params: list, paramDict: dict, **kwargs):
-    # print("makeBokehMultiSelectWidget",params,kwargs)
     options = {'size': 4}
     options.update(kwargs)
-    # optionsPlot = []
     if options['callback'] == 'parameter':
         optionsPlot = [str(i) for i in paramDict[params[0]]["options"]]
         optionsSelected = [str(i) for i in paramDict[params[0]]["value"]]
-    else:
-        if len(params) > 1:
-            dfCategorical = df[params[0]].astype(pd.CategoricalDtype(ordered=True, categories=params[1:]))
-        else:
-            dfCategorical = df[params[0]]
-        if IS_PANDAS_1:
-            codes, optionsPlot = pd.factorize(dfCategorical, sort=True, na_sentinel=None)
-        else:
-            codes, optionsPlot = pd.factorize(dfCategorical, sort=True, use_na_sentinel=False)
-        optionsPlot = optionsPlot.to_list()
-        for i, val in enumerate(optionsPlot):
-            optionsPlot[i] = str(val)
-        optionsSelected = optionsPlot
-    widget_local = MultiSelect(title=params[0], value=optionsSelected, options=optionsPlot, size=options['size'], sizing_mode="stretch_width")
-    if options['callback'] == 'parameter':
+        widget_local = MultiSelect(title=params[0], value=optionsSelected, options=optionsPlot, size=options['size'],
+                                   sizing_mode="stretch_width")
         return widget_local, None, None
-    filterLocal = None
-    newColumn = None
-    if len(optionsPlot) < 31:
-        mapping = {}
-        for i, val in enumerate(optionsPlot):
-            mapping[val] = 2**i
-        # print(optionsPlot)
-        filterLocal = MultiSelectFilter(selected=optionsPlot, field=params[0]+".factor()", how="any", mapping=mapping)
-        widget_local.js_link("value", filterLocal, "selected")
-        newColumn = {"name": params[0]+".factor()", "type": "server_derived_column", "value": (2**codes).astype(np.int32)}
-    else:
-        mapping = {}
-        for i, val in enumerate(optionsPlot):
-            mapping[val] = i
-        filterLocal = MultiSelectFilter(selected=optionsPlot, field=params[0]+".factor()", how="whitelist", mapping=mapping)
-        widget_local.js_link("value", filterLocal, "selected")
-        newColumn = {"name": params[0]+".factor()", "type": "server_derived_column", "value": codes.astype(np.int32)}
+    # PHASE_5_4 stage 2 (7.2): one encoding for every list (codes; -1 missing, -2 off the author's list), read by a
+    # whitelist through a lookup table: no synthetic "nan" entry, and a select on the same column shares the codes
+    authorList = list(params[1:]) if len(params) > 1 else None
+    labels, codes, _ = _listEncoding(df[params[0]], authorList)
+    widget_local = MultiSelect(title=params[0], value=list(labels), options=labels, size=options['size'],
+                               sizing_mode="stretch_width")
+    field = _listColumnName(params[0], authorList)
+    mapping = {label: i for i, label in enumerate(labels)}
+    filterLocal = MultiSelectFilter(selected=list(labels), field=field, how="whitelist", mapping=mapping,
+                                    missing_code=-1)
+    widget_local.js_link("value", filterLocal, "selected")
+    newColumn = {"name": field, "type": "server_derived_column", "value": codes}
     return widget_local, filterLocal, newColumn
 
 

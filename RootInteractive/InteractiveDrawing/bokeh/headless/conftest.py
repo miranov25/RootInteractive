@@ -138,11 +138,34 @@ def pytest_configure(config):
     # v0.1): every page build of the run reuses one compilation per unchanged file. RI_COMPILE_CACHE=0 turns it off.
     from .engine import compile_cache
     compile_cache.install()
+    # PHASE_5_4 stage 4: every page a test builds runs the full self-consistency checks of its statistics; a problem
+    # fails the test (engine/runner.py, invariant 3). The speed tests keep the shipped default (pytest_runtest_setup).
+    from RootInteractive.InteractiveDrawing.bokeh import bokehTools
+    bokehTools.STATISTICS_CHECK_DEFAULT = "full"
     if not hasattr(config, "workerinput"):
         os.environ["RI_HEADLESS_SESSION"] = os.environ.get("RI_HEADLESS_TEST_SESSION_ID") or uuid.uuid4().hex
     # backend selectors (4.2c-2b v0.2; kept as the approved specification says — their future is a later consensus)
     config.addinivalue_line("markers", "node_backend: runs the Node model harness (set by the headless conftest)")
     config.addinivalue_line("markers", "browser_backend: runs Chromium (set by the headless conftest)")
+
+
+# PHASE_5_4 stage 4 (the stage 3 review, section 5): speed is measured with the checks a page ships with ("basic"),
+# never with the full debug checks
+_SHIPPED_CHECK_FILES = ("test_headless_phase5_4_speed.py", "test_headless_phase5_4_speed_gate.py",
+                        "test_headless_benchmark_interaction.py", "test_headless_benchmark_logic.py")
+
+
+# the fault-injection tests put known defects of the intersection back (B1 and others) on purpose, and check that their
+# own assertions see them; with the checks on, the checks would see the defect first (they do: identities [1] and [4])
+# and these tests could not measure their assertions any more
+_NO_CHECK_FILES = ("test_headless_node_faults.py", "test_headless_node_families.py", "test_headless_faults.py")
+
+
+def pytest_runtest_setup(item):
+    # before the test's fixtures (also a page built by a module-scoped fixture of a speed test gets "basic")
+    from RootInteractive.InteractiveDrawing.bokeh import bokehTools
+    name = Path(str(item.fspath)).name
+    bokehTools.STATISTICS_CHECK_DEFAULT = "basic" if name in _SHIPPED_CHECK_FILES else "off" if name in _NO_CHECK_FILES else "full"
 
 
 def _out_root() -> Path:

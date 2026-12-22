@@ -12,7 +12,9 @@ The rule the page must follow (the Architect, 2026-11-16):
     negative track, each with its collision; a cascade needs its V0 and its bachelor track with its collision;
   * the Tracks tab cuts every track, in whatever role; the Pos tab cuts only the positive track of a V0, the Neg
     tab only the negative one;
-  * a row without a parent is hidden while a mask of that parent is ON, and shown when it is OFF;
+  * a row without a parent is hidden while a mask of that parent is ON, and shown when it is OFF; PHASE_5_4 changes
+    this (decision 3 of 2026-12-13, the default +∅ kept on joins pages too): the parent's columns of such a row are
+    missing, and a range control keeps a missing value, so the row is shown also while the masks are ON;
   * nothing acts upwards (a cut on tracks does not hide collisions).
 
 The references:
@@ -82,18 +84,21 @@ def _selected(raw, cuts=None, off=()):
                 if its_tab == tab and name not in off]
 
     def own(tab):
-        """The mask of the tab on its own table: the AND of its cuts. A missing value (NaN) fails a cut that is ON."""
+        """The mask of the tab on its own table: the AND of its cuts. A missing value (NaN, ±inf) passes a cut that is ON:
+        the default +∅ (PHASE_5_4, decision 3 of 2026-12-13; before: it failed the cut)."""
         mask = np.ones(len(next(iter(own_columns[tab].values()))), dtype=bool)
         for col, low, high in active(tab):
             x = np.asarray(own_columns[tab][col], dtype=float)
             with np.errstate(invalid="ignore"):
-                mask &= (x >= low) & (x <= high)
+                mask &= ((x >= low) & (x <= high)) | ~np.isfinite(x)
         return mask
 
     def through(parent_selected, pointers, masks_on):
-        """A child row passes if its parent is selected. Without a parent (-1): only if no mask of the parent is ON."""
+        """A child row passes if its parent is selected. Without a parent (-1): always - its parent's columns are missing,
+        and the default +∅ keeps a missing value (PHASE_5_4, decision 3 of 2026-12-13; before: only if no mask of the
+        parent was ON)."""
         pointers = np.asarray(pointers, dtype=np.int64)
-        out = np.full(len(pointers), not masks_on)
+        out = np.full(len(pointers), True)
         has = pointers >= 0
         out[has] = parent_selected[pointers[has]]
         return out
@@ -108,6 +113,18 @@ def _selected(raw, cuts=None, off=()):
     v0_on = on["V0s"] or track_on or on["Pos"] or on["Neg"]
     cascade = own("Cascades") & through(v0, ca["v0Idx"], v0_on) & through(track, ca["bachelorTrackIdx"], track_on)
     return {"Collisions": collisions, "TrkJ": track, "V0J": v0, "CascJ": cascade}
+
+
+def _orphans(raw):
+    """The rows without a parent, or with one missing further up (a track without a collision, a V0 without one of its
+    tracks or with such a track, a cascade without its V0 or bachelor or with such a V0 or bachelor). Before PHASE_5_4
+    they were exactly the rows hidden at load; with the default +∅ they are shown."""
+    t, v, ca = (raw[k] for k in ("tracks", "v0s", "cascades"))
+    ok = lambda idx, parent_ok: (np.asarray(idx, np.int64) >= 0) & parent_ok[np.maximum(np.asarray(idx, np.int64), 0)]
+    track = np.asarray(t["collisionIdx"], np.int64) >= 0
+    v0 = ok(v["posTrackIdx"], track) & ok(v["negTrackIdx"], track)
+    cascade = ok(ca["v0Idx"], v0) & ok(ca["bachelorTrackIdx"], track)
+    return {"Collisions": np.zeros(len(raw["collisions"]), bool), "TrkJ": ~track, "V0J": ~v0, "CascJ": ~cascade}
 
 
 # ============================================================================================ driving and reading the page
@@ -327,20 +344,21 @@ def test_node_the_switches_of_a_table_and_of_a_slider(node_session, tmp_path, ph
 
 
 @pytest.mark.node_joins
-def test_node_rows_without_a_parent_are_hidden_while_a_mask_of_the_parent_is_on(node_session, tmp_path):
+def test_node_rows_without_a_parent_are_shown_with_the_masks_of_their_parents_on_and_off(node_session, tmp_path):
     """The ToyMC with rows that have no parent: a track without a collision, a V0 without its positive track,
-    cascades without a V0 or a bachelor. With every mask ON they are hidden; with the parents' masks OFF they are
-    shown."""
+    cascades without a V0 or a bachelor. PHASE_5_4 (decision 3 of 2026-12-13): they are shown with every mask ON - the
+    parent's columns are missing and the default +∅ keeps them - and with the parents' masks OFF (MEASURED: 114 tracks
+    shown at load, 113 before PHASE_5_4)."""
     raw = gen.inject_orphan_test_rows(gen.generate_toy_mc_events(n_collisions=10, seed=42))
     orphan_track, orphan_v0 = len(raw["tracks"]) - 1, len(raw["v0s"]) - 1
     assert raw["tracks"]["collisionIdx"].iloc[orphan_track] == -1 and raw["v0s"]["posTrackIdx"].iloc[orphan_v0] == -1
     state = _node_page(node_session, tmp_path, raw)
     ref = _reference(raw)
     start = _assert_state(state(), raw, ref)
-    assert not start["TrkJ"][orphan_track] and not start["V0J"][orphan_v0] and start["TrkJ"].sum() == len(raw["tracks"]) - 1
+    assert start["TrkJ"][orphan_track] and start["V0J"][orphan_v0] and start["TrkJ"].sum() == len(raw["tracks"])
     off = ["Collisions"]
     no_collisions = _assert_state(state(off=off), raw, ref, off=off)
-    assert no_collisions["TrkJ"].all() and not no_collisions["V0J"][orphan_v0]            # its track is still missing
+    assert no_collisions["TrkJ"].all() and no_collisions["V0J"][orphan_v0]
     off = ["Collisions", "Tracks", "Pos", "Neg", "V0s"]
     parents_off = _assert_state(state(off=off), raw, ref, off=off)
     assert parents_off["TrkJ"].all() and parents_off["V0J"][orphan_v0]                    # now it is shown
@@ -464,7 +482,10 @@ def test_the_rule_reference_is_not_trivial_and_agrees_with_the_generator(physics
     assert all(m.all() for m in _selected(physics_300, {"selection_coll_vz": (-5.0, 5.0)}, off=["Collisions"]).values())
     assert all(m.all() for m in _selected(physics_300, {"selection_coll_vz": (-5.0, 5.0)}, off=["selection_coll_vz"]).values())
     raw = gen.inject_orphan_test_rows(gen.generate_toy_mc_events(n_collisions=10, seed=42))
-    assert not _selected(raw)["TrkJ"][-1] and _selected(raw, off=["Collisions"])["TrkJ"][-1]
+    # PHASE_5_4 (the default +∅): the track without a collision is shown also under a cut on the collisions, while a
+    # track whose collision fails the cut is hidden
+    cut = _selected(raw, {"selection_coll_vz": (-5.0, 5.0)})
+    assert cut["TrkJ"][-1] and not cut["TrkJ"].all() and _selected(raw, off=["Collisions"])["TrkJ"][-1]
     assert _take([1.0, 2.0], [1, -1]).tolist()[0] == 2.0
 
 

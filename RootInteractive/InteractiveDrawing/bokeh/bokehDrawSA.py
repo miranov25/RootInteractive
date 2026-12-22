@@ -181,6 +181,7 @@ class bokehDrawSA(object):
         #self.Widgets = self.initWidgets(widgetString)
         if isinstance(self.widgetLayout, list) or isinstance(self.widgetLayout, dict):
             widgetList=processBokehLayoutArray(self.widgetLayout, self.plotArray[nFigures:], self.plotDict)
+            widgetList = _withLegendLine(widgetList, [v for k, v in self.plotDict.items() if k.startswith("ri_table_line:")])
         self.pAll=gridplotRow([self.figure, widgetList], sizing_mode=self.options.get('sizing_mode', 'scale_width'))
         self.widgetList=widgetList
         #self.pAll=column([self.figure,widgetList],sizing_mode=self.options['sizing_mode'])
@@ -234,3 +235,67 @@ def constructVariables(query, varX, varY, varColor, widgetString, verbosity, **k
         if len(variableList) > 0: variableList += ":"
         variableList += var
     return variableList
+
+
+def _withLegendLine(widgetList, tableLines=()):
+    """PHASE_5_4 6.3: one short legend line in every tab of controls, when the page has a range control's popup.
+    Stage 3 (8.3): the table lines ("main: 789 400 / 1 000 000 selected") at the start of the first legend line."""
+    from bokeh.layouts import column, row
+    from bokeh.models import Div, InlineStyleSheet, TabPanel
+    from RootInteractive.InteractiveDrawing.bokeh.PopupButton import PopupButton
+    from RootInteractive.InteractiveDrawing.bokeh.bokehTools import LEGEND_TEXT
+    if widgetList is None or not list(widgetList.select({"type": PopupButton})):
+        return widgetList
+
+    pending = list(tableLines)
+
+    def legend(lines):
+        div = Div(text=LEGEND_TEXT, name="ri_legend", sizing_mode="stretch_width", margin=(2, 5, 0, 5),
+                  stylesheets=[InlineStyleSheet(css=":host{line-height:16px;font-size:12px}")])
+        if not lines:
+            return div
+        return row(list(lines) + [div], sizing_mode="stretch_width")
+
+    def popups_of(line):
+        """PHASE_5_4 iteration 2b (stage 3 item 3): the popups of the controls of the line's own table, from the
+        statistics model the line carries (its tags)."""
+        st = next((t for t in line.tags if type(t).__name__ == "RIStatistics"), None)
+        if st is None or line.id not in st.table_lines:
+            return set()
+        t = st.table_lines.index(line.id)
+        return {st.popups[k] for k in range(len(st.control_tables)) if st.control_tables[k] == t and st.popups[k]}
+
+    def another_view(line, k):
+        """PHASE_5_4 iteration 2c (2C-12): one more view of a table line, for another tab with controls of its table;
+        the statistics model writes the same text into it."""
+        from RootInteractive.InteractiveDrawing.bokeh.bokehTools import _tableLine
+        st = next((t for t in line.tags if type(t).__name__ == "RIStatistics"), None)
+        view = _tableLine(line.name[len("ri_table_line:"):])
+        view.name = f"{line.name}#{k}"
+        view.tags = list(view.tags) + ([st] if st is not None else [])
+        if st is not None and line.id in st.table_lines:
+            st.extra_lines = list(st.extra_lines) + [view.id]
+            st.extra_line_tables = list(st.extra_line_tables) + [st.table_lines.index(line.id)]
+        return view
+
+    panels = [m for m in widgetList.select({"type": TabPanel})]
+    if panels:
+        withPopups = [p for p in panels if list(p.child.select({"type": PopupButton}))]
+        # each table line goes to the tabs that hold a control of its own table: the line itself to the first, a view
+        # of it to every other (iteration 2c, 2C-12; before, only the first showed it); a line whose controls are in no
+        # tab (laid out elsewhere) goes to the first tab with controls, as before
+        own = {id(p): [] for p in withPopups}
+        for line in pending:
+            ids = popups_of(line)
+            targets = [p for p in withPopups if any(b.id in ids for b in p.child.select({"type": PopupButton}))]
+            if not targets and withPopups:
+                targets = [withPopups[0]]
+            for k, target in enumerate(targets):
+                own[id(target)].append(line if k == 0 else another_view(line, k))
+        pending.clear()
+        for panel in withPopups:
+            panel.child = column([legend(own[id(panel)]), panel.child], sizing_mode="stretch_width")
+        return widgetList
+    lines = list(pending)
+    pending.clear()
+    return column([legend(lines), widgetList], sizing_mode="stretch_width")

@@ -140,7 +140,8 @@ window.__riH = {
   invariants() {                    // PHASE_5 Batch 1 (review C1); v0.2 (review F3): strictly observing, fail-closed.
     // Checked after every settled step (and in Node after every evaluation), on every page:
     // (1) no intersection filter selects a position at or past its table's last row;
-    // (2) no unweighted histogram counts more entries than its table has rows.
+    // (2) no unweighted histogram counts more entries than its table has rows;
+    // (3) PHASE_5_4 stage 4: no statistics model reports a problem of its self-consistency checks (RIStatistics.ts).
     // Only current results are judged (a result marked out of date is skipped on purpose). A current result whose
     // table length the page does not know yet is reported in lastUnchecked, with the reason ("not checked", never a
     // silent pass). An error while reading a current result is a violation, never ignored.
@@ -182,10 +183,22 @@ window.__riH = {
           let total = 0;
           for (const x of bc) if (Number.isFinite(x)) total += x;
           if (total > k.n) out.push(label + ' counts ' + total + ' entries from a table of ' + k.n + ' rows');
+        } else if (m.type === 'RIStatistics') {
+          const p = m.ri_problems;
+          if (p != null && p.length) out.push('statistics check: ' + p.slice(0, 3).join('; ') + (p.length > 3 ? ' (and ' + (p.length - 3) + ' more)' : ''));
         }
       } catch (e) {
         out.push('the general check could not read ' + label + ': ' + (e && e.message ? e.message : String(e)));
       }
+    }
+    // PHASE_5_4 iteration 2b (S4-05): a problem the statistics checks found during the step and a later refresh
+    // cleared is still a violation; the list is read once (emptied here). A test that puts a fault in on purpose empties
+    // it itself after taking the fault out.
+    const seen = globalThis.__RI_STATISTICS_SEEN;
+    if (seen != null && seen.length) {
+      const gone = seen.filter(p => !out.some(o => o.includes(p)));
+      if (gone.length) out.push('statistics check, found during the step and cleared before its end: ' + gone.slice(0, 3).join('; ') + (gone.length > 3 ? ' (and ' + (gone.length - 3) + ' more)' : ''));
+      globalThis.__RI_STATISTICS_SEEN = [];
     }
     this.lastUnchecked = unchecked;
     return out;
