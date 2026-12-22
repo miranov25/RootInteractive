@@ -46,6 +46,8 @@ from .test_headless_phase5_4_statistics import _page as _stats_page
 from .test_headless_phase5_4_statistics import _wrap, mixed_table, mixed_widgets
 
 UNIT = pytest.mark.headless_unit
+KD = pytest.mark.xfail(strict=True, raises=drv.KnownDefect,
+                       reason="iteration 4 (the review of iteration 3): a strict expected failure until iteration 4b")
 ARG = {"controls": [], "tables": []}
 
 
@@ -66,16 +68,21 @@ PUBLISHED = r"""
   };"""
 
 
-def _table_unavailable(pub: dict) -> list:
+NUMBERS = ("selected", "rejected", "missing", "only_here")      # iteration 4 (R2): every number of a row
+
+
+def _table_unavailable(pub: dict, fields=NUMBERS) -> list:
     """What is still shown as current for a table that is not available: its line must be marked, every title of its
-    controls marked, and every row of the selection table (its controls and its "all controls") n/a."""
+    controls marked, and every number of the selection table n/a - of each control's row all of `fields`, of the
+    "all controls" row selected and rejected (its other fields stay blank). Iteration 3 checked selected and rejected
+    only; iteration 4 (GPT49 finding 2) also missing and only here."""
     bad = []
     if not pub["line"].startswith("⚠"):
         bad.append(f"the line {pub['line']!r}")
     bad += [f"a title {t!r}" for t in pub["titles"] if not t.startswith("⚠")]
     tab = pub["table"]
     for k, kind in enumerate(tab["type"]):
-        for field in ("selected", "rejected"):
+        for field in (fields if kind != "all controls" else ("selected", "rejected")):
             if tab[field][k] != "n/a":
                 bad.append(f"selection table row {k} ({kind}) {field} {tab[field][k]!r}")
     return bad
@@ -100,19 +107,32 @@ PENDING_JS = _wrap(PUBLISHED + r"""
   }
   await settle([], () => f.change.emit());
   await settle([], () => st.schedule());
+  if (arg.second) {                     // iteration 4 (GPT49 finding 1): another control changes while b is pending
+    await type(models.find(m => m.type === 'RangeSlider' && m.name === 'a'), arg.second);
+    await settle([], () => st.schedule());
+  }
   const during = published(st, x, 0);
   f.as_bits = own;
   if (arg.grow) await settle([], () => { src.data = data0 });
   await settle([], () => f.change.emit());
   await settle([], () => st.schedule());
   const after = published(st, x, 0);
+  // the reference of the repaired state, independent of the intersection: the AND of every active filter's own pass
+  const n = x.row_count(), ref = [];
+  const passes = x.filters.filter(g => g.active).map(g => g.as_bits(null));
+  for (let i = 0; i < n; i++) if (passes.every(b => b == null || ((b[i >> 5] >>> (i & 31)) & 1))) ref.push(i);
   const ack = acknowledge(['^incomplete: table main: ']);
-  return {before, during, after, ack}""")
+  return {before, during, after, reference: ref, ack}""")
 PENDING_CASES = {"same table": {"cut": [0.2, 0.7], "grow": 0}, "grown to 40": {"cut": [0.2, 0.7], "grow": 40},
-                 "rejects all, grown to 65": {"cut": [5.0, 6.0], "grow": 65}}
+                 "rejects all, grown to 65": {"cut": [5.0, 6.0], "grow": 65},
+                 "another control changed": {"cut": [0.2, 0.7], "grow": 0, "second": [0.3, 0.9]}}
+WA4 = ("iteration 4 (GPT49 findings 1 and 2): while a filter is pending, the table still gives rows - its last pass "
+       "with the other filters' new state, a selection that never existed - and its rows of the selection table still "
+       "show their old missing count")
 
 
 @_node
+@KD
 @pytest.mark.parametrize("mode", ["basic", "off"])
 @pytest.mark.parametrize("case", list(PENDING_CASES))
 def test_a_an_incomplete_selection_never_looks_complete(node_session, tmp_path, case, mode):
@@ -127,14 +147,19 @@ def test_a_an_incomplete_selection_never_looks_complete(node_session, tmp_path, 
     assert "error" not in got, got
     b, d = got["before"], got["during"]
     assert d["pending"] > 0, f"the short pass was counted: {d}"
-    shown = _table_unavailable(d)
-    want_rows = b["rows"] if not PENDING_CASES[case]["grow"] else []
-    drv.regression(bool(shown) or d["rows"] != want_rows,
-                     WA + f"; here ({case}, {mode}) {len(d['rows'])} of {d['n']} rows, still current: {shown[:3]}")
-    assert d["rows"] == d["by_vector"] == want_rows, d
+    shown = _table_unavailable(d, ("selected", "rejected"))        # what iteration 3 fixed: no current-looking counts
+    partial = d["rows"] not in ([], b["rows"]) and not PENDING_CASES[case].get("second")
+    drv.regression(bool(shown) or partial,
+                   WA + f"; here ({case}, {mode}) {len(d['rows'])} of {d['n']} rows, still current: {shown[:3]}")
+    stale = _table_unavailable(d)
+    drv.known_defect(bool(stale) or d["rows"] != [],
+                     WA4 + f"; here ({case}, {mode}) {len(d['rows'])} of {d['n']} rows, still shown: {stale[:2]}")
+    assert d["rows"] == d["by_vector"] == [], d
     assert any(q.startswith("incomplete: table main") for q in d["problems"]), d["problems"]
     a = got["after"]
-    assert {k: a[k] for k in ("line", "titles", "rows")} == {k: b[k] for k in ("line", "titles", "rows")}, (a, b)
+    assert a["rows"] == a["by_vector"] == got["reference"], (a["rows"][:10], got["reference"][:10])
+    if not PENDING_CASES[case].get("second"):
+        assert {k: a[k] for k in ("line", "titles", "rows")} == {k: b[k] for k in ("line", "titles", "rows")}, (a, b)
     assert a["problems"] == [] and got["ack"]["unexpected"] == [] and got["ack"]["unmatched"] == [], got
 
 
@@ -143,6 +168,8 @@ WB = ("B (2C-11, P0/P1): a wrong or failed association of the statistics model l
       "controls' filters exchanged swap their counts without a problem; a filter that is not in the page keeps its old "
       "title and row; an intersection that cannot be computed keeps the old 'all controls' numbers; with the checks off "
       "a lost intersection is not named")
+WB4 = ("iteration 4 (GPT49 finding 2): a control or table that is not available still shows its old missing count "
+       "(or only-here count) in the selection table")
 ASSOC_JS = _wrap(PUBLISHED + r"""
   const st = models.find(m => m.type === 'RIStatistics'); st.check_mode = arg.mode;
   const x = models.find(m => m.id === st.intersections[0]);
@@ -169,6 +196,7 @@ ASSOC_CASES = [("exchanged", "full"), ("exchanged", "off"), ("missing filter", "
 
 
 @_node
+@KD
 @pytest.mark.parametrize("fault,mode", ASSOC_CASES)
 def test_b_a_wrong_association_never_leaves_current_numbers(node_session, tmp_path, fault, mode):
     """B (GPT42, GPT43): 33 rows, a cut to [0.2, 0.7] and b to [0.4, 0.5]. (exchanged) the statistics model's filters of
@@ -183,18 +211,22 @@ def test_b_a_wrong_association_never_leaves_current_numbers(node_session, tmp_pa
     b, d, ka, kb = got["before"], got["during"], got["ka"], got["kb"]
     tab = d["table"]
     affected = {"exchanged": [ka, kb], "missing filter": [ka]}.get(fault)
-    if affected is None:                                    # the whole table
-        stale = _table_unavailable({**d, "titles": d["titles"]})
-    else:
-        stale = [f"title of control {k} {d['titles'][k]!r}" for k in affected if not d["titles"][k].startswith("⚠")]
-        stale += [f"selection table row {k} {tab['selected'][k]!r}" for k in affected if tab["selected"][k] != "n/a"]
+    def stale_of(fields):
+        if affected is None:                                # the whole table
+            return _table_unavailable(d, fields)
+        out = [f"title of control {k} {d['titles'][k]!r}" for k in affected if not d["titles"][k].startswith("⚠")]
+        return out + [f"selection table row {k} {f} {tab[f][k]!r}" for k in affected for f in fields if tab[f][k] != "n/a"]
+    stale = stale_of(("selected", "rejected"))              # what iteration 3 fixed
     drv.regression(bool(stale) or not d["problems"],
-                     WB + f"; here ({fault}, {mode}) problems {d['problems'][:1]}, still current: {stale[:3]}")
+                   WB + f"; here ({fault}, {mode}) problems {d['problems'][:1]}, still current: {stale[:3]}")
+    old_missing = stale_of(NUMBERS)                         # iteration 4 (GPT49 finding 2): every number of the row
+    drv.known_defect(bool(old_missing), WB4 + f"; here ({fault}, {mode}): {old_missing[:2]}")
     if affected is not None:                                 # what is not affected keeps its valid numbers
         others = [k for k in range(len(d["titles"])) if k not in affected]
         assert [d["titles"][k] for k in others] == [b["titles"][k] for k in others], (d["titles"], b["titles"])
     a = got["after"]
     assert {k: a[k] for k in ("line", "titles", "rows")} == {k: b[k] for k in ("line", "titles", "rows")}, (a, b)
+    assert a["table"] == b["table"], "the selection table is not as before after the repair"
     assert a["problems"] == [] and got["ack"]["unexpected"] == [], got["ack"]
 
 
@@ -505,6 +537,53 @@ def test_list_encoding_keeps_its_codes(seed):
         want = _reference_encoding(values, author)
         assert got[0] == want[0], (values.dtype, author, got[0], want[0])
         assert np.array_equal(got[1], want[1]) and np.array_equal(got[2], want[2]), (values.dtype, author)
+
+
+WR3 = ("iteration 4 (GPT49 finding 3, Claude3 N1; P0 wrong rows of iteration 3b): the fast list encoding compares an "
+       "integer column with the author's list as float64, so distinct integers above 2^53 get the same code - an "
+       "off-list row is put on the list")
+
+
+@UNIT
+@KD
+def test_list_encoding_keeps_large_integers_apart():
+    """Iteration 4 (GPT49 finding 3, Claude3 N1): integer columns at the edge of exact float64 storage - int64
+    [2^53, 2^53 + 1, 2^53 + 2] and [-2^53 - 1, -2^53, 5], uint64 [2^53 + 1, 2^64 - 1, 3], each with and without an
+    author's list - give exactly the independent encoding's entries, codes and missing rows. Ordinary columns keep the
+    fast path (checked in test_list_encoding_keeps_its_codes)."""
+    from RootInteractive.InteractiveDrawing.bokeh.bokehTools import _listEncoding
+    big = 2 ** 53
+    cases = [(np.array([big, big + 1, big + 2], np.int64), [big]), (np.array([big, big + 1, big + 2], np.int64), None),
+             (np.array([-big - 1, -big, 5], np.int64), [-big, 5]), (np.array([big + 1, 2 ** 64 - 1, 3], np.uint64), [big]),
+             (np.array([big + 1, 2 ** 64 - 1, 3], np.uint64), [2 ** 64 - 1, 3]), (np.array([big + 1, big], np.uint64), None)]
+    wrong = []
+    for values, author in cases:
+        got, want = _listEncoding(values, author), _reference_encoding(values, author)
+        if got[0] != want[0] or not np.array_equal(got[1], want[1]) or not np.array_equal(got[2], want[2]):
+            wrong.append(f"{values.dtype} {values.tolist()} list {author}: codes {list(got[1])}, exact {list(want[1])}")
+    drv.known_defect(bool(wrong), WR3 + "; here " + "; ".join(wrong[:3]))
+
+
+WR5 = ("iteration 4 (both reviewers; capability record): the tests of FILTER.invariance_missing carry their feature "
+       "marker only through the helper decorator browser(), which the record's generator cannot read - the record "
+       "shows the feature with no tests")
+
+
+@UNIT
+@KD
+def test_the_record_sees_the_missing_values_invariance_tests():
+    """Iteration 4 (GPT49 section 5.2, Claude3 F2): the capability record's own reader (scripts/
+    generate_capability_matrix.py, parse_feature_markers_from_files) finds FILTER.invariance_missing on every browser test
+    of test_headless_invariance_missing.py (15)."""
+    import importlib.util
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[4]
+    spec = importlib.util.spec_from_file_location("ri_matrix_generator", root / "scripts" / "generate_capability_matrix.py")
+    gen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen)
+    found = gen.parse_feature_markers_from_files(str(Path(__file__).with_name("test_headless_invariance_missing.py")))
+    tests = found.get("FILTER.invariance_missing", [])
+    drv.known_defect(len(tests) < 15, WR5 + f"; here {len(tests)} tests found")
 
 
 # ============================================================================================== stage 3 item 8 (positive)
