@@ -7,7 +7,7 @@ already registered for it. This file holds a witness for each, and for the regis
 can show:
 - **A** (2C-01): an incomplete selection must not look complete: while a filter's pass does not cover its table, every
   number of that table (titles, selection table, line) shows that it is not available, the two ways of reading the
-  selection agree, and the selection is the last complete one or none - never a partial one.
+  selection agree, and the table gives no rows until it is complete (iteration 4) - never a partial one.
 - **B** (2C-11): a statistics model whose association with its controls is wrong (two controls' filters exchanged, a
   filter that is not in the page, an intersection that cannot be computed) must not leave current-looking numbers, in
   every check mode.
@@ -46,8 +46,6 @@ from .test_headless_phase5_4_statistics import _page as _stats_page
 from .test_headless_phase5_4_statistics import _wrap, mixed_table, mixed_widgets
 
 UNIT = pytest.mark.headless_unit
-KD = pytest.mark.xfail(strict=True, raises=drv.KnownDefect,
-                       reason="iteration 4 (the review of iteration 3): a strict expected failure until iteration 4b")
 ARG = {"controls": [], "tables": []}
 
 
@@ -119,8 +117,10 @@ PENDING_JS = _wrap(PUBLISHED + r"""
   const after = published(st, x, 0);
   // the reference of the repaired state, independent of the intersection: the AND of every active filter's own pass
   const n = x.row_count(), ref = [];
-  const passes = x.filters.filter(g => g.active).map(g => g.as_bits(null));
-  for (let i = 0; i < n; i++) if (passes.every(b => b == null || ((b[i >> 5] >>> (i & 31)) & 1))) ref.push(i);
+  const passes = x.filters.filter(g => g.active).map(g => ({bits: g.as_bits(null), vec: null, invert: Boolean(g.invert), g}));
+  for (const p of passes) if (p.bits == null) p.vec = p.g.v_compute();     // a filter without bits: its vector
+  const keep = (p, i) => (p.bits != null ? ((p.bits[i >> 5] >>> (i & 31)) & 1) === 1 : Boolean(p.vec[i])) !== p.invert;
+  for (let i = 0; i < n; i++) if (passes.every(p => keep(p, i))) ref.push(i);
   const ack = acknowledge(['^incomplete: table main: ']);
   return {before, during, after, reference: ref, ack}""")
 PENDING_CASES = {"same table": {"cut": [0.2, 0.7], "grow": 0}, "grown to 40": {"cut": [0.2, 0.7], "grow": 40},
@@ -132,16 +132,17 @@ WA4 = ("iteration 4 (GPT49 findings 1 and 2): while a filter is pending, the tab
 
 
 @_node
-@KD
 @pytest.mark.parametrize("mode", ["basic", "off"])
 @pytest.mark.parametrize("case", list(PENDING_CASES))
 def test_a_an_incomplete_selection_never_looks_complete(node_session, tmp_path, case, mode):
     """A (GPT43's compiled page: 33 -> 40 rows gave 15 selected, b "sel 40"; GPT44's model: an all-rejecting filter,
     33 -> 65 rows, gave 65 / 65): control b's pass made too short for good, on the same table or after the table grew.
     While it is pending: the line, every title of the table's controls and every selection-table row of the table show
-    it is not available; the two accessors agree; the rows are the last complete selection (same table) or none (after
-    a change of length, no complete selection exists) - never a partial one. Also with the checks off. Repaired, every
-    number is as before."""
+    it is not available; the two accessors agree; the table gives no rows (iteration 4, GPT49 finding 1: keeping the
+    last pass mixed it with later changes of other controls) - never a partial one. Every number of its selection-table
+    rows is n/a, the missing counts too (iteration 4, finding 2). Case "another control changed": a's cut changes while
+    b is pending; after the repair the rows are the AND of every active filter's own pass. Also with the checks off.
+    Repaired, every number is as before (in the other cases)."""
     p, report = _node_page(node_session, tmp_path, f"f_a_{case[:4]}_{mode}", _stats_page(mixed_table(33), mixed_widgets()))
     got = _eval(p, report, PENDING_JS, {**ARG, **PENDING_CASES[case], "mode": mode})
     assert "error" not in got, got
@@ -152,7 +153,7 @@ def test_a_an_incomplete_selection_never_looks_complete(node_session, tmp_path, 
     drv.regression(bool(shown) or partial,
                    WA + f"; here ({case}, {mode}) {len(d['rows'])} of {d['n']} rows, still current: {shown[:3]}")
     stale = _table_unavailable(d)
-    drv.known_defect(bool(stale) or d["rows"] != [],
+    drv.regression(bool(stale) or d["rows"] != [],
                      WA4 + f"; here ({case}, {mode}) {len(d['rows'])} of {d['n']} rows, still shown: {stale[:2]}")
     assert d["rows"] == d["by_vector"] == [], d
     assert any(q.startswith("incomplete: table main") for q in d["problems"]), d["problems"]
@@ -196,7 +197,6 @@ ASSOC_CASES = [("exchanged", "full"), ("exchanged", "off"), ("missing filter", "
 
 
 @_node
-@KD
 @pytest.mark.parametrize("fault,mode", ASSOC_CASES)
 def test_b_a_wrong_association_never_leaves_current_numbers(node_session, tmp_path, fault, mode):
     """B (GPT42, GPT43): 33 rows, a cut to [0.2, 0.7] and b to [0.4, 0.5]. (exchanged) the statistics model's filters of
@@ -220,7 +220,7 @@ def test_b_a_wrong_association_never_leaves_current_numbers(node_session, tmp_pa
     drv.regression(bool(stale) or not d["problems"],
                    WB + f"; here ({fault}, {mode}) problems {d['problems'][:1]}, still current: {stale[:3]}")
     old_missing = stale_of(NUMBERS)                         # iteration 4 (GPT49 finding 2): every number of the row
-    drv.known_defect(bool(old_missing), WB4 + f"; here ({fault}, {mode}): {old_missing[:2]}")
+    drv.regression(bool(old_missing), WB4 + f"; here ({fault}, {mode}): {old_missing[:2]}")
     if affected is not None:                                 # what is not affected keeps its valid numbers
         others = [k for k in range(len(d["titles"])) if k not in affected]
         assert [d["titles"][k] for k in others] == [b["titles"][k] for k in others], (d["titles"], b["titles"])
@@ -545,7 +545,6 @@ WR3 = ("iteration 4 (GPT49 finding 3, Claude3 N1; P0 wrong rows of iteration 3b)
 
 
 @UNIT
-@KD
 def test_list_encoding_keeps_large_integers_apart():
     """Iteration 4 (GPT49 finding 3, Claude3 N1): integer columns at the edge of exact float64 storage - int64
     [2^53, 2^53 + 1, 2^53 + 2] and [-2^53 - 1, -2^53, 5], uint64 [2^53 + 1, 2^64 - 1, 3], each with and without an
@@ -561,7 +560,7 @@ def test_list_encoding_keeps_large_integers_apart():
         got, want = _listEncoding(values, author), _reference_encoding(values, author)
         if got[0] != want[0] or not np.array_equal(got[1], want[1]) or not np.array_equal(got[2], want[2]):
             wrong.append(f"{values.dtype} {values.tolist()} list {author}: codes {list(got[1])}, exact {list(want[1])}")
-    drv.known_defect(bool(wrong), WR3 + "; here " + "; ".join(wrong[:3]))
+    drv.regression(bool(wrong), WR3 + "; here " + "; ".join(wrong[:3]))
 
 
 WR5 = ("iteration 4 (both reviewers; capability record): the tests of FILTER.invariance_missing carry their feature "
@@ -570,7 +569,6 @@ WR5 = ("iteration 4 (both reviewers; capability record): the tests of FILTER.inv
 
 
 @UNIT
-@KD
 def test_the_record_sees_the_missing_values_invariance_tests():
     """Iteration 4 (GPT49 section 5.2, Claude3 F2): the capability record's own reader (scripts/
     generate_capability_matrix.py, parse_feature_markers_from_files) finds FILTER.invariance_missing on every browser test
@@ -583,7 +581,7 @@ def test_the_record_sees_the_missing_values_invariance_tests():
     spec.loader.exec_module(gen)
     found = gen.parse_feature_markers_from_files(str(Path(__file__).with_name("test_headless_invariance_missing.py")))
     tests = found.get("FILTER.invariance_missing", [])
-    drv.known_defect(len(tests) < 15, WR5 + f"; here {len(tests)} tests found")
+    drv.regression(len(tests) < 15, WR5 + f"; here {len(tests)} tests found")
 
 
 # ============================================================================================== stage 3 item 8 (positive)

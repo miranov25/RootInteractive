@@ -197,8 +197,11 @@ export class LazyIntersectionFilter extends RIFilter {
     // Until we add dependency trees, just eagerly compute the values, if all equal don't emit change
     this.connect_sources()
     this.changed.add(i)
+    const was_pending = (this.pending_filters ?? 0) > 0
     this.update_counts()
-    if(!this._changed_values){
+    // iteration 4: a filter that becomes pending, or stops being pending, changes the selection (no rows while pending)
+    // even when no count changed
+    if(!this._changed_values && !was_pending && !((this.pending_filters ?? 0) > 0)){
       return
     }
     this.changed_indices = true
@@ -308,10 +311,11 @@ export class LazyIntersectionFilter extends RIFilter {
         new_vector[i] = false
       }
     }
-    // PHASE_5_4 iteration 3 (2C-01): a pending filter that has no counted pass for this table (it was off, or the table
-    // changed in length) leaves no complete selection: none is shown, never a partial one; a pending filter whose
-    // earlier pass is still counted keeps the last complete selection (RIStatistics marks the table as not available)
-    if(this.pending_indices.some((x) => (this.old_values[x] ?? null) == null)){
+    // PHASE_5_4 iteration 3 (2C-01) and iteration 4 (final review, GPT49 finding 1): while any filter is pending (its
+    // pass does not cover the table), the table gives no rows. Keeping its last pass would combine it with the other
+    // filters' later changes into a selection that never existed. RIStatistics marks the table as not available, so
+    // this is told apart from a valid empty selection
+    if(this.pending_indices.length > 0){
       new_vector.fill(false)
     }
     this.cached_vector = new_vector

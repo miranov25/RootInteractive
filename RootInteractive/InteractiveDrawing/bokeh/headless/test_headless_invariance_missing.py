@@ -68,9 +68,10 @@ S3_3 = ("stage 3 review item 3 (P1): every table line is placed in the first tab
 
 
 def browser(fn):
+    # PHASE_5_4 iteration 4 (final review of iteration 3): the feature marker is written on each test, in the literal
+    # form the capability record's reader finds (scripts/generate_capability_matrix.py reads decorators from the source)
     for mark in (pytest.mark.browser_invariance_dashboards, pytest.mark.backend("browser"),
-                 pytest.mark.layer("invariance"), pytest.mark.xdist_group("invariance_missing"),
-                 pytest.mark.feature("FILTER.invariance_missing")):
+                 pytest.mark.layer("invariance"), pytest.mark.xdist_group("invariance_missing")):
         fn = mark(fn)
     return fn
 
@@ -359,6 +360,7 @@ def _sweep(d4: D4, name: str, mode: str) -> None:
         L.check(f"{where} (parts {sizes})")
 
 
+@pytest.mark.feature("FILTER.invariance_missing")
 @browser
 @pytest.mark.parametrize("name", [c.name for c in M.CONTROLS])
 def test_d4_sweep_isolated(d4, name):
@@ -368,6 +370,7 @@ def test_d4_sweep_isolated(d4, name):
     _sweep(d4, name, "isolated")
 
 
+@pytest.mark.feature("FILTER.invariance_missing")
 @browser
 @pytest.mark.parametrize("name", [c.name for c in M.CONTROLS])
 def test_d4_sweep_combined(d4, name):
@@ -377,6 +380,7 @@ def test_d4_sweep_combined(d4, name):
 
 
 # ============================================================================================== binning, subsets
+@pytest.mark.feature("FILTER.invariance_missing")
 @browser
 def test_d4_the_number_of_bins_changes_the_bins_not_the_total(d4):
     """The slider nb (a parameter, not a row filter): 16 -> 32, 7, 4, 64 bins over the same range [0, 32): the number
@@ -399,6 +403,7 @@ def test_d4_the_number_of_bins_changes_the_bins_not_the_total(d4):
         C.same_histogram(SW.snapshot(page, "nb back", ["hx"]).hists["hx"], base.hists["hx"], "back to 16 bins")
 
 
+@pytest.mark.feature("FILTER.invariance_missing")
 @browser
 def test_d4_a_narrower_cut_keeps_a_subset_and_signed_weights_break_monotony(d4):
     """The range a from [3, 9] to a narrower [3, 9 - k/8] (−∅), k chosen from the reference so that the signed-weight
@@ -437,6 +442,7 @@ def test_d4_a_narrower_cut_keeps_a_subset_and_signed_weights_break_monotony(d4):
 
 
 # ============================================================================================== real input
+@pytest.mark.feature("FILTER.invariance_missing")
 @browser
 def test_d4_real_clicks_on_a_popup_and_keys_on_a_slider(d4):
     """A real mouse click on the popup button of t2 and on its menu item ¬−∅, and the arrow key pressed 8 times on the
@@ -459,6 +465,7 @@ def test_d4_real_clicks_on_a_popup_and_keys_on_a_slider(d4):
 
 
 # ============================================================================================== restore
+@pytest.mark.feature("FILTER.invariance_missing")
 @browser
 def test_d4_restore_after_an_exception_and_the_conditioned_state(d4):
     """Approval 3.3: two snapshots, compared separately: the conditioned state (every cut, combined) is taken, popups
@@ -520,6 +527,7 @@ def _encode(page, frame, codes_at_load) -> dict:
     return out
 
 
+@pytest.mark.feature("FILTER.invariance_missing")
 @browser
 def test_d4_a_replaced_table_is_followed(d4):
     """Approval 3.2 and register stage 2 item 5: the main table replaced through its data, in the sequence N, N' (the
@@ -575,6 +583,7 @@ def test_d4_a_replaced_table_is_followed(d4):
 
 
 # ============================================================================================== registered defects
+@pytest.mark.feature("FILTER.invariance_missing")
 @browser
 def test_d4_the_page_at_load_equals_the_reference(d4):
     """The page as it opens: every control in its default state (+∅; on for the bit mask and the query) at its value at
@@ -615,6 +624,7 @@ TABS_JS = r"""() => {
           popup_a: where(named('popup:a')), popup_other: where(named('popup:other.a2'))} }"""
 
 
+@pytest.mark.feature("FILTER.invariance_missing")
 @browser
 def test_d4_each_table_line_is_in_the_tab_of_its_own_controls(d4):
     """Stage 3 item 3: the line of a table is shown in the tab that holds its controls: main in 'Main table', other in
@@ -713,6 +723,7 @@ def _was_caught(fault: str, message) -> bool:
     return message is not None and re.search(FAULT_REASONS[fault], message) is not None
 
 
+@pytest.mark.feature("FILTER.invariance_missing")
 @browser
 @pytest.mark.parametrize("fault", list(FAULTS))
 def test_d4_a_fault_put_into_the_page_is_caught(d4, fault):
@@ -753,6 +764,7 @@ def test_d4_a_fault_put_into_the_page_is_caught(d4, fault):
 
 
 # ============================================================================================== the command for real pages
+@pytest.mark.feature("FILTER.invariance_missing")
 @browser
 def test_d4_the_command_for_real_pages_reports_coverage_and_fails_on_a_fault(d4, headless_session):
     """Decision D-1 a: ri_invariance_check (the command the RIT team runs on their pages) on D4, controls a and f:
@@ -787,6 +799,7 @@ MALFORMED_JS = r"""(kind) => {
   return {n, ok: true, length: last + 1} }"""
 
 
+@pytest.mark.feature("FILTER.invariance_missing")
 @browser
 def test_d4_a_malformed_selection_is_refused_by_the_read(d4):
     """2C-03 (all five reviewers, through the actual browser transport): the main table's selection vector made of 0.5
@@ -825,6 +838,7 @@ UNSWAP_JS = r"""() => { const f = window.__g7.one(m => m.type === 'RangeFilter' 
   f.as_bits = window.__c04; f.change.emit() }"""
 
 
+@pytest.mark.feature("FILTER.invariance_missing")
 @browser
 def test_d4_each_controls_own_rows_are_compared_in_the_combined_mode(d4):
     """2C-04 (GPT46's INV54-01): in the combined background of control a, two rows that at least two other controls
@@ -868,6 +882,7 @@ W13_COMMAND = ("2C-13 (P1): the command for real pages reports success for work 
                "covered")
 
 
+@pytest.mark.feature("FILTER.invariance_missing")
 @browser
 def test_d4_the_command_refuses_work_it_cannot_do_and_reports_its_scope(d4, headless_session):
     """2C-13 (GPT42, GPT43, GPT46, GPT48): ri_invariance_check on D4 with no mode, with the unknown mode 'isolatd', and
@@ -906,6 +921,7 @@ def test_d4_the_command_refuses_work_it_cannot_do_and_reports_its_scope(d4, head
     assert scope["swept"] == ["a (isolated)"] and scope["not_covered"], scope
 
 
+@pytest.mark.feature("FILTER.invariance_missing")
 @browser
 def test_d4_replacements_of_equal_word_count_and_with_every_control_off(d4):
     """2C-01 (acceptance: "same-word-size/equal-length changes, 0 -> 33 and all-off"): the main table replaced in the

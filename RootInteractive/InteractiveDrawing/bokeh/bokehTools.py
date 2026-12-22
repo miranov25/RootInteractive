@@ -2971,6 +2971,10 @@ def _numericListEncoding(a, miss, authorList, name=None):
     if a.ndim != 1 or a.dtype.kind not in "iuf":
         return None
     present = a[~miss]
+    # iteration 4 (GPT49 finding 3, Claude3 N1): an integer column with a value beyond 2^53 cannot be compared as float64
+    # (2^53 and 2^53 + 1 are the same float64): the general, exact path. Ordinary columns keep the fast path
+    if a.dtype.kind in "iu" and present.size and (int(present.max()) > 2 ** 53 or int(present.min()) < -(2 ** 53)):
+        return None
     if authorList is None:
         uniq, first = np.unique(present, return_index=True)
         entries = list(present[first])           # of equal values (0.0 and -0.0) the first one seen
@@ -3051,7 +3055,10 @@ def _listEncoding(values, authorList=None):
         texts[t] = e
     codes = np.full(len(a), -2, dtype=np.int32)
     if len(entries):
-        pos = pd.Index(entries, dtype=object).get_indexer(pd.Index(a.tolist(), dtype=object))
+        # iteration 4: numpy's integer scalars compared with Python integers can go through float64 (np.uint64(2^53)
+        # equals 2^53 + 1): the entries are matched as Python integers, exactly; their texts are unchanged
+        keys = [int(e) if isinstance(e, np.integer) else e for e in entries]
+        pos = pd.Index(keys, dtype=object).get_indexer(pd.Index(a.tolist(), dtype=object))
         codes[pos >= 0] = pos[pos >= 0]
     codes[miss] = -1
     return [str(e) for e in entries], codes, miss

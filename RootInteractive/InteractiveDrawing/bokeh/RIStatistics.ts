@@ -45,8 +45,8 @@
 //   and every filter's pass must cover the table. Otherwise the affected numbers show "⚠ n/a" (a control: its title
 //   and its row of the selection table; a table: its line, every title and row of its controls, and its "all
 //   controls" row) and a problem names the cause; an intersection that fails when computed makes its table n/a, not
-//   the whole page. A table whose selection is incomplete keeps its last complete selection, or none after a change of
-//   length (LazyIntersectionFilter), never a partial one.
+//   the whole page. A table whose selection is incomplete gives no rows until it is complete (LazyIntersectionFilter;
+//   iteration 4), never a partial one.
 // - basic relies on the intersection's own counts r(i) and remembered passes; it is independent of the filters' rules
 //   (it never runs a rule) but not of the counts, so a count and a pass that are wrong together in the same way pass.
 //   Each remembered pass is counted once per refresh (the count of a control's pass is reused for [1]).
@@ -324,6 +324,7 @@ export class RIStatistics extends Model {
           if (line != null && !String(line.text).startsWith("\u26a0")) line.text = "\u26a0 " + line.text
         }
         for (const t of this._ri_m!.texts) RIStatistics.set_text(t, "\u26a0 n/a")
+        this.publish_unavailable()          // iteration 4 (GPT49 finding 2): and every number of the selection table
       }
     })
   }
@@ -423,11 +424,20 @@ export class RIStatistics extends Model {
     const sel: (number | null)[] = new globalThis.Array(filters.length).fill(null)
     const rej: (number | null)[] = new globalThis.Array(filters.length).fill(null)
     const only: (number | null)[] = new globalThis.Array(filters.length).fill(null)
-    const miss: (number | null)[] = filters.map((f) => f == null ? null : this.missing_of(f))
     const table_sel: (number | null)[] = [], table_all: (number | null)[] = []
     // PHASE_5_4 iteration 3 (2C-11): controls whose numbers are not available (their filter is not in the page, or is
     // not the filter their popup sets); they show "n/a", never old or another control's numbers
     const unavailable = new Set<number>()
+    // iteration 4 (GPT49 finding 2): a count of missing values that fails makes its control not available, as a failure
+    // in a table does; it no longer escapes to the outer handler
+    const miss: (number | null)[] = filters.map((f, k) => {
+      if (f == null) return null
+      try { return this.missing_of(f) } catch (e) {
+        problem(control_tables[k], `refresh: ${cname(k)}: the missing values could not be counted: ${String((e as any)?.message ?? e)}`)
+        unavailable.add(k)
+        return null
+      }
+    })
     // the association of the controls and tables with their models, checked in every mode (also "off"): a wrong one
     // would show another control's or table's numbers as this one's
     for (let k = 0; k < filters.length; k++) {
@@ -511,16 +521,20 @@ export class RIStatistics extends Model {
         selected = n
       } else {
         const m = Math.min(n, r.length)
+        // iteration 4 (the speed gate; Claude3.RI's measured change): the loop's invariants in locals - the number of
+        // filters is a Bokeh property behind a getter and was read once per row. The same checks and counts
+        const chk = checking, nf = x.filters.length, cv: boolean[] | null = checking && vec != null ? vec : null
+        const lv = cv != null ? Math.min(m, cv.length) : 0
         for (let i = 0; i < m; i++) {
           const c = r[i]
-          if (checking && c > x.filters.length) over++
           if (c === 0) selected++
           else {
             sum_r += c
             if (c === 1) { ones++; if (one != null) one[i >> 5] |= 1 << (i & 31) }
           }
-          if (checking && vec != null && i < vec.length && (vec[i] ? 1 : 0) !== (c === 0 ? 1 : 0)) {
-            if (vec_wrong++ === 0) vec_first = i
+          if (chk) {
+            if (c > nf) over++
+            if (i < lv && (cv![i] ? 1 : 0) !== (c === 0 ? 1 : 0)) { if (vec_wrong++ === 0) vec_first = i }
           }
         }
         selected += n - m                 // rows no filter has counted yet are kept
@@ -671,7 +685,7 @@ export class RIStatistics extends Model {
     const exact = (v: number | null) => v == null ? "n/a" : String(v)
     for (let k = 0; k < filters.length; k++) {
       if (table_sel[control_tables[k]] == null || unavailable.has(k)) {   // iteration 2c (2C-11): not available, not the old numbers
-        put(this.table_rows[k], {selected: "n/a", rejected: "n/a", only_here: "n/a"})
+        put(this.table_rows[k], {missing: "n/a", selected: "n/a", rejected: "n/a", only_here: "n/a"})   // iteration 4: every number
         continue
       }
       if (sel[k] == null) continue
@@ -690,6 +704,19 @@ export class RIStatistics extends Model {
       if (old == null || old.length !== cols[name].length || cols[name].some((v, i) => v !== old[i])) changed = true
     }
     if (changed) source.data = {...data, ...cols}
+  }
+
+  // iteration 4 (GPT49 finding 2): after a refresh that failed as a whole, every number of the selection table is
+  // "n/a" (each control's missing, selected, rejected and only here; each table's selected and rejected)
+  private publish_unavailable(): void {
+    const source = this._ri_m?.source
+    if (source == null) return
+    const data = source.data as any, cols: {[k: string]: any[]} = {}
+    const names = ["missing", "selected", "rejected", "only_here"]
+    for (const name of names) cols[name] = globalThis.Array.from(data[name] ?? [])
+    for (const row of this.table_rows) if (row >= 0) for (const name of names) cols[name][row] = "n/a"
+    for (const row of this.all_rows) if (row >= 0) { cols.selected[row] = "n/a"; cols.rejected[row] = "n/a" }
+    source.data = {...data, ...cols}
   }
 
   // the problems of this refresh: written to the console when they change, kept for the test harness and the console
