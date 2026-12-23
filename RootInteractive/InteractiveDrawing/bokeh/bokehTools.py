@@ -38,6 +38,7 @@ from RootInteractive.InteractiveDrawing.bokeh.ColumnFilter import ColumnFilter
 from RootInteractive.InteractiveDrawing.bokeh.BandPolygons import BandPolygons
 from RootInteractive.InteractiveDrawing.bokeh.HistogramQuantiles import HistogramQuantiles
 from RootInteractive.InteractiveDrawing.bokeh.LegendRows import LegendRows
+from RootInteractive.InteractiveDrawing.bokeh.styleTable import paletteColors, styleValue  # PHASE_5_6 step 1.1
 from RootInteractive.InteractiveDrawing.bokeh.QuantileCurveLabels import QuantileCurveLabels
 from bokeh.models import LabelSet
 from RootInteractive.InteractiveDrawing.bokeh.LazyIntersectionFilter import LazyIntersectionFilter
@@ -955,7 +956,8 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
       number at a time (a DownsamplerCDS with a ColumnFilter on bin_index_j, then on "weights"), each step shared by
       the lines below it. Not an intersection filter: it counts incrementally over rows of a fixed number, and the
       profile's number of rows changes with a live number of X bins (test B8).
-    - Group k has Category10 colour k (group_colors overrides), curve v its own dash; one legend for the grid: the
+    - Group k has colour k of the style table's colors.palette (styleTable.py; by default dfdraw's tab10, which is
+      Category10; group_colors overrides), curve v its own dash; one legend for the grid: the
       group labels (group_labels, by default the bin interval) then the curve labels.
     - group_shown and curve_shown name list parameters; they change only the lines' visibility.
     - visualization_type "scatter" (review of step 2, finding C5): markers instead of lines, the group's colour and one
@@ -1000,7 +1002,8 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
         cells = [(0, 0)]
     group_bins = [tuple(int(x) for x in idx) for idx in np.ndindex(*[a["nbins"] for a in group_axes])] \
         if group_axes else [()]
-    palette = entry.get("group_colors") or list(all_palettes["Category10"][10])
+    # PHASE_5_6 step 1.1: the default colours come from the style table (colors.palette, dfdraw's tab10 = Category10)
+    palette = entry.get("group_colors") or paletteColors(styleValue("colors.palette"))
     group_labels = entry.get("group_labels") or [
         ", ".join(_intervalLabel(a["texts"], b) for a, b in zip(group_axes, gb)) or y_name for gb in group_bins]
     # finding C5: a scatter grid draws markers, the marker telling the curves apart (section 4.4); else lines

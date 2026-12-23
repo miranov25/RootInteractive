@@ -20,11 +20,6 @@ import math
 
 import pytest
 
-# Step 1.1a (tests first): styleTable.py does not exist yet, so every test fails only because that module is
-# missing; step 1.1b adds it and removes this mark.
-NOT_YET = pytest.mark.xfail(strict=True, raises=ModuleNotFoundError,
-                            reason="the style table (styleTable.py) comes with PHASE_5_6 step 1.1b")
-
 GRID_COLOURS_TODAY = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#7f7f7f",
                       "#bcbd22", "#17becf"]          # Category10, the native grid's colours before step 1.1
 
@@ -40,7 +35,6 @@ def plain(value):
 
 
 @pytest.mark.feature("DISPLAY.nd_grid_style")
-@NOT_YET
 def test_defaults_equal_dfdraw(record_property):
     S = table()
     dfdraw_style = pytest.importorskip("dfextensions.dfdraw.style", reason="dfdraw is not installed here")
@@ -58,7 +52,6 @@ def test_defaults_equal_dfdraw(record_property):
 
 
 @pytest.mark.feature("DISPLAY.nd_grid_style")
-@NOT_YET
 def test_order_of_priority():
     S = table()
     entry_style, page_style = {"profile.markersize": 9}, {"profile.markersize": 7, "legend.fontsize": 12}
@@ -74,7 +67,6 @@ def test_order_of_priority():
 
 
 @pytest.mark.feature("DISPLAY.nd_grid_style")
-@NOT_YET
 def test_given_none_zero_false_count_as_given():
     S = table()
     style = {"grid.max_cells": 30}
@@ -85,7 +77,6 @@ def test_given_none_zero_false_count_as_given():
 
 
 @pytest.mark.feature("DISPLAY.nd_grid_style")
-@NOT_YET
 def test_unknown_and_wrong_refused_by_name():
     S = table()
     with pytest.raises(ValueError, match="unknown style key 'legend.font_size'"):
@@ -109,7 +100,6 @@ def test_unknown_and_wrong_refused_by_name():
 
 
 @pytest.mark.feature("DISPLAY.nd_grid_style")
-@NOT_YET
 def test_values_are_copies():
     S = table()
     cycle = S.styleValue("markers.cycle")
@@ -125,7 +115,6 @@ def test_values_are_copies():
 
 
 @pytest.mark.feature("DISPLAY.nd_grid_style")
-@NOT_YET
 def test_points_become_pixels_once():
     S = table()
     assert S.ptToPx(S.styleValue("profile.markersize")) == pytest.approx(8.0)      # 6 pt
@@ -137,7 +126,6 @@ def test_points_become_pixels_once():
 
 
 @pytest.mark.feature("DISPLAY.nd_grid_style")
-@NOT_YET
 def test_palettes():
     S = table()
     assert S.paletteColors(S.styleValue("colors.palette")) == GRID_COLOURS_TODAY
@@ -146,7 +134,6 @@ def test_palettes():
 
 
 @pytest.mark.feature("DISPLAY.nd_grid_style")
-@NOT_YET
 def test_palettes_equal_matplotlib():
     S = table()
     mpl = pytest.importorskip("matplotlib", reason="matplotlib is not installed here")
@@ -157,7 +144,6 @@ def test_palettes_equal_matplotlib():
 
 
 @pytest.mark.feature("DISPLAY.nd_grid_style")
-@NOT_YET
 def test_markers_and_line_styles_have_bokeh_equivalents():
     from bokeh.core.enums import MarkerType
     S = table()
@@ -178,7 +164,6 @@ def test_markers_and_line_styles_have_bokeh_equivalents():
 
 
 @pytest.mark.feature("DISPLAY.nd_grid_style")
-@NOT_YET
 def test_dash_patterns_equal_matplotlib():
     S = table()
     mpl = pytest.importorskip("matplotlib", reason="matplotlib is not installed here")
@@ -187,7 +172,6 @@ def test_dash_patterns_equal_matplotlib():
 
 
 @pytest.mark.feature("DISPLAY.nd_grid_style")
-@NOT_YET
 def test_native_grid_colours_come_from_the_table(monkeypatch):
     from bokeh.models import GlyphRenderer
     from bokeh.palettes import all_palettes
