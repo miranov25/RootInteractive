@@ -38,7 +38,8 @@ from RootInteractive.InteractiveDrawing.bokeh.ColumnFilter import ColumnFilter
 from RootInteractive.InteractiveDrawing.bokeh.BandPolygons import BandPolygons
 from RootInteractive.InteractiveDrawing.bokeh.HistogramQuantiles import HistogramQuantiles
 from RootInteractive.InteractiveDrawing.bokeh.LegendRows import LegendRows
-from RootInteractive.InteractiveDrawing.bokeh.styleTable import paletteColors, styleValue  # PHASE_5_6 step 1.1
+from RootInteractive.InteractiveDrawing.bokeh.styleTable import (NOT_GIVEN, bokehMarker, checkStyle, groupColors,
+                                                                   ptToPx, styleValue)  # PHASE_5_6
 from RootInteractive.InteractiveDrawing.bokeh.QuantileCurveLabels import QuantileCurveLabels
 from bokeh.models import LabelSet
 from RootInteractive.InteractiveDrawing.bokeh.LazyIntersectionFilter import LazyIntersectionFilter
@@ -693,8 +694,12 @@ FACET_ENTRY_KEYS = ("facet_by", "group_by", "group_labels", "group_colors", "gro
 # the other options a grid entry may give, each used by the grid (review of step 2, finding C5: any other option of
 # the entry is refused by name instead of being ignored)
 GRID_ENTRY_KEYS = FACET_ENTRY_KEYS + ("source", "name", "filter", "facetGrid", "visualization_type", "size",
-                                      "plot_width", "tools", "x_axis_type", "y_axis_type")
-GRID_TYPES = ("line", "scatter")
+                                      "plot_width", "tools", "x_axis_type", "y_axis_type",
+                                      # PHASE_5_6 group B: error bars, minimum entries, group markers, the entry's style
+                                      "error", "min_entries", "group_markers", "style")
+# PHASE_5_6 group B: "scatter+line", dfdraw's profile: per group a marker joined by a line (and error bars when asked)
+GRID_TYPES = ("line", "scatter", "scatter+line")
+GRID_ERRORS = ("sem", "std", "none")
 # one dash per curve (section 4.4: two curves never share one); Bokeh's named dashes, then dash patterns
 CURVE_DASHES = ["solid", "dashed", "dotted", "dotdash", "dashdot", [10, 3], [2, 6], [12, 4, 2, 4, 2, 4]]
 # a scatter grid (section 4.4, finding C5): one marker per curve, as many as dashes
@@ -808,8 +813,16 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict):
         raise ValueError(f"facet_by / group_by: visualization_type {vtype!r}; a grid draws {list(GRID_TYPES)} (lines "
                          f"when not given)")
     for key in entry:
-        if key in ("group_labels", "group_colors") and entry[key] is not None and not isinstance(entry[key], list):
+        if key in ("group_labels", "group_colors", "group_markers") and entry[key] is not None \
+                and not isinstance(entry[key], list):
             raise ValueError(f"{key} must be a list, one per group; got {entry[key]!r}")
+    # PHASE_5_6 group B: the entry's style (dfdraw's key names), its error bars and markers, each refused by name
+    style = checkStyle(entry.get("style"))
+    error = entry.get("error", "none")
+    if error not in GRID_ERRORS:
+        raise ValueError(f"facet_by / group_by: error {error!r}; the error bars are one of {list(GRID_ERRORS)} "
+                         f"(none when not given)")
+    markers = [bokehMarker(m) for m in entry["group_markers"]] if entry.get("group_markers") is not None else None
     source = entry.get("source")
     if not isinstance(source, str) or (cdsDict.get(source) or {}).get("type") != "projection":
         raise ValueError(f"facet_by / group_by: the source {source!r} is not a histogram projection (a profile); the "
@@ -817,6 +830,17 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict):
     projection = cdsDict[source]
     hist_name = projection["source"]
     hist = cdsDict[hist_name]
+    dfdraw = hist.get("statistics") == "dfdraw"
+    if error == "sem" and not dfdraw:
+        raise ValueError(f"facet_by / group_by: error 'sem' needs the histogram {hist_name!r} with statistics "
+                         f"'dfdraw' (its profile has no column sem otherwise); give statistics='dfdraw' or error 'std'")
+    min_entries = entry.get("min_entries")
+    if min_entries is not None:
+        value = paramDict[min_entries]["value"] if isinstance(min_entries, str) and min_entries in paramDict \
+            else min_entries
+        if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 0:
+            raise ValueError(f"facet_by / group_by: min_entries {min_entries!r} must be a whole number >= 0, or the "
+                             f"name of a parameter with such a value (a point with fewer entries is not drawn)")
     hvars = list(hist.get("variables") or [])
     y_axis = projection["axis"]
     x_names = variables[0] if isinstance(variables[0], list) else [variables[0]]
@@ -914,7 +938,7 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict):
 
     facet_axes, group_axes = axes_of(facets), axes_of(groups)
     n_groups = int(np.prod([a["nbins"] for a in group_axes])) if group_axes else 1
-    for key in ("group_labels", "group_colors"):
+    for key in ("group_labels", "group_colors", "group_markers"):
         if entry.get(key) is not None and len(entry[key]) != n_groups:
             raise ValueError(f"{key} has {len(entry[key])} entries; the grid has {n_groups} groups")
     weights = projection.get("weights")
@@ -940,7 +964,10 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict):
                          f"differ")
     return {"source": source, "hist": hist_name, "x": x_names[0], "y": y_names[0], "x_axis": x_axis,
             "facets": facet_axes, "groups": group_axes, "n_groups": n_groups, "series": series,
-            "shown_groups": shown_groups, "shown_curves": shown_curves}
+            "shown_groups": shown_groups, "shown_curves": shown_curves,
+            # PHASE_5_6 group B
+            "style": style, "error": error, "markers": markers, "min_entries": min_entries,
+            "count_column": "count" if dfdraw else "entries"}
 
 
 def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunctionDict, memoized_columns, aliasDict,
@@ -962,9 +989,21 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
     - group_shown and curve_shown name list parameters; they change only the lines' visibility.
     - visualization_type "scatter" (review of step 2, finding C5): markers instead of lines, the group's colour and one
       marker shape per curve (CURVE_MARKERS); the legend shows the curves by their marker.
+    - PHASE_5_6 group B, as dfdraw draws a profile:
+      - visualization_type "scatter+line": per group a marker joined by a line, both reading the group's rows; the
+        marker of group k is dfdraw's markers.cycle[k] (group_markers overrides), its size profile.markersize (size
+        overrides, in pixels), the line's width matplotlib's lines.linewidth; with several curves, curve v its dash;
+      - error "sem" or "std": an error bar of y -/+ that column at each point, with caps of profile.capsize, in the
+        group's colour, reading the same rows (so the same points); "none" (the default) draws none;
+      - min_entries (a number, or a parameter for a slider): a point of a bin with fewer rows is not drawn (dfdraw's
+        rule on rows: the column count with dfdraw's statistics, else entries), AND-ed with the entry's filter;
+      - the colours: more than 10 groups switch tab10 to tab20 (styleTable.groupColors);
+      - the values come from the entry's style, then the defaults of the style table (styleTable.py); the markers,
+        lines and error bars of group k are shown and hidden together.
     Returns the grid (GridBox) and the memoized columns."""
-    from bokeh.models import LegendItem
+    from bokeh.models import LegendItem, TeeHead, Whisker
     desc = checkFacetGridEntry(variables, entry, cdsDict, paramDict)
+    style = desc["style"]
     source, x_name, y_name = desc["source"], desc["x"], desc["y"]
     facet_axes, group_axes, series = desc["facets"], desc["groups"], desc["series"]
     with_curves = len(series) > 1
@@ -977,12 +1016,25 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
                                                     cdsFullGetter=getOrMakeCdsFull)
     sources.update(used)
     filter_name = None
-    if entry.get("filter") is not None:
-        filter_columns, _, memoized_columns, used = getOrMakeColumns([entry["filter"]], [source], cdsDict, paramDict,
-                                                                     jsFunctionDict, memoized_columns, aliasDict,
-                                                                     cdsFullGetter=getOrMakeCdsFull)
+    # PHASE_5_6 group B: min_entries is a condition on the rows of each bin, AND-ed with the entry's own filter
+    conditions = [f"({entry['filter']})"] if entry.get("filter") is not None else []
+    if desc["min_entries"] is not None:
+        conditions.append(f"({desc['count_column']} >= {desc['min_entries']})")
+    if conditions:
+        filter_columns, _, memoized_columns, used = getOrMakeColumns([" & ".join(conditions)], [source], cdsDict,
+                                                                     paramDict, jsFunctionDict, memoized_columns,
+                                                                     aliasDict, cdsFullGetter=getOrMakeCdsFull)
         sources.update(used)
         filter_name = filter_columns[0]["name"]
+    # PHASE_5_6 group B: the ends of the error bars, y -/+ the error column, computed once on the profile's rows
+    error = desc["error"]
+    error_ends = None
+    if error != "none":
+        ends, _, memoized_columns, used = getOrMakeColumns([f"{y_name} - {error}", f"{y_name} + {error}"],
+                                                           [source] * 2, cdsDict, paramDict, jsFunctionDict,
+                                                           memoized_columns, aliasDict, cdsFullGetter=getOrMakeCdsFull)
+        sources.update(used)
+        error_ends = (ends[0]["name"], ends[1]["name"])
     rows = makeCdsSel(cdsDict, paramDict, source, filter_name)       # the profile's rows that pass the entry's filter
     profile = getOrMakeCdsOrig(cdsDict, paramDict, source)
     labels = getattr(profile, "weights_labels", None) or {}
@@ -1002,15 +1054,29 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
         cells = [(0, 0)]
     group_bins = [tuple(int(x) for x in idx) for idx in np.ndindex(*[a["nbins"] for a in group_axes])] \
         if group_axes else [()]
-    # PHASE_5_6 step 1.1: the default colours come from the style table (colors.palette, dfdraw's tab10 = Category10)
-    palette = entry.get("group_colors") or paletteColors(styleValue("colors.palette"))
+    # PHASE_5_6: the default colours come from the style table (colors.palette, dfdraw's tab10 = Category10); with more
+    # than 10 groups tab10 becomes tab20 (the Architect, 2026-12-23)
+    palette = entry.get("group_colors") or groupColors(styleValue("colors.palette", NOT_GIVEN, style),
+                                                       desc["n_groups"])
     group_labels = entry.get("group_labels") or [
         ", ".join(_intervalLabel(a["texts"], b) for a, b in zip(group_axes, gb)) or y_name for gb in group_bins]
     # finding C5: a scatter grid draws markers, the marker telling the curves apart (section 4.4); else lines
     scatter = entry.get("visualization_type") == "scatter"
+    marked = entry.get("visualization_type") == "scatter+line"        # PHASE_5_6 group B
     size = entry.get("size", 2)
     if isinstance(size, str) and size in paramDict:
         size = paramDict[size]["value"]
+    if marked:
+        # PHASE_5_6 group B: dfdraw's marker by group rank, its size in points (a given size is in pixels, as in
+        # every RootInteractive figure), the line's and error bars' width, the caps (full width = 2 x capsize)
+        group_markers = desc["markers"] or [bokehMarker(m) for m in styleValue("markers.cycle", NOT_GIVEN, style)]
+        # the entry's own options (the merged options hold the page's default size 2 for every figure)
+        own = variables[-1] if isinstance(variables[-1], dict) else {}
+        size = own["size"] if "size" in own else ptToPx(styleValue("profile.markersize", NOT_GIVEN, style))
+        if isinstance(size, str) and size in paramDict:
+            size = paramDict[size]["value"]
+    line_px = ptToPx(styleValue("lines.linewidth", NOT_GIVEN, style)) if marked or error_ends else 2
+    cap_px = 2 * ptToPx(styleValue("profile.capsize", NOT_GIVEN, style))
     width, height = options.get("plot_width", 600), (entry.get("facetGrid") or {}).get("plot_height") or 200
     figures, renderers = {}, []
     for (r, c) in cells:
@@ -1030,15 +1096,32 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
                 line_name = f"{name}[{r},{c}]:{k}" + (f":{v}" if with_curves else "")
                 line_rows = narrow(group_rows, "weights", w, f"{line_name} rows") if with_curves else group_rows
                 shown = str(k) in desc["shown_groups"] and w in desc["shown_curves"]
+                colour = palette[k % len(palette)]
+                drawn = []
                 if scatter:
-                    renderer = fig.scatter(x=x_name, y=y_name, source=line_rows, marker=CURVE_MARKERS[v], size=size,
-                                           fill_color=palette[k % len(palette)], line_color=palette[k % len(palette)],
-                                           name=line_name, visible=shown)
+                    drawn.append(fig.scatter(x=x_name, y=y_name, source=line_rows, marker=CURVE_MARKERS[v], size=size,
+                                             fill_color=colour, line_color=colour, name=line_name, visible=shown))
                 else:
-                    renderer = fig.line(x=x_name, y=y_name, source=line_rows, line_color=palette[k % len(palette)],
-                                        line_dash=CURVE_DASHES[v], line_width=2, name=line_name, visible=shown)
-                renderer.tags = [{"group": str(k), "curve": w}]
-                renderers.append(renderer)
+                    drawn.append(fig.line(x=x_name, y=y_name, source=line_rows, line_color=colour,
+                                          line_dash=CURVE_DASHES[v], line_width=line_px if marked else 2,
+                                          name=line_name, visible=shown))
+                if marked:
+                    marker, angle = group_markers[k % len(group_markers)]
+                    drawn.append(fig.scatter(x=x_name, y=y_name, source=line_rows, marker=marker, angle=angle,
+                                             size=size, fill_color=colour, line_color=colour,
+                                             name=f"{line_name}/markers", visible=shown))
+                if error_ends is not None:
+                    # the bar from y - error to y + error at each point of the line, with dfdraw's caps
+                    bars = Whisker(source=line_rows, base=x_name, lower=error_ends[0], upper=error_ends[1],
+                                   dimension="height", line_color=colour, line_width=line_px, name=f"{line_name}/errors",
+                                   visible=shown,
+                                   lower_head=TeeHead(size=cap_px, line_color=colour, line_width=line_px),
+                                   upper_head=TeeHead(size=cap_px, line_color=colour, line_width=line_px))
+                    fig.add_layout(bars)
+                    drawn.append(bars)
+                for renderer in drawn:
+                    renderer.tags = [{"group": str(k), "curve": w}]
+                    renderers.append(renderer)
         figures[(r, c)] = fig
     # the grid's legend: group k by a stand-in line of its colour, then curve v by one of its dash (section 4.4);
     # drawn by renderers without rows, so that it stays the same whatever is shown or selected
@@ -1046,8 +1129,14 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
     empty = ColumnDataSource(data={x_name: [], y_name: []})
     items = []
     for k, label in enumerate(group_labels):
-        r = first.line(x=x_name, y=y_name, source=empty, line_color=palette[k % len(palette)], line_width=2)
-        items.append(LegendItem(label=str(label), renderers=[r]))
+        r = first.line(x=x_name, y=y_name, source=empty, line_color=palette[k % len(palette)],
+                       line_width=line_px if marked else 2)
+        stand_ins = [r]
+        if marked:                       # PHASE_5_6 group B: the legend shows the group's marker on its line
+            marker, angle = group_markers[k % len(group_markers)]
+            stand_ins.append(first.scatter(x=x_name, y=y_name, source=empty, marker=marker, angle=angle, size=size,
+                                           fill_color=palette[k % len(palette)], line_color=palette[k % len(palette)]))
+        items.append(LegendItem(label=str(label), renderers=stand_ins))
     if with_curves:
         for v, w in enumerate(series):
             if scatter:

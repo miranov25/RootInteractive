@@ -36,11 +36,6 @@ def known_defect(condition, message):
         raise KnownDefect(message)
 
 
-# PHASE_5_6 group B, tests first: the four tests of the review of step 1.1 that need the new code fail only with
-# their exact state before it; the code commit removes this mark.
-NOT_YET = pytest.mark.xfail(strict=True, raises=KnownDefect, reason="comes with PHASE_5_6 group B")
-
-
 def table():
     import importlib
     return importlib.import_module("RootInteractive.InteractiveDrawing.bokeh.styleTable")
@@ -107,7 +102,6 @@ def test_none_zero_false_in_a_style_count_as_given():
 
 
 @pytest.mark.feature("DISPLAY.nd_grid_style")
-@NOT_YET
 def test_a_given_value_is_copied_too():
     """Group B (review of step 1.1): the description says every returned value is a copy; a given one too."""
     S = table()
@@ -120,7 +114,6 @@ def test_a_given_value_is_copied_too():
 
 
 @pytest.mark.feature("DISPLAY.nd_grid_style")
-@NOT_YET
 def test_the_full_list_of_markers():
     """Group B (review of step 1.1): every code with its Bokeh name and angle, so that two markers drawn as each other,
     or a marker not turned, is noticed."""
@@ -139,7 +132,6 @@ def test_the_full_list_of_markers():
 
 
 @pytest.mark.feature("DISPLAY.nd_grid_style")
-@NOT_YET
 def test_more_than_ten_groups_take_tab20():
     """The Architect's decision of 2026-12-23: more than 10 groups switch tab10 to tab20; a list or another palette is
     kept."""
@@ -152,7 +144,6 @@ def test_more_than_ten_groups_take_tab20():
 
 
 @pytest.mark.feature("DISPLAY.nd_grid_style")
-@NOT_YET
 def test_matplotlib_defaults_equal_matplotlib():
     """The values dfdraw draws with because it sets none (the width of a profile's line and error bars)."""
     S = table()

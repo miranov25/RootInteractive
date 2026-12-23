@@ -193,12 +193,18 @@ export class LazyIntersectionFilter extends RIFilter {
     this.counted_rows = n
   }
 
+  // PHASE_5_6 group B (the PHASE_5_4 follow-up N1, found by Claude3.RI with his draft fix): the last selection given
+  // out had no rows because a filter was pending. A read in between (the statistics refresh) may count the recovered
+  // filter before the filter announces its change; the change must still be passed on, or the figures stay empty
+  private _gave_no_rows?: boolean
+
   change_filter(i: number){
     // Until we add dependency trees, just eagerly compute the values, if all equal don't emit change
     this.connect_sources()
     this.changed.add(i)
-    const was_pending = (this.pending_filters ?? 0) > 0
+    const was_pending = (this.pending_filters ?? 0) > 0 || this._gave_no_rows === true
     this.update_counts()
+    this._gave_no_rows = (this.pending_filters ?? 0) > 0
     // iteration 4: a filter that becomes pending, or stops being pending, changes the selection (no rows while pending)
     // even when no count changed
     if(!this._changed_values && !was_pending && !((this.pending_filters ?? 0) > 0)){
@@ -316,6 +322,7 @@ export class LazyIntersectionFilter extends RIFilter {
     // filters' later changes into a selection that never existed. RIStatistics marks the table as not available, so
     // this is told apart from a valid empty selection
     if(this.pending_indices.length > 0){
+      this._gave_no_rows = true
       new_vector.fill(false)
     }
     this.cached_vector = new_vector

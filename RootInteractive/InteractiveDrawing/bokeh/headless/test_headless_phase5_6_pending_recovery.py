@@ -9,6 +9,8 @@ In plain words.
   pass the change on: the histogram of the page stayed empty (0, 0, 0, 0, 0 instead of 2, 0, 1, 0, 0).
 - Found and shown by Claude3.RI in the closure review of PHASE_5_4 (test_PHASE_5_4_Iteration4_adversarial_probe,
   probes P1 and P2, 2026-12-22), with a draft fix; the Architect decided to fix it inside PHASE_5_6.
+- Fixed in PHASE_5_6 group B (LazyIntersectionFilter.change_filter): when the last selection given out had no rows
+  because of a pending filter, the next change of a filter is passed on.
 - The test: a page with two range controls a and b and a histogram of x. b is made pending, a moves, b recovers; with
   no read in between, with a read of the selection vector, and with a read of the selected rows. The histogram must
   show the recovered selection, compared with the rows counted directly.
@@ -25,7 +27,6 @@ class KnownDefect(AssertionError):
     """Raised only when the page shows the exact signature of the registered defect."""
 
 
-NOT_YET = pytest.mark.xfail(strict=True, raises=KnownDefect, reason="the N1 fix comes with PHASE_5_6 group B")
 ARG = {"controls": [], "tables": []}
 HIST = [{"name": "hx", "variables": ["x"], "nbins": 5, "range": [0, 1]}]
 RECOVERY = _wrap(PUBLISHED + r"""
@@ -65,10 +66,7 @@ def _page():
 @pytest.mark.backend("node")
 @pytest.mark.layer("integration")
 @pytest.mark.feature("FILTER.intersection")
-@pytest.mark.parametrize("read", [
-    None,                                        # no read in between: this path works already (a control)
-    pytest.param("vector", marks=NOT_YET),
-    pytest.param("rows", marks=NOT_YET)])
+@pytest.mark.parametrize("read", [None, "vector", "rows"])     # None: no read in between, the path that always worked
 def test_n1_a_figure_shows_the_selection_after_a_pending_filter_recovers(node_session, tmp_path, read):
     p, r = _node_page(node_session, tmp_path, f"p56_n1_{read}", _page())
     got = _eval(p, r, RECOVERY, {**ARG, "read": read})

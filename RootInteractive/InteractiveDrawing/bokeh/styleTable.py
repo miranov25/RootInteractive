@@ -10,15 +10,18 @@ In plain words.
   installed, so the two cannot drift apart unnoticed.
 - RootInteractive adds only keys that dfdraw does not have: the safeguards grid.max_cells (at most 100 cells in one
   grid, the Architect's decision) and grid.max_lines (lines in one page; no limit until the PHASE_5_6 measurement).
+- Where dfdraw sets no value of its own and matplotlib's default draws (the width of a profile's line and of its
+  error bars), the table holds matplotlib's value under matplotlib's name (PHASE_5_6 group B); test_styleTable.py
+  compares it with matplotlib.
 - The order of priority is dfdraw's: a value given explicitly (in the declaration, or bound to a slider or menu),
   then the entry's or the page's style, then the default. None, 0 and False given explicitly count as given; only a
   value that is left out falls through to the style.
 - Sizes in dfdraw are in points; Bokeh draws in CSS pixels. They are converted once, here: 1 pt = 4/3 CSS px.
 - dfdraw names markers and line styles as matplotlib does ("o", "--"); they are mapped to Bokeh's names here. Where
   Bokeh has no exact equivalent, the table says so.
-Step 1.1 adds the table and makes the grid take its default colours from it (the same colours as before). The other
-values are used by the drawing from step 1.2 on. Other figure types keep their fixed values until the separate
-proposal "RootInteractive style" is approved.
+Step 1.1 added the table and the grid's default colours. Group B (error bars, markers joined by lines, the minimum
+number of entries, colours and markers by group rank) draws with its markers, sizes and widths. Other figure types
+keep their fixed values until the separate proposal "RootInteractive style" is approved.
 Author: Claude10.RI, 2026-12-23.
 """
 import copy
@@ -50,7 +53,12 @@ RI_DEFAULTS = {
     "grid.max_lines": None,     # lines in one page; None = no limit until the PHASE_5_6 measurement
 }
 
-STYLE_DEFAULTS = {**DFDRAW_DEFAULTS, **RI_DEFAULTS}
+# matplotlib's defaults that dfdraw draws with because it sets no value of its own (rcParamsDefault, same names)
+MATPLOTLIB_DEFAULTS = {
+    "lines.linewidth": 1.5,     # a profile's line and its error bars (matplotlib's errorbar uses the line width)
+}
+
+STYLE_DEFAULTS = {**DFDRAW_DEFAULTS, **RI_DEFAULTS, **MATPLOTLIB_DEFAULTS}
 
 PT_TO_PX = 4.0 / 3.0           # 1 pt = 1/72 inch, 1 CSS px = 1/96 inch
 
@@ -81,11 +89,12 @@ def checkStyle(style):
 def styleValue(key, given=NOT_GIVEN, *styles):
     """The value of one style key: `given` when it is given; else the first of `styles` (the most specific first,
     e.g. the entry's style, then the page's) that has the key; else the default. An unknown key is refused by name.
-    The value returned is a copy, so changing it changes neither a style nor the defaults."""
+    The value returned is a copy, a given value too, so changing it changes neither the caller's value, nor a style,
+    nor the defaults."""
     if key not in STYLE_DEFAULTS:
         raise ValueError(f"unknown style key {key!r}; the known keys are {sorted(STYLE_DEFAULTS)}")
     if given is not NOT_GIVEN:
-        return given
+        return copy.deepcopy(given)
     for style in styles:
         if style and key in style:
             return copy.deepcopy(style[key])
@@ -139,31 +148,46 @@ def paletteColors(value):
                      f"not {value!r}")
 
 
+def groupColors(value, n_groups):
+    """The colours of n_groups groups by rank, from colors.palette. The Architect's decision of 2026-12-23: with more
+    than 10 groups the palette tab10 becomes tab20 (Category20), so that 20 groups have 20 colours; beyond the
+    palette's length the colours repeat. Another palette, or a list, is used as it is."""
+    if value == "tab10" and n_groups > len(paletteColors("tab10")):
+        value = "tab20"
+    return paletteColors(value)
+
+
 # ---------------------------------------------------------------- markers and line styles
 
 # matplotlib's marker code -> (Bokeh marker, angle in radians, how close). Bokeh turns a marker counter-clockwise by
-# a positive angle (its AngleSpec). Every code of dfdraw's two marker lists is here.
+# a positive angle (its AngleSpec). Every code of dfdraw's two marker lists is here. Checked in the browser by both
+# reviewers of step 1.1 (every direction right); X and the triangles' notes from their review summary.
 MARKERS = {
     "o": ("circle", 0.0, "exact"),
     "s": ("square", 0.0, "exact"),
-    "^": ("triangle", 0.0, "exact"),
-    "v": ("inverted_triangle", 0.0, "exact"),
-    "<": ("triangle", math.pi / 2, "exact: the triangle turned to point left"),
-    ">": ("triangle", -math.pi / 2, "exact: the triangle turned to point right"),
+    "^": ("triangle", 0.0, "nearest: the same direction, a little lower"),
+    "v": ("inverted_triangle", 0.0, "nearest: the same direction, a little lower"),
+    "<": ("triangle", math.pi / 2, "nearest: the triangle turned to point left, the same direction"),
+    ">": ("triangle", -math.pi / 2, "nearest: the triangle turned to point right, the same direction"),
     "D": ("square", math.pi / 4, "exact: matplotlib's diamond is a square turned by 45 degrees"),
     "h": ("hex", math.pi / 6, "exact: Bokeh's hexagon has flat top and bottom, matplotlib's 'h' a point on top"),
     "P": ("plus", 0.0, "the same shape (filled plus)"),
-    "X": ("x", 0.0, "the same shape, drawn with lines: Bokeh has no filled x"),
+    "X": ("plus", math.pi / 4, "the same shape: Bokeh's filled plus turned by 45 degrees (90 % common area with "
+                               "matplotlib's X, measured by the reviewers)"),
     "p": ("hex", 0.0, "nearest: Bokeh has no pentagon, so a hexagon is drawn"),
 }
 
 
 def bokehMarker(code):
-    """(Bokeh marker name, angle) of a matplotlib marker code; an unknown code is refused by name."""
-    if code not in MARKERS:
-        raise ValueError(f"marker {code!r}: one of {sorted(MARKERS)}")
-    name, angle, _ = MARKERS[code]
-    return name, angle
+    """(Bokeh marker name, angle) of a matplotlib marker code, or of a Bokeh marker name (angle 0); anything else is
+    refused by name."""
+    if code in MARKERS:
+        name, angle, _ = MARKERS[code]
+        return name, angle
+    from bokeh.core.enums import MarkerType
+    if isinstance(code, str) and code in MarkerType:
+        return code, 0.0
+    raise ValueError(f"marker {code!r}: one of dfdraw's (matplotlib's) codes {sorted(MARKERS)}, or a Bokeh marker name")
 
 
 LINE_STYLES = {"-": "solid", "--": "dashed", "-.": "dashdot", ":": "dotted",

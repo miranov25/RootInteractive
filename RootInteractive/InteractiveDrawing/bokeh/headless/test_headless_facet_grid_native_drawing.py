@@ -45,11 +45,6 @@ def _known_missing(df, arrays):
         raise KnownDefect(f"not drawn yet (PHASE_5_6 group B): {err[1][:120]}")
 
 
-# PHASE_5_6 group B, tests first: every test of the new drawing fails only with the grid's exact refusal before it
-# (_known_missing); the code commit removes this mark.
-NOT_YET = pytest.mark.xfail(strict=True, raises=KnownDefect, reason="the drawing comes with PHASE_5_6 group B")
-
-
 def _node(*marks):
     def wrap(f):
         for m in reversed([pytest.mark.node_histograms, pytest.mark.backend("node"), pytest.mark.layer("integration"),
@@ -148,7 +143,6 @@ def _check(drawn, expected, what, error=True):
 # ========================================================================= Node: the numbers drawn
 @_node()
 @pytest.mark.parametrize("error", ["sem", "std"])
-@NOT_YET
 def test_b1_markers_lines_and_error_bars_draw_the_oracle(node_session, tmp_path, error):
     """R9, R10: every line, marker set and error bar of the 4 x 5 grid draws dfdraw's mean and its error, bin by bin."""
     df = _table(ROWS_SMALL)
@@ -159,7 +153,6 @@ def test_b1_markers_lines_and_error_bars_draw_the_oracle(node_session, tmp_path,
 
 
 @_node()
-@NOT_YET
 def test_b2_min_entries_hides_the_same_points_of_lines_markers_and_bars(node_session, tmp_path):
     """R10: min_entries = the median number of rows of a bin: about half of the points of every kind disappear, the
     same ones, by dfdraw's rule on rows (count), AND-ed with the entry's own filter."""
@@ -181,7 +174,6 @@ SLIDER_JS = r"""async ([title, value, rounds]) => {
 
 
 @_node()
-@NOT_YET
 def test_b3_min_entries_follows_its_slider(node_session, tmp_path):
     """R10 with a parameter: min_entries names the parameter minN of a slider; moving it to the median and back to 0
     changes what is drawn exactly as the oracle says, nothing computed from the slider is left behind."""
@@ -203,7 +195,6 @@ def test_b3_min_entries_follows_its_slider(node_session, tmp_path):
 
 
 @_node()
-@NOT_YET
 def test_b4_hiding_a_group_hides_its_line_markers_and_error_bars(node_session, tmp_path):
     """R13: the group control shows and hides the line, the markers and the error bars of a group together; the others
     stay, and every point stays where it was."""
@@ -224,7 +215,6 @@ def test_b4_hiding_a_group_hides_its_line_markers_and_error_bars(node_session, t
 
 # ========================================================================= Python: what is drawn, and how
 @_python
-@NOT_YET
 def test_b5_colours_markers_sizes_and_widths_follow_the_style_table():
     """R13 and the style table: group k has Category10 colour k and dfdraw's marker k (markers.cycle, mapped to
     Bokeh); markers of 6 pt = 8 px, lines and error bars of 1.5 pt = 2 px, caps of 2 x 3 pt = 8 px."""
@@ -241,7 +231,6 @@ def test_b5_colours_markers_sizes_and_widths_follow_the_style_table():
 
 
 @_python
-@NOT_YET
 def test_b6_the_entrys_style_and_given_options_win():
     """The order of priority: a given option (group_colors, group_markers, size in pixels), then the entry's style,
     then the defaults."""
@@ -266,7 +255,6 @@ def test_b6_the_entrys_style_and_given_options_win():
 
 @_python
 @pytest.mark.parametrize("n_groups", [12, 21])
-@NOT_YET
 def test_b7_more_than_ten_groups_take_tab20(n_groups):
     """The Architect's decision (2026-12-23): more than 10 groups switch tab10 to tab20; beyond 20 groups the colours
     repeat. dfdraw today repeats tab10 (a known difference until dfdraw follows)."""
@@ -316,8 +304,7 @@ REFUSED = {
 
 
 @_python
-@pytest.mark.parametrize("case", [c if c == "visualization_type" else pytest.param(c, marks=NOT_YET)
-                                  for c in sorted(REFUSED)])
+@pytest.mark.parametrize("case", sorted(REFUSED))
 def test_b9_wrong_options_are_refused_by_name(case):
     extra, kw, words = REFUSED[case]
     df = _table(ROWS_SMALL)
