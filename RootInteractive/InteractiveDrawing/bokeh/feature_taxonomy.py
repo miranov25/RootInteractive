@@ -572,6 +572,19 @@ FEATURE_TAXONOMY = {
         "layer": "integration",
         "proof": "headless/test_headless_facet_grid_native.py",
     },
+    # PHASE_5_6 step 1.1: the style table of the native ND grid (tests first)
+    "DISPLAY.nd_grid_style": {
+        "name": "The style table of the native ND grid (dfdraw's style keys and defaults)",
+        "description": "One table of style values with dfdraw's key names and defaults, compared with dfdraw where it "
+                       "is installed, and RootInteractive's own safeguards (grid.max_cells); the order of priority "
+                       "given value, then style, then default (None, 0 and False count as given); unknown keys refused "
+                       "by name; points converted once to CSS pixels; dfdraw's matplotlib markers and line styles "
+                       "mapped to Bokeh's; the grid's default colours taken from the table (PHASE_5_6 step 1.1)",
+        "priority": "P1",
+        "backends": ["python"],
+        "layer": "unit",
+        "proof": "test_styleTable.py",
+    },
     "DISPLAY.axis_label": {
         "name": "Parametric axis label (ConcatenatedString)",
         "description": "Axis title from a template with a parameter, option metadata (AxisTitle) and None; follows "
