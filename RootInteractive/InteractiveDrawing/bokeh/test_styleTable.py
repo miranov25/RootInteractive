@@ -14,6 +14,9 @@ In plain words.
   - every marker and line style of dfdraw's lists has a Bokeh equivalent; dash lengths follow matplotlib's patterns;
   - the existing native grid takes its default colours from the table: unchanged by default, and changed when the
     table's default is changed (so no colour is written into the drawing code).
+- Added with PHASE_5_6 group B (the review of step 1.1): None, 0 and False given in a style; a given value is copied
+  too; the full expected list of markers (Bokeh name and angle); more than 10 groups take tab20; matplotlib's line
+  width; Bokeh's own marker names accepted.
 Author: Claude10.RI, 2026-12-23.
 """
 import math
@@ -22,6 +25,20 @@ import pytest
 
 GRID_COLOURS_TODAY = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#7f7f7f",
                       "#bcbd22", "#17becf"]          # Category10, the native grid's colours before step 1.1
+
+
+class KnownDefect(AssertionError):
+    """Raised only when the table shows the exact state before PHASE_5_6 group B (the review of step 1.1)."""
+
+
+def known_defect(condition, message):
+    if condition:
+        raise KnownDefect(message)
+
+
+# PHASE_5_6 group B, tests first: the four tests of the review of step 1.1 that need the new code fail only with
+# their exact state before it; the code commit removes this mark.
+NOT_YET = pytest.mark.xfail(strict=True, raises=KnownDefect, reason="comes with PHASE_5_6 group B")
 
 
 def table():
@@ -39,6 +56,10 @@ def test_defaults_equal_dfdraw(record_property):
     S = table()
     dfdraw_style = pytest.importorskip("dfextensions.dfdraw.style", reason="dfdraw is not installed here")
     record_property("dfdraw_style_file", dfdraw_style.__file__)
+    import hashlib
+    # the review of step 1.1: the log names the dfdraw file compared, with its MD5
+    print(f"DFDRAW_COMPARED {dfdraw_style.__file__} md5 "
+          f"{hashlib.md5(open(dfdraw_style.__file__, 'rb').read()).hexdigest()}")
     theirs = dfdraw_style.DEFAULT_STYLE
     missing = sorted(k for k in S.DFDRAW_DEFAULTS if k not in theirs)
     assert not missing, f"keys not in dfdraw's DEFAULT_STYLE ({dfdraw_style.__file__}): {missing}"
@@ -74,6 +95,72 @@ def test_given_none_zero_false_count_as_given():
         assert S.styleValue("grid.max_cells", given, style) is given
         assert S.entryValue({"cells": given}, "cells", "grid.max_cells", style) is given
     assert S.styleValue("grid.max_cells", S.NOT_GIVEN, style) == 30
+
+
+@pytest.mark.feature("DISPLAY.nd_grid_style")
+def test_none_zero_false_in_a_style_count_as_given():
+    """Group B (review of step 1.1): None, 0 and False written in a style are that style's values, not 'not given'."""
+    S = table()
+    for value in (None, 0, False):
+        assert S.styleValue("grid.max_cells", S.NOT_GIVEN, {"grid.max_cells": value}, {"grid.max_cells": 7}) is value
+        assert S.entryValue({}, "cells", "grid.max_cells", {"grid.max_cells": value}) is value
+
+
+@pytest.mark.feature("DISPLAY.nd_grid_style")
+@NOT_YET
+def test_a_given_value_is_copied_too():
+    """Group B (review of step 1.1): the description says every returned value is a copy; a given one too."""
+    S = table()
+    given = ["o", "s"]
+    got = S.styleValue("markers.cycle", given)
+    known_defect(got is given, "a given value is returned as it is, not copied (before group B)")
+    assert got == given and got is not given
+    got.append("^")
+    assert given == ["o", "s"]
+
+
+@pytest.mark.feature("DISPLAY.nd_grid_style")
+@NOT_YET
+def test_the_full_list_of_markers():
+    """Group B (review of step 1.1): every code with its Bokeh name and angle, so that two markers drawn as each other,
+    or a marker not turned, is noticed."""
+    S = table()
+    want = {"o": ("circle", 0.0), "s": ("square", 0.0), "^": ("triangle", 0.0), "v": ("inverted_triangle", 0.0),
+            "<": ("triangle", math.pi / 2), ">": ("triangle", -math.pi / 2), "D": ("square", math.pi / 4),
+            "h": ("hex", math.pi / 6), "P": ("plus", 0.0), "X": ("plus", math.pi / 4), "p": ("hex", 0.0)}
+    known_defect(S.MARKERS["X"][0] == "x", "X is drawn as a thin cross (before group B)")
+    assert sorted(S.MARKERS) == sorted(want)
+    for code, (name, angle) in want.items():
+        got = S.bokehMarker(code)
+        assert got[0] == name and got[1] == pytest.approx(angle), (code, got)
+    for code in ("^", "v", "<", ">"):
+        assert S.MARKERS[code][2].startswith("nearest: "), code
+    assert S.bokehMarker("diamond") == ("diamond", 0.0)        # a Bokeh name is accepted as it is
+
+
+@pytest.mark.feature("DISPLAY.nd_grid_style")
+@NOT_YET
+def test_more_than_ten_groups_take_tab20():
+    """The Architect's decision of 2026-12-23: more than 10 groups switch tab10 to tab20; a list or another palette is
+    kept."""
+    S = table()
+    known_defect(not hasattr(S, "groupColors"), "no colours for more than 10 groups (before group B)")
+    assert S.groupColors("tab10", 10) == GRID_COLOURS_TODAY
+    assert S.groupColors("tab10", 11) == S.paletteColors("tab20")
+    assert S.groupColors(["#000000", "#ffffff"], 12) == ["#000000", "#ffffff"]
+    assert S.groupColors("tab20", 3) == S.paletteColors("tab20")
+
+
+@pytest.mark.feature("DISPLAY.nd_grid_style")
+@NOT_YET
+def test_matplotlib_defaults_equal_matplotlib():
+    """The values dfdraw draws with because it sets none (the width of a profile's line and error bars)."""
+    S = table()
+    known_defect("lines.linewidth" not in S.STYLE_DEFAULTS, "no line width in the table (before group B)")
+    assert S.styleValue("lines.linewidth") == 1.5 and S.ptToPx(1.5) == pytest.approx(2.0)
+    mpl = pytest.importorskip("matplotlib", reason="matplotlib is not installed here")
+    for key, value in S.MATPLOTLIB_DEFAULTS.items():
+        assert mpl.rcParamsDefault[key] == value, key
 
 
 @pytest.mark.feature("DISPLAY.nd_grid_style")

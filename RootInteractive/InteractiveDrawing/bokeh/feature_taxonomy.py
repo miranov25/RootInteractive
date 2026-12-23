@@ -585,6 +585,19 @@ FEATURE_TAXONOMY = {
         "layer": "unit",
         "proof": "test_styleTable.py",
     },
+    # PHASE_5_6 group B: dfdraw's profile drawing on the native ND grid (tests first)
+    "DISPLAY.nd_grid_drawing": {
+        "name": "dfdraw's profile drawing on the native ND grid (markers joined by lines, error bars, min_entries)",
+        "description": "visualization_type scatter+line: per group a marker joined by a line on the same points; error "
+                       "sem or std as bars with caps; min_entries as a number or a slider (dfdraw's rule on rows); "
+                       "colours and markers by group rank from the style table, tab20 beyond 10 groups, group_colors "
+                       "and group_markers; the entry's style; a group shown and hidden with its markers and bars; the "
+                       "old types unchanged; wrong options refused by name (PHASE_5_6 group B)",
+        "priority": "P1",
+        "backends": ["python", "node"],
+        "layer": "integration",
+        "proof": "headless/test_headless_facet_grid_native_drawing.py",
+    },
     "DISPLAY.axis_label": {
         "name": "Parametric axis label (ConcatenatedString)",
         "description": "Axis title from a template with a parameter, option metadata (AxisTitle) and None; follows "
