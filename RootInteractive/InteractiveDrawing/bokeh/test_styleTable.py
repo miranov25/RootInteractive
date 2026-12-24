@@ -17,7 +17,9 @@ In plain words.
 - Added with PHASE_5_6 group B (the review of step 1.1): None, 0 and False given in a style; a given value is copied
   too; the full expected list of markers (Bokeh name and angle); more than 10 groups take tab20; matplotlib's line
   width; Bokeh's own marker names accepted.
-Author: Claude10.RI, 2026-12-23.
+- Added with group B v0.2: the option colors.many_groups (the colours of more than 10 groups); a marker that is not a
+  text refused by name.
+Author: Claude10.RI, 2026-12-23; group B v0.2 2026-12-24.
 """
 import math
 
@@ -141,6 +143,41 @@ def test_more_than_ten_groups_take_tab20():
     assert S.groupColors("tab10", 11) == S.paletteColors("tab20")
     assert S.groupColors(["#000000", "#ffffff"], 12) == ["#000000", "#ffffff"]
     assert S.groupColors("tab20", 3) == S.paletteColors("tab20")
+
+
+@pytest.mark.feature("DISPLAY.nd_grid_style")
+@pytest.mark.xfail(strict=True, raises=KnownDefect,
+                   reason="NOT YET CORRECTED (PHASE_5_6 group B v0.2): no option colors.many_groups")
+def test_colours_of_many_groups_are_an_option():
+    """Group B v0.2, the Architect's decision D2 of 2026-12-24: colors.many_groups chooses the colours of more than 10
+    groups with tab10: "tab20" (as decided on 2026-12-23) or "repeat" (tab10 repeated); its default None lets the grid
+    choose by its drawing. Another value is refused by name."""
+    import inspect
+    S = table()
+    known_defect("many" not in inspect.signature(S.groupColors).parameters, "no option colors.many_groups (group B)")
+    assert S.RI_DEFAULTS["colors.many_groups"] is None and S.MANY_GROUPS == ("tab20", "repeat")
+    assert S.groupColors("tab10", 12, "tab20") == S.paletteColors("tab20")
+    assert S.groupColors("tab10", 12, "repeat") == GRID_COLOURS_TODAY
+    assert S.groupColors("tab10", 10, "tab20") == GRID_COLOURS_TODAY
+    assert S.groupColors(["#000000"], 12, "tab20") == ["#000000"]
+    with pytest.raises(ValueError, match=r"colors.many_groups 'tab30': one of \['tab20', 'repeat'\]"):
+        S.groupColors("tab10", 12, "tab30")
+
+
+@pytest.mark.feature("DISPLAY.nd_grid_style")
+@pytest.mark.xfail(strict=True, raises=KnownDefect,
+                   reason="NOT YET CORRECTED (PHASE_5_6 group B v0.2): a list as a marker: TypeError")
+def test_a_marker_that_is_not_a_text_is_refused_by_name():
+    """Group B v0.2 (review summary 3.6): a list as a marker was refused with Python's own TypeError."""
+    S = table()
+    try:
+        S.bokehMarker([])
+    except TypeError as exc:
+        raise KnownDefect(f"a list as a marker: TypeError {exc}")
+    except ValueError as exc:
+        assert "marker []" in str(exc)
+    else:
+        raise AssertionError("a list as a marker is accepted")
 
 
 @pytest.mark.feature("DISPLAY.nd_grid_style")

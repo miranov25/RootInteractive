@@ -116,15 +116,19 @@ def _expected(df, grid, stat="mean", min_entries=0, error=None, mask=None):
     if error is None:
         return {key: (x, y, None, None) for key, (x, y) in lines.items()}
     err = F.oracle_lines(ref, grid, stat=error, min_entries=min_entries)
+    rows = F.oracle_lines(ref, grid, stat="count", min_entries=min_entries)
     for key, (x, y) in lines.items():
-        e = err[key][1]
+        # group B v0.2 (summary 3.3): one row has no spread, so dfdraw draws no error bar there
+        e = np.where(np.asarray(rows[key][1], float) < 2, np.nan, err[key][1])
         out[key] = (x, y, y - e, y + e)
     return out
 
 
 def _check(drawn, expected, what, error=True):
     """Each group of each cell: the line and the markers draw the oracle's points; the error bars stand at the same
-    X from y - error to y + error; nothing else is drawn."""
+    X from y - error to y + error; nothing else is drawn (group B v0.2: the invisible segments that hold the ends of
+    the error bars for the Y range, "/reach", are checked by their own tests)."""
+    drawn = {k: v for k, v in drawn.items() if not k.endswith("/reach")}
     want = set()
     for (r, c, k), (x, y, lo, up) in expected.items():
         for part in ("", "markers") + (("errors",) if error else ()):
@@ -245,7 +249,7 @@ def test_b6_the_entrys_style_and_given_options_win():
     assert line.glyph.line_width == pytest.approx(4.0) and bars.upper_head.size == pytest.approx(16.0)
     given = {"group_colors": ["#111111", "#222222", "#333333", "#444444", "#555555"],
              "group_markers": ["s", "^", "diamond", "o", "v"], "size": 5}
-    models = _models(df, _arrays(extra=dict(given, style=style)))
+    models = _models(df, _arrays(extra=dict(given, style=style, error="std")))     # v0.2: capsize needs error bars
     for k in range(5):
         line, marks = models[f"{F.ENTRY}[0,0]:{k}"], models[f"{F.ENTRY}[0,0]:{k}/markers"]
         assert line.glyph.line_color == given["group_colors"][k], "group_colors is ignored"
