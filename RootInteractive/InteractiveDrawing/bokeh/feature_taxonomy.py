@@ -598,6 +598,29 @@ FEATURE_TAXONOMY = {
         "layer": "integration",
         "proof": "headless/test_headless_facet_grid_native_drawing.py",
     },
+    # PHASE_5_6 group C: the layout around the cells of the native ND grid (tests first)
+    "DISPLAY.nd_grid_layout": {
+        "name": "the layout around the cells of the native ND grid, by dfdraw's common rule",
+        "description": "logarithmic axes; facets only and groups only; one facet variable wrapped into rows (ncols); "
+                       "ranges common to all cells, a row or a column, with the axis numbers where no neighbour shows "
+                       "them; title, selection, legend and axis labels (PHASE_5_6 group C)",
+        "priority": "P1",
+        "backends": ["python", "node", "browser"],
+        "layer": "integration",
+        "proof": "headless/test_headless_facet_grid_native_layout_corrections.py, "
+                 "headless/test_headless_facet_grid_native_layout.py",
+    },
+    # PHASE_5_6 group C, fourth part: figures and controls on one screen (tests first)
+    "DISPLAY.page_layout": {
+        "name": "the figures and the controls of a page on one screen (page_layout='window')",
+        "description": "plots as high as the window allows, small distances, dfdraw's subplot_spacing and "
+                       "figure_margins; a tab of figures scrolls only as the last resort and for itself, controls never; "
+                       "numbers that do not touch (PHASE_5_6 group C)",
+        "priority": "P1",
+        "backends": ["python", "node", "browser"],
+        "layer": "integration",
+        "proof": "headless/test_headless_page_layout.py",
+    },
     "DISPLAY.axis_label": {
         "name": "Parametric axis label (ConcatenatedString)",
         "description": "Axis title from a template with a parameter, option metadata (AxisTitle) and None; follows "

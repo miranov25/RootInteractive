@@ -437,8 +437,10 @@ def _browser_page(headless_session, tmp_path, kind, df):
     return _open_browser_page(headless_session, p)
 
 
-def _open_browser_page(headless_session, p):
-    """Open the saved page `p` in Chromium (PHASE_5 Group 6c: split from _browser_page, for the template page)."""
+def _open_browser_page(headless_session, p,
+                       ready="window.Bokeh && Bokeh.documents.length > 0 && Bokeh.documents[0].is_idle"):
+    """Open the saved page `p` in Chromium (PHASE_5 Group 6c: split from _browser_page, for the template page) and wait
+    until `ready` holds (PHASE_5_6 group C: a page that stays blank is never idle)."""
     from RootInteractive.InteractiveDrawing.bokeh.headless.engine import vendor
     from RootInteractive.InteractiveDrawing.bokeh.headless.engine.runner import HELPER_JS
     routes = {pat.replace("**/", "/"): path for pat, path in vendor.routes().items()}
@@ -460,7 +462,7 @@ def _open_browser_page(headless_session, p):
     page.route("**/*", route)
     page.add_init_script(HELPER_JS)
     page.goto(p.resolve().as_uri())
-    page.wait_for_function("window.Bokeh && Bokeh.documents.length > 0 && Bokeh.documents[0].is_idle")
+    page.wait_for_function(ready)
     return ctx, page, errors
 
 

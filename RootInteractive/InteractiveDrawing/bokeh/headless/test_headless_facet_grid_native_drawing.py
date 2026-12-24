@@ -23,6 +23,7 @@ import numpy as np
 import pytest
 
 from .dashboards import facet_grid_native as F
+from .dashboards import facet_grid_one_side as ONE_SIDE
 from .test_headless_facet_grid_native import GROUP_SET_JS, ROWS_SMALL, _table, _native
 from .engine.runner import SETTLE_ROUNDS
 
@@ -65,7 +66,7 @@ def _arrays(grid=GRID, extra=None, **kw):
     """The native page's arrays with dfdraw's drawing: markers joined by lines, Y the mean."""
     options = {"visualization_type": "scatter+line"}
     options.update(extra or {})
-    return F.native_arrays(grid, y_stat="mean", extra=options, **kw)
+    return ONE_SIDE.native_arrays(grid, y_stat="mean", extra=options, **kw)
 
 
 def _models(df, arrays):
@@ -111,12 +112,12 @@ def _key(r, c, k, part=""):
 def _expected(df, grid, stat="mean", min_entries=0, error=None, mask=None):
     """{(r, c, k): (x, y, lower, upper)} from the oracle; lower/upper None without error bars."""
     ref = F.dfdraw_profile(df, grid, mask)
-    lines = F.oracle_lines(ref, grid, stat=stat, min_entries=min_entries)
+    lines = ONE_SIDE.oracle_lines(ref, grid, stat=stat, min_entries=min_entries)
     out = {}
     if error is None:
         return {key: (x, y, None, None) for key, (x, y) in lines.items()}
-    err = F.oracle_lines(ref, grid, stat=error, min_entries=min_entries)
-    rows = F.oracle_lines(ref, grid, stat="count", min_entries=min_entries)
+    err = ONE_SIDE.oracle_lines(ref, grid, stat=error, min_entries=min_entries)
+    rows = ONE_SIDE.oracle_lines(ref, grid, stat="count", min_entries=min_entries)
     for key, (x, y) in lines.items():
         # group B v0.2 (summary 3.3): one row has no spread, so dfdraw draws no error bar there
         e = np.where(np.asarray(rows[key][1], float) < 2, np.nan, err[key][1])
