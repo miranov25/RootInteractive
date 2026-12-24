@@ -33,19 +33,7 @@ from .test_headless_facet_grid_native_drawing_v0_2 import TWELVE, _page, _tab
 from .engine.runner import SETTLE_ROUNDS
 
 # the tests that fail with KnownDefect before the code (strict expected failures); the code commit empties it
-KNOWN_WRONG = {
-    "test_k1_the_range_of_the_minimum_may_be_an_array": "a numpy array is refused with an unclear error",
-    "test_k1_an_array_with_a_wrong_end_is_refused_by_name": "a numpy array is refused with an unclear error",
-    "test_k2_a_whole_number_may_be_written_as_a_float": "3.0 is refused",
-    "test_k3_many_groups_none_is_the_default": "None is refused",
-    "test_k4_the_minimum_follows_a_menu": "KeyError 'cdsFull'",
-    "test_k4_two_grids_share_one_menu": "KeyError 'cdsFull'",
-    "test_k5_a_logarithmic_axis_is_drawn_where_it_is_asked_for": "ignored",
-    "test_k5_a_logarithmic_page_is_not_blank": "inner tick labels of font size 0",
-    "test_k6_a_style_for_the_whole_page_serves_the_grids_that_use_it": "refused",
-    "test_k6_the_entrys_style_goes_before_the_pages_key_by_key": "the page's style is lost as a whole",
-    "test_k7_the_reach_stays_invisible_after_a_selection": "10 % opacity",
-}
+KNOWN_WRONG = {}
 
 
 def _known(f):

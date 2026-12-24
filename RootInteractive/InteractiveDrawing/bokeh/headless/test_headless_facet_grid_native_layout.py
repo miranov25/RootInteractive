@@ -38,21 +38,7 @@ from .engine.runner import SETTLE_ROUNDS
 
 LAYOUT = pytest.mark.feature("DISPLAY.nd_grid_layout")
 # the tests that fail with KnownDefect before the code (strict expected failures); the code commit empties it
-KNOWN_WRONG = {
-    "test_s1_only_facets_or_only_groups_draw_the_oracle": "refused",
-    "test_s1_colours_legend_and_headings_of_only_facets_or_only_groups": "refused",
-    "test_s2_ncols_wraps_the_cells_into_rows": "no option ncols",
-    "test_s2_the_wrapped_cells_draw_the_same_points": "no option ncols",
-    "test_s3_common_ranges_and_the_numbers_on_the_axes": "no options sharex, sharey",
-    "test_s3_the_lowest_cell_of_each_column_has_numbers": "no option ncols",
-    "test_s4_cells_without_a_common_range_show_their_numbers": "inner numbers hidden always",
-    "test_s5_axis_labels_for_the_grid_or_for_each_cell": "no option xlabel",
-    "test_s6_the_numbers_of_the_headings_have_a_format": "no option facet_label_format",
-    "test_s7_all_plots_have_the_same_size_without_empty_bands": "no option ncols",
-    "test_s8_an_emptied_cell_says_no_data": "no text",
-    "test_s9_equal_values_in_two_places_are_accepted": "the options do not exist",
-    "test_s9_wrong_options_are_refused_by_name": "the options do not exist",
-}
+KNOWN_WRONG = {}
 
 
 def _known(f):

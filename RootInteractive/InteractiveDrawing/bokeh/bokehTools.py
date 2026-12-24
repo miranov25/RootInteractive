@@ -38,9 +38,14 @@ from RootInteractive.InteractiveDrawing.bokeh.ColumnFilter import ColumnFilter
 from RootInteractive.InteractiveDrawing.bokeh.BandPolygons import BandPolygons
 from RootInteractive.InteractiveDrawing.bokeh.HistogramQuantiles import HistogramQuantiles
 from RootInteractive.InteractiveDrawing.bokeh.LegendRows import LegendRows
-from RootInteractive.InteractiveDrawing.bokeh.styleTable import (MANY_GROUPS, NOT_GIVEN, bokehMarker, checkStyle,
+from RootInteractive.InteractiveDrawing.bokeh.styleTable import (AXES_TITLESIZE, LAYOUT_KEYS, MANY_GROUPS, NOT_GIVEN,
+                                                                   bokehMarker, checkLayoutValue, checkStyle, fontSize,
                                                                    groupColors, paletteColors, ptToPx,
                                                                    styleValue)  # PHASE_5_6
+from RootInteractive.InteractiveDrawing.bokeh.GridDescription import GridDescription  # PHASE_5_6 group C
+from RootInteractive.InteractiveDrawing.bokeh.GridLabels import GridLabels
+from RootInteractive.InteractiveDrawing.bokeh.FitGrid import FitGrid
+from RootInteractive.InteractiveDrawing.bokeh.PageFit import PageFit
 from RootInteractive.InteractiveDrawing.bokeh.QuantileCurveLabels import QuantileCurveLabels
 from bokeh.models import LabelSet
 from RootInteractive.InteractiveDrawing.bokeh.LazyIntersectionFilter import LazyIntersectionFilter
@@ -200,6 +205,75 @@ def processBokehLayoutArray(widgetLayoutDesc, widgetArray: list, widgetDict: dic
     """
     return processBokehLayoutArrayRenderers(widgetLayoutDesc, widgetArray, widgetDict, isHorizontal, options)[0]
 
+MAX_LIST_LINES = 12
+PAGE_FIT_KEYS = ("scroll", "min_plot_height", "max_plot_height")
+
+
+def pageFit(options):
+    """PHASE_5_6 group C, the page layout (the Architect's decisions of 2026-12-24): the figures and the controls on one
+    screen. The page asks for it with page_layout="window", or with a dictionary of PAGE_FIT_KEYS; without it the page is
+    laid out as before.
+    - The figures get the height that the window leaves above the controls; the plots become lower, down to
+      min_plot_height (40 px).
+    - scroll "auto" (the default): a tab of figures that still does not fit scrolls, each tab for itself; "never": its
+      plots become lower still. The controls never scroll.
+    - max_plot_height: the plots of a grid are not higher (333 px); the figure of an ordinary entry never becomes higher
+      than its own height.
+    The last dictionary of a tab's description (where plot_height stands) may give the same keys for this tab; then
+    comes page_layout, then the page's style (page.scroll, ...), then the default.
+    Returns None without page_layout, else the values of each tab of figures (one tab for a page without tabs)."""
+    asked, layout = options.get("page_layout"), options.get("layout")
+    tabs = layout if isinstance(layout, dict) and "facetGrid" not in layout else {None: layout}
+    own = {}
+    for title, desc in tabs.items():
+        last = desc[-1] if isinstance(desc, list) and desc else desc
+        last = last if isinstance(last, dict) else {}
+        own[title] = {k: last[k] for k in PAGE_FIT_KEYS if last.get(k) is not None}
+        if own[title] and asked is None:
+            raise ValueError(f"layout: {list(own[title])} are used only with the page option page_layout='window'")
+    if asked is None:
+        return None
+    given = {} if isinstance(asked, str) and asked == "window" else asked
+    if not isinstance(given, dict) or any(k not in PAGE_FIT_KEYS for k in given):
+        raise ValueError(f"page_layout must be 'window' or a dictionary with the keys {list(PAGE_FIT_KEYS)}; got {asked!r}")
+    style = options.get("style") or {}
+    out = []
+    for title, desc in own.items():
+        where = "page_layout" if title is None else f"layout, tab {title!r}"
+        values = {}
+        for k in PAGE_FIT_KEYS:
+            source, name = (desc, where) if k in desc else (given, "page_layout") if given.get(k) is not None else (None, "")
+            values[k] = checkLayoutValue(f"{name} {k}", k, source[k]) if source is not None else \
+                checkLayoutValue(f"page.{k}", k, styleValue(f"page.{k}", NOT_GIVEN, style))
+        if values["min_plot_height"] > values["max_plot_height"]:
+            raise ValueError(f"{where}: min_plot_height {values['min_plot_height']!r} is larger than max_plot_height "
+                             f"{values['max_plot_height']!r}")
+        out.append(values)
+    return out
+
+
+def _fitLayout(desc):
+    """The description of the figures' layout with "fit" in every facet grid (a copy)."""
+    if isinstance(desc, dict) and "facetGrid" in desc:
+        return {**desc, "facetGrid": {**desc["facetGrid"], "fit": True}} if isinstance(desc["facetGrid"], dict) else desc
+    if isinstance(desc, dict):
+        return {k: _fitLayout(v) if isinstance(v, (dict, list)) else v for k, v in desc.items()}
+    if isinstance(desc, list):
+        return [_fitLayout(v) if isinstance(v, (dict, list)) else v for v in desc]
+    return desc
+
+
+def fitPage(figures, controls, tabs):
+    """The page of the figures' layout `figures` above the controls, fitted to the window (PageFit). Every figure keeps
+    its width and gets its height from the page: the mode that couples the two ("scale_width") is replaced."""
+    from bokeh.models import LayoutDOM
+    for model in figures.references():
+        if isinstance(model, LayoutDOM) and model.sizing_mode in ("scale_width", "scale_both"):
+            model.sizing_mode = "stretch_width"
+    return PageFit(children=[figures] + ([controls] if controls is not None else []), tabs=tabs,
+                   sizing_mode="stretch_width", name="ri_page")
+
+
 def processBokehLayoutArrayRenderers(widgetLayoutDesc, widgetArray: list, widgetDict: dict={}, isHorizontal: bool=False, options: dict=None):
     if options is None:
         options = {
@@ -273,7 +347,7 @@ def processBokehLayoutArrayRenderers(widgetLayoutDesc, widgetArray: list, widget
             figure.legend.visible = optionLocal["legend_visible"]
         if "plot_width" in optionLocal:
             figure.width = optionLocal["plot_width"] // nRows
-        if "plot_height" in optionLocal:
+        if "plot_height" in optionLocal and not isinstance(figure, FitGrid):
             figure.height = optionLocal["plot_height"]
         if isinstance(figure, Plot):
             renderers += [i.data_source for i in figure.renderers if isinstance(i.data_source, DownsamplerCDS)]
@@ -289,7 +363,13 @@ def processBokehLayoutArrayRenderers(widgetLayoutDesc, widgetArray: list, widget
 
 FACET_GRID_KEYS = ("cells", "title", "xTitle", "yTitle", "columnHeadings", "rowHeadings", "cellTitles", "legend",
                    "commonX", "commonY", "footer", "plot_height", "sizing_mode", "min_border_left", "min_border_bottom",
-                   "cellTexts")
+                   "cellTexts",
+                   # PHASE_5_6 group C: one axis label in each cell; no empty bands where a cell shows no numbers
+                   "cellXTitle", "cellYTitle", "compact",
+                   # a GridDescription above the cells instead of the title and the legend strip
+                   "description",
+                   # the page layout: dfdraw's distances and margins, and the plots' height from the window
+                   "subplot_spacing", "figure_margins", "fit")
 
 
 def _facetText(text, vertical=False, size="10pt", bold=False, align="center"):
@@ -557,6 +637,60 @@ def _cellText(fig, text):
     return label
 
 
+def _insideRows(n, options):
+    """The columns and rows of a legend of n entries inside a cell."""
+    ncol = min(options["ncol"], n) if options["ncol"] is not None else \
+        1 if options["max_rows"] is None else math.ceil(n / options["max_rows"])
+    return ncol, math.ceil(n / ncol)
+
+
+def _legendInside(fig, legend, options, plot_height):
+    """PHASE_5_6 group C: a legend inside a cell by dfdraw's rule for legends inside (specification v0.8, section 2): one
+    column first, more only when there are more entries than max_rows (or ncol, when given); not higher than
+    max_height_fraction of the plot area, else the font gets smaller, 1 pt at a time down to min_fontsize; there it
+    stays complete, with a warning."""
+    ncol, rows = _insideRows(len(legend.items), options)
+    n = len(legend.items)
+    room = math.inf if options["max_height_fraction"] is None else \
+        options["max_height_fraction"] * max(40, plot_height - CELL_TODAY)
+    low = min(options["fontsize"], options["min_fontsize"])
+    size = options["fontsize"]
+    while size > low and rows * 1.25 * ptToPx(size) > room:
+        size = max(low, size - 1)
+    if rows * 1.25 * ptToPx(size) > room:
+        logging.warning(f"facet_by / group_by: the legend inside the cells ({n} entries) is higher than "
+                        f"{options['max_height_fraction']:g} of the plot at {size:g} pt; legend='shared' puts it above")
+    px = ptToPx(size)
+    legend.update(label_text_font_size=fontSize(size), ncols=ncol, nrows="auto", location=options["location"],
+                  label_height=round(1.25 * px), glyph_height=round(1.25 * px), glyph_width=round(2 * px),
+                  label_standoff=round(px / 2), spacing=0, padding=3, margin=5, background_fill_alpha=0.7,
+                  border_line_color=None)
+    if options["title"] not in (NOT_GIVEN, None):
+        legend.update(title=options["title"], title_text_font_size=fontSize(size))
+    fig.add_layout(legend)
+
+
+def _noDataText(fig, sources, y_name):
+    """PHASE_5_6 group C (the Architect's decision of 2026-12-23): a cell that a cut empties stays in its place and says
+    "(no data)", as dfdraw does. The text is shown while none of the cell's curves has a point; it is checked when their
+    rows change and when the cell gets its size."""
+    from bokeh.models import CustomJS
+    label = _cellText(fig, "(no data)")
+    label.visible = False
+    check = CustomJS(args={"label": label, "sources": sources, "column": y_name}, code="""
+        // whether any curve of the cell has a point: the first finite Y ends the search
+        let empty = true
+        for (const s of sources) {
+            for (const v of (s.get_column(column) ?? [])) if (Number.isFinite(v)) { empty = false; break }
+            if (!empty) break
+        }
+        if (label.visible !== empty) label.visible = empty
+    """)
+    for s in sources:
+        s.js_on_change("change", check)
+    fig.js_on_change("inner_width", check)
+
+
 def _replaceRange(fig, old, new):
     """Stage 7: a cell's range shared with the grid. The models of the cell that read its range (stage 4's quantile
     lines, stage 7's curve labels: the shown range decides what they draw) read the shared one too; else they would
@@ -573,6 +707,132 @@ def _replaceRange(fig, old, new):
         fig.y_range = new
 
 
+def _hideTickLabels(axes):
+    """The numbers of an inner cell's axis are not drawn. PHASE_5_6 group C: on a logarithmic axis Bokeh 3.3 writes
+    powers of ten with an exponent, and with a font size of 0 it cannot place them ("invalid bbox"): the page stayed
+    blank. There the labels are empty texts instead."""
+    from bokeh.models import CustomJSTickFormatter, LogAxis
+    for axis in axes:
+        if isinstance(axis, LogAxis):
+            axis.formatter = CustomJSTickFormatter(code="return ''")
+        else:
+            axis.major_label_text_font_size = "0px"
+
+
+# the room of a cell around its plot area, in CSS pixels (Bokeh's fonts of 11 and 13 px): a heading; X numbers and Y
+# numbers (min_border_left, 60 by default); the axis titles of the cell; the outer edge of the grid; between two plots
+CELL_HEADING, CELL_X_NUMBERS, CELL_AXIS_TITLE, CELL_EDGE, CELL_GAP = 27, 28, 23, 8, 4
+GRID_AXIS_LABEL = 29     # one X label under the grid (11 pt, with Bokeh's margin)
+CELL_TODAY = 67          # the room of a cell of the older grid: a heading (27) and min_border_bottom (40)
+GRID_TOOLBAR = 30        # the toolbar of the grid
+ROW_HEADING_FONT = 12    # the font of a horizontal row heading in px
+
+
+def _rowHeadings(texts):
+    """The headings of the rows, horizontal, in at most two lines ("f [0, 1)": the variable, then its bin), so that they
+    fit beside low plots. Returns the text panels and their width in px (estimated: 0.58 of the font per letter)."""
+    import html
+    panels, longest = [], 0
+    for text in texts:
+        name, _, rest = str(text).partition(" ")
+        lines = [name, rest] if rest else [name]
+        longest = max(longest, *(len(line) for line in lines))
+        panels.append("<br>".join(html.escape(line) for line in lines))
+    width = min(170, math.ceil(0.58 * ROW_HEADING_FONT * longest) + 8)
+    return [Div(text=t, margin=0, sizing_mode="stretch_width", align="center", disable_math=False,
+                styles={"font-size": f"{ROW_HEADING_FONT}px", "line-height": "1.15", "text-align": "center",
+                        "overflow-wrap": "anywhere"}) for t in panels], width
+
+
+def _gridToolbar(figures):
+    """One toolbar for the whole grid, as Bokeh's gridplot makes it, instead of one in every cell (30 px each)."""
+    from bokeh.layouts import group_tools
+    from bokeh.models import Toolbar
+    tools = [t for f in figures for t in f.toolbar.tools]
+    logo = figures[0].toolbar.logo
+    for f in figures:
+        f.toolbar_location = None
+    return Toolbar(tools=group_tools(tools), logo=logo) if tools else None
+
+
+def _compactCells(figures, numbers, d, heading_width, tools_width):
+    """PHASE_5_6 group C (dfdraw's rule "space only for what is present"): the borders and the heights of the cells and
+    the widths of their columns, so that a cell keeps room only for what it shows and all plot areas have the same
+    size. Within a row all cells have the room of the fullest one, within a column too.
+    - Two plots with nothing written between them are CELL_GAP px apart, and draw no ticks there; a cell's numbers that
+      would touch each other or reach into the neighbour cell are left out (GridLabels).
+    - subplot_spacing [w, h], as in dfdraw: the distance of two plots as a part of a plot's width and height; the room
+      that the texts need is always kept.
+    - figure_margins [left, right, top, bottom], as in dfdraw: where the plots begin and end, as parts of the grid's
+      width and height; again the texts keep their room.
+    Returns the tracks of the columns and of the rows as CSS lengths, the track of each column and of each row of cells
+    (a given distance or margin is an empty track of its own), and the borders above and below the plots of each row."""
+    left_numbers = d.get("min_border_left", 60)
+    frame = max(40, (d.get("plot_height") or 200) - CELL_TODAY)
+    spacing, margins = d.get("subplot_spacing"), d.get("figure_margins")
+    half = 0 if spacing is not None else CELL_GAP / 2
+    nrows, ncols = len(figures), max(len(r) for r in figures)
+    left, right = [half] * ncols, [half] * (ncols - 1) + [CELL_EDGE]
+    borders = []
+    for i, r in enumerate(figures):
+        top = CELL_HEADING if any(f.title.text.strip() for f in r) else CELL_EDGE if i == 0 else half
+        bottom = (CELL_X_NUMBERS if any(numbers[(i, j)][0] for j in range(len(r))) else half) \
+            + (CELL_AXIS_TITLE if d.get("cellXTitle") else 0)
+        borders.append([top, bottom])
+        for j, f in enumerate(r):
+            left[j] = max(left[j], (left_numbers if numbers[(i, j)][1] else CELL_EDGE if j == 0 else half)
+                          + (CELL_AXIS_TITLE if d.get("cellYTitle") else 0))
+    if spacing is not None and ncols > 1:
+        left[1:] = [max(left[1:])] * (ncols - 1)                 # one distance between all columns
+    for i, r in enumerate(figures):
+        for j, f in enumerate(r):
+            f.min_border_top, f.min_border_bottom = map(math.ceil, borders[i])
+            f.min_border_left, f.min_border_right = math.ceil(left[j]), math.ceil(right[j])
+            f.height = frame + f.min_border_top + f.min_border_bottom
+            f.title.visible = bool(f.title.text.strip())
+            for vertical, axes in enumerate((f.xaxis, f.yaxis)):
+                for axis in axes:
+                    axis.minor_tick_line_color = None                # as matplotlib; low plots would be full of them
+                    if numbers[(i, j)][vertical]:
+                        axis.major_label_policy = GridLabels(plot=f, vertical=bool(vertical))
+                    else:                                        # no ticks into the narrow gap
+                        axis.update(major_tick_out=0, minor_tick_out=0, major_tick_line_color=None,
+                                    major_label_text_color=None)
+    # the columns: lead (the Y title and the row headings), an optional margin, the cells, an optional margin, the tools
+    lead = (30 if d.get("yTitle") else 0) + heading_width
+    room = f"100% - {lead + sum(left) + sum(right) + tools_width:g}px"
+    before = after = "0px"
+    if margins is not None:
+        before = f"calc(max(0px, {margins[0]:g} * 100% - {lead + left[0]:g}px))"
+        after = f"calc(max(0px, {1 - margins[1]:g} * 100% - {right[-1] + tools_width:g}px))"
+        room += f" - {before} - {after}"
+    width, between = f"({room}) / {ncols}", "0px"
+    if spacing is not None and ncols > 1:
+        b, w = right[0] + left[1], spacing[0]
+        width = f"min(({room}) / {ncols}, ({room} + {(ncols - 1) * b:g}px) / {ncols + (ncols - 1) * w:g})"
+        between = f"calc(max(0px, {w:g} * {width} - {b:g}px))"
+    cols, col_of = [before] if margins is not None else [], []
+    for j in range(ncols):
+        if j and spacing is not None:
+            cols.append(between)
+        col_of.append(len(cols))
+        cols.append(f"calc({width} + {left[j] + right[j]:g}px)")
+    if margins is not None:
+        cols.append(after)
+    # the rows: --ri-plot is the height of a plot, set by the page (PageFit), else the grid's own
+    borders = [[math.ceil(top), math.ceil(bottom)] for top, bottom in borders]
+    plot = f"var(--ri-plot, {frame:g}px)"
+    rows, row_of = ["var(--ri-above, 0px)"] if margins is not None else [], []
+    for i, (top, bottom) in enumerate(borders):
+        if i and spacing is not None:
+            rows.append(f"calc(max(0px, {spacing[1]:g} * {plot} - {borders[i - 1][1] + top:g}px))")
+        row_of.append(len(rows))
+        rows.append(f"calc({plot} + {top + bottom}px)")
+    if margins is not None:
+        rows.append("var(--ri-below, 0px)")
+    return cols, rows, col_of, row_of, borders
+
+
 def buildFacetGrid(description, widgetArray, widgetDict):
     """PHASE_5_2 stage 5 (FR-RI-5): figures in a grid, as dfdraw draws a facet grid (its default page):
     - a title over the whole grid ("title", lines split at "\\n");
@@ -581,7 +841,16 @@ def buildFacetGrid(description, widgetArray, widgetDict):
     - column headings over the top row ("columnHeadings"), row headings left of each row ("rowHeadings", vertical), or
       a title per cell ("cellTitles"); otherwise the cells have no title;
     - one X title under the grid and one Y title left of it, vertical ("xTitle", "yTitle"); the cells show none;
-    - the same ranges in every cell ("commonX", "commonY", both on by default); tick labels only on the outer cells;
+    - the same ranges in every cell ("commonX", "commonY", both True by default). PHASE_5_6 group C, dfdraw's common
+      rule (specification v0.8, section 3b): "row" or "col" give one range to each row or column, False to each cell.
+      The numbers of an axis are left out only where a neighbour with the same range shows them: Y numbers stand at the
+      first cell of a row with one Y range, X numbers at the lowest cell of a column with one X range (also when the
+      last row is not complete), else at every cell (the compiler's request PH3-7);
+    - "cellXTitle", "cellYTitle": an axis title in every cell instead of one for the grid;
+    - "compact": a cell keeps room only for what it shows (numbers, a heading, its own axis titles); all plot areas have
+      the same size, that of a cell of plot_height with a heading and numbers;
+    - the page layout (PHASE_5_6 group C): "subplot_spacing" and "figure_margins" as in dfdraw (see _compactCells); "fit":
+      the page gives the plots their height (FitGrid; pageFit); both build the grid "compact";
     - an optional footer under the grid ("footer": a text or a list of lines, e.g. the meaning of each variable);
     - stage 11 (request PH3-5): a text inside a cell ("cellTexts", rows of texts in the shape of "cells"; None or ""
       for none), e.g. "(no data)" where a facet value has no rows, as dfdraw writes it. It is given, not computed from
@@ -601,6 +870,11 @@ def buildFacetGrid(description, widgetArray, widgetDict):
     if not isinstance(cells, list) or not cells or not all(isinstance(r, list) and r for r in cells):
         raise ValueError(f"facetGrid: cells must be a list of rows of figure indices; got {cells!r}")
     nrows, ncols = len(cells), max(len(r) for r in cells)
+    for key in ("subplot_spacing", "figure_margins"):
+        checkLayoutValue(f"facetGrid: {key}", key, d.get(key))
+    fit = bool(d.get("fit"))
+    if (fit or d.get("subplot_spacing") is not None or d.get("figure_margins") is not None) and not d.get("compact"):
+        d = {**d, "compact": True}
     figures = []
     for r in cells:
         row_figures = []
@@ -633,26 +907,34 @@ def buildFacetGrid(description, widgetArray, widgetDict):
         raise ValueError(f"facetGrid: unknown legend {legend_mode!r}; the accepted values are 'top', 'none'")
     sizing_mode = d.get("sizing_mode", "stretch_width")
     flat = [f for r in figures for f in r]
-    first = flat[0]
-    for f in flat:
-        if d.get("commonX", True) and f.x_range is not first.x_range:
-            _replaceRange(f, f.x_range, first.x_range)
-        if d.get("commonY", True) and f.y_range is not first.y_range:
-            _replaceRange(f, f.y_range, first.y_range)
-        f.sizing_mode = "stretch_width"
-        if d.get("plot_height") is not None:
-            f.height = d["plot_height"]
-        f.title.text = " "               # a title line in every cell (empty where none), so that the frames line up
-        for axis in f.xaxis + f.yaxis:
-            axis.axis_label = None
+    share = {"x": d.get("commonX", True), "y": d.get("commonY", True)}
+    lowest = {j: i for i, r in enumerate(figures) for j in range(len(r))}        # the last row of each column
+    first_of = {}
     for i, r in enumerate(figures):
         for j, f in enumerate(r):
-            # tick labels only on the bottom row and the left column; every cell keeps the same border for them
-            # (min_border_left, min_border_bottom), so that all frames have the same size
-            if i < nrows - 1:
-                f.xaxis.major_label_text_font_size = "0px"
-            if j > 0:
-                f.yaxis.major_label_text_font_size = "0px"
+            for axis, get in (("x", lambda g: g.x_range), ("y", lambda g: g.y_range)):
+                if share[axis]:
+                    key = (axis, i if share[axis] == "row" else j if share[axis] == "col" else None)
+                    shared = first_of.setdefault(key, get(f))
+                    if get(f) is not shared:
+                        _replaceRange(f, get(f), shared)
+            f.sizing_mode = "stretch_width"
+            if d.get("plot_height") is not None:
+                f.height = d["plot_height"]
+            f.title.text = " "           # a title line in every cell (empty where none), so that the frames line up
+            for axes, text in ((f.xaxis, d.get("cellXTitle")), (f.yaxis, d.get("cellYTitle"))):
+                for axis in axes:
+                    axis.axis_label = text
+    numbers = {}                                     # (row, column) -> whether the cell shows its X and its Y numbers
+    for i, r in enumerate(figures):
+        for j, f in enumerate(r):
+            # every cell keeps the same border for the numbers (min_border_left, min_border_bottom), so that all frames
+            # have the same size (with "compact" the borders are set below)
+            numbers[(i, j)] = (i == lowest[j] or share["x"] in (False, "row"), j == 0 or share["y"] in (False, "col"))
+            if not numbers[(i, j)][0]:
+                _hideTickLabels(f.xaxis)
+            if not numbers[(i, j)][1]:
+                _hideTickLabels(f.yaxis)
             f.min_border_left = d.get("min_border_left", 60)
             f.min_border_bottom = d.get("min_border_bottom", 40)
             if cell_texts is not None and cell_texts[i][j]:
@@ -662,33 +944,86 @@ def buildFacetGrid(description, widgetArray, widgetDict):
             elif d.get("columnHeadings") is not None and i == 0:
                 f.title.text = str(d["columnHeadings"][j]) or " "
             f.title.align = "center"
-    # the grid: column 0 the Y title, column 1 the row headings, columns 2.. the cells
+    row_headings, heading_width = None, 0
+    if d.get("rowHeadings") is not None:
+        frame = (d.get("plot_height") or 200) - CELL_TODAY
+        if d.get("compact") and (fit or any(8 * len(str(t)) > frame for t in d["rowHeadings"])):
+            row_headings, heading_width = _rowHeadings(d["rowHeadings"])          # horizontal beside low plots
+        else:
+            row_headings, heading_width = [_facetText(t, vertical=True) for t in d["rowHeadings"]], 30
+    # the grid: column 0 the Y title, column 1 the row headings, then the cells
+    cell_cols, cell_rows, col_of, row_of = ["1fr"] * ncols, None, list(range(ncols)), list(range(nrows))
+    toolbar = None
+    if d.get("compact"):
+        toolbar = _gridToolbar(flat)
+        cell_cols, cell_rows, col_of, row_of, borders = _compactCells(
+            figures, numbers, d, heading_width, GRID_TOOLBAR if toolbar is not None else 0)
+        if heading_width > 30:                       # beside the middle of the plot, not of the whole row
+            for heading, (top, bottom) in zip(row_headings, borders):
+                heading.margin = (top, 0, bottom, 0)
+    n_cols, n_rows = len(cell_cols), len(cell_rows) if cell_rows else nrows
     children = []
     row0 = 0
-    if d.get("title"):
-        children.append((_facetText(d["title"], size="12pt", bold=True), 0, 0, 1, ncols + 2))
+    texts_height = 0             # the texts of the grid other than the description, in px: a line is 1.3 fonts high
+    line = 1.3 * 4 / 3
+    description_model = d.get("description")
+    if description_model is not None:        # PHASE_5_6 group C: title, selection and legend by dfdraw's common rule
+        description_model.rows = [r[0] for r in figures]
+        description_model.headings = [f.title for f in flat if f.title.visible and f.title.text.strip()]
+        description_model.rest = GRID_AXIS_LABEL if d.get("xTitle") else 0
+        children.append((description_model, 0, 0, 1, n_cols + 2))
+        row0 += 1
+    elif d.get("title"):
+        children.append((_facetText(d["title"], size="12pt", bold=True), 0, 0, 1, n_cols + 2))
+        texts_height += 12 * line * len(str(d["title"]).split("\n")) + 10
         row0 += 1
     n_legend = 0
-    if legend_mode == "top":
+    if legend_mode == "top" and description_model is None:
         strip, n_legend = _gridLegend(flat, "stretch_width")
         if n_legend:
-            children.append((strip, row0, 2, 1, ncols))
+            children.append((strip, row0, 2, 1, n_cols))
+            texts_height += strip.height
             row0 += 1
     if d.get("yTitle"):
-        children.append((_facetText(d["yTitle"], vertical=True, size="11pt"), row0, 0, nrows, 1))
+        children.append((_facetText(d["yTitle"], vertical=True, size="11pt"), row0, 0, n_rows, 1))
     for i, r in enumerate(figures):
-        if d.get("rowHeadings") is not None:
-            children.append((_facetText(d["rowHeadings"][i], vertical=True), row0 + i, 1, 1, 1))
+        if row_headings is not None:
+            children.append((row_headings[i], row0 + row_of[i], 1, 1, 1))
         for j, f in enumerate(r):
-            children.append((f, row0 + i, 2 + j, 1, 1))
-    last = row0 + nrows
+            children.append((f, row0 + row_of[i], 2 + col_of[j], 1, 1))
+    last = row0 + n_rows
     if d.get("xTitle"):
-        children.append((_facetText(d["xTitle"], size="11pt"), last, 2, 1, ncols))
+        children.append((_facetText(d["xTitle"], size="11pt"), last, 2, 1, n_cols))
+        texts_height += 11 * line + 10
         last += 1
     if d.get("footer"):
-        children.append((_facetText(d["footer"], size="8pt", align="left"), last, 0, 1, ncols + 2))
-    cols = ["30px" if d.get("yTitle") else "0px", "30px" if d.get("rowHeadings") is not None else "0px"] + ["1fr"] * ncols
-    return GridBox(children=children, cols=cols, sizing_mode=sizing_mode, name="facet_grid"), flat
+        children.append((_facetText(d["footer"], size="8pt", align="left"), last, 0, 1, n_cols + 2))
+        texts_height += 8 * line * len(d["footer"] if isinstance(d["footer"], list) else str(d["footer"]).split("\n")) + 10
+        last += 1
+    cols = ["30px" if d.get("yTitle") else "0px", f"{heading_width}px"] + cell_cols
+    if toolbar is not None:
+        children.append((toolbar, row0, n_cols + 2, n_rows, 1))
+        cols.append(f"{GRID_TOOLBAR}px")
+    if not fit:
+        rows = None
+        if d.get("subplot_spacing") is not None or d.get("figure_margins") is not None:
+            rows = ["auto"] * row0 + cell_rows + ["auto"] * (last - row0 - n_rows)
+            if d.get("figure_margins") is not None and tuple(d["figure_margins"][2:]) != (1, 0):
+                logging.warning("figure_margins: top and bottom are used on a page fitted to the window "
+                                "(page_layout='window'); here the grid is as high as its rows")
+        return GridBox(children=children, cols=cols, rows=rows, sizing_mode=sizing_mode, name="facet_grid"), flat
+    for f in flat:
+        f.update(sizing_mode="stretch_both", height=None)
+    margins = d.get("figure_margins")
+    frame = max(40, d["plot_height"] - CELL_TODAY) if d.get("plot_height") is not None else None
+    if description_model is not None:            # until the page has calculated the height: that of the CSS lengths
+        description_model.plot = nrows * max(40, (d.get("plot_height") or 200) - CELL_TODAY)
+    return FitGrid(children=children, cols=cols, sizing_mode="stretch_width", name="facet_grid", borders=borders,
+                   rows=["auto"] * row0 + cell_rows + ["auto"] * (last - row0 - n_rows), description=description_model,
+                   texts_height=texts_height, max_plot_height=frame,
+                   row_space=(d.get("subplot_spacing") or (0, 0))[1],
+                   margin_top=margins[2] if margins is not None else None,
+                   margin_bottom=margins[3] if margins is not None else None), flat
 
 
 # PHASE_5_3 stage 2: the facet grid drawn from one histogram (proposal v0.9, section 4)
@@ -698,7 +1033,16 @@ FACET_ENTRY_KEYS = ("facet_by", "group_by", "group_labels", "group_colors", "gro
 GRID_ENTRY_KEYS = FACET_ENTRY_KEYS + ("source", "name", "filter", "facetGrid", "visualization_type", "size",
                                       "plot_width", "tools", "x_axis_type", "y_axis_type",
                                       # PHASE_5_6 group B: error bars, minimum entries, group markers, the entry's style
-                                      "error", "min_entries", "group_markers", "style")
+                                      "error", "min_entries", "group_markers", "style",
+                                      # PHASE_5_6 group C: the grid's structure, with dfdraw's parameter names
+                                      "ncols", "sharex", "sharey", "share_x", "share_y", "shared_xlabel",
+                                      "shared_ylabel", "xlabel", "ylabel", "facet_label_format",
+                                      # the texts above the cells
+                                      "title", "selection", "auto_title", "legend",
+                                      # dfdraw's distances between the plots and margins around them
+                                      "subplot_spacing", "figure_margins")
+# any of these builds the grid by dfdraw's common rule (room only for what is present); without them it is built as before
+GRID_STRUCTURE_KEYS = GRID_ENTRY_KEYS[GRID_ENTRY_KEYS.index("ncols"):]
 # PHASE_5_6 group B: "scatter+line", dfdraw's profile: per group a marker joined by a line (and error bars when asked)
 GRID_TYPES = ("line", "scatter", "scatter+line")
 GRID_ERRORS = ("sem", "std", "none")
@@ -798,6 +1142,209 @@ def _shownValues(paramDict, key, name, allowed, what):
     return {str(v) for v in param["value"]}
 
 
+# dfdraw's places of a legend inside a cell -> Bokeh's; "best" (the place with the fewest points) does not exist in
+# Bokeh and would jump with every cut: the upper right
+LEGEND_PLACES = {"best": "top_right", "upper right": "top_right", "upper left": "top_left", "lower left": "bottom_left",
+                 "lower right": "bottom_right", "right": "center_right", "center left": "center_left",
+                 "center right": "center_right", "lower center": "bottom_center", "upper center": "top_center",
+                 "center": "center"}
+LEGEND_SHORTCUTS = {"shared": {"mode": "shared"}, "above": {"mode": "shared"}, "all": {"mode": "all"}, True: {"mode": "all"},
+                    "inside": {"mode": "all"}, "first": {"mode": "first"}, "none": {"mode": "none"}, False: {"mode": "none"}}
+LEGEND_OPTIONS = ("mode", "position", "loc", "title", "symbol", "fontsize", "title_fontsize", "min_fontsize", "max_rows",
+                  "ncol", "max_height_fraction", "min_plot_fraction")
+TITLE_OPTIONS = ("fontsize", "min_fontsize", "max_rows", "max_chars", "sel_fontsize", "sel_min_fontsize", "sel_max_rows",
+                 "sel_max_chars")
+
+
+def _gridTexts(entry, style, facets, groups, old):
+    """PHASE_5_6 group C: the texts above the cells (title, selection, legend) as dfdraw's common rule takes them
+    (specification v0.8, sections 2 to 4): each value from the call (title, selection, auto_title={...}, legend=...),
+    else from the style, else dfdraw's default. Wrong or contradicting values are refused by name. Returns {"texts",
+    "legend"}: legend holds "mode" (shared: above the cells; all, first: inside them; none), its place and its values."""
+    in_facets = bool(facets)
+
+    def value(option, key, given, name):
+        """One value: `given` (a dictionary of the call) before the style, before the default."""
+        v = given[option] if option in given else styleValue(key, NOT_GIVEN, style)
+        return checkLayoutValue(f"{name} {option}" if option in given else key, key.split(".")[1], v)
+
+    title = {}
+    for key in ("title", "selection"):
+        if entry.get(key) is not None:
+            if not isinstance(entry[key], str):
+                raise ValueError(f"facet_by / group_by: {key} must be a text; got {entry[key]!r}")
+            title[key] = entry[key]
+    if old.get("title"):
+        if "title" in title and title["title"] != old["title"]:
+            raise ValueError(f"facet_by / group_by: title and facetGrid title are two texts for one title: "
+                             f"{title['title']!r}, {old['title']!r}")
+        title["title"] = str(old["title"])
+    fonts = entry.get("auto_title")
+    if fonts is not None:
+        if not isinstance(fonts, dict):
+            raise ValueError(f"facet_by / group_by: auto_title must be a dictionary of {list(TITLE_OPTIONS)}; got {fonts!r}. "
+                             f"The texts themselves are given as title and selection")
+        if "parts" in fonts:
+            raise ValueError("facet_by / group_by: auto_title: 'parts' chooses the parts of dfdraw's automatic title; "
+                             "here the texts are given as title and selection")
+        unknown = sorted(str(k) for k in fonts if k not in TITLE_OPTIONS)
+        if unknown:
+            raise ValueError(f"facet_by / group_by: auto_title: unknown keys {unknown}; the known keys are "
+                             f"{list(TITLE_OPTIONS)}")
+        if not title:
+            raise ValueError("facet_by / group_by: auto_title is used with title or selection")
+    fonts = fonts or {}
+    texts = []
+    for role, part in (("title", ""), ("selection", "sel_")):
+        if not title.get(role):
+            continue
+        if f"{part}fontsize" in fonts or not in_facets:
+            normal = value(f"{part}fontsize", f"auto_title.{part}fontsize", fonts, "auto_title")
+        else:
+            normal = value("facet_fontsize", "auto_title.facet_fontsize", {}, "auto_title")
+            normal = AXES_TITLESIZE if normal is None else normal
+        texts.append({"role": role, "text": title[role], "fontsize": normal,
+                      **{k: value(f"{part}{k}", f"auto_title.{part}{k}", fonts, "auto_title")
+                         for k in ("min_fontsize", "max_rows", "max_chars")}})
+    given = entry.get("legend")
+    if given is not None and not groups:
+        raise ValueError("facet_by / group_by: legend is used with group_by; without groups there is one curve per cell")
+    if given is not None and not isinstance(given, dict) and (isinstance(given, (int, float)) and not isinstance(given, bool)
+                                                              or not isinstance(given, (str, bool))
+                                                              or given not in LEGEND_SHORTCUTS):
+        raise ValueError(f"facet_by / group_by: legend {given!r}; one of 'shared', 'above', 'all', 'inside', 'first', "
+                         f"'none', True, False, or a dictionary of {list(LEGEND_OPTIONS)}")
+    legend = {} if given is None else dict(given) if isinstance(given, dict) else dict(LEGEND_SHORTCUTS[given])
+    unknown = sorted(str(k) for k in legend if k not in LEGEND_OPTIONS)
+    if unknown:
+        raise ValueError(f"facet_by / group_by: legend: unknown keys {unknown}; the known keys are {list(LEGEND_OPTIONS)}")
+    mode, position, loc = legend.get("mode"), legend.get("position"), legend.get("loc")
+    for name, v, allowed in (("mode", mode, ("shared", "all", "first", "none")), ("position", position, ("above", "inside")),
+                             ("loc", loc, tuple(LEGEND_PLACES)), ("symbol", legend.get("symbol"), ("line", "line+marker"))):
+        if v is not None and v not in allowed:
+            raise ValueError(f"facet_by / group_by: legend {name} {v!r}; one of {list(allowed)}")
+    if position is not None and mode is not None and (mode in ("shared", "none")) == (position == "inside"):
+        raise ValueError(f"facet_by / group_by: legend mode {mode!r} and position {position!r} contradict each other")
+    if loc is not None and (mode in ("shared", "none") or position == "above"):
+        raise ValueError(f"facet_by / group_by: legend loc {loc!r} is a place inside a cell; the legend is "
+                         f"{'above the cells' if mode != 'none' else 'not drawn'}")
+    if mode is None:
+        if position is None and loc is None and not in_facets:
+            position = styleValue("legend.position", NOT_GIVEN, style)
+            if position not in ("above", "inside"):
+                raise ValueError(f"legend.position {position!r}; one of 'above', 'inside'")
+        mode = "all" if position == "inside" or loc is not None else "shared"
+    elif mode in ("all", "first") and not in_facets and position is None and loc is None and not isinstance(given, dict):
+        mode = "all" if given == "inside" or styleValue("legend.position", NOT_GIVEN, style) == "inside" else "shared"
+    if old.get("legend") is not None and given is not None and (old["legend"] == "top") != (mode == "shared"):
+        raise ValueError(f"facet_by / group_by: legend and facetGrid legend disagree: {given!r}, {old['legend']!r}")
+    if given is None and old.get("legend") == "none":
+        mode = "first"                       # the older meaning: no legend for the grid, the first cell keeps its own
+    if not groups:
+        mode = "none"
+    size_key = "legend.fontsize"
+    if in_facets:
+        old_name, new_name = "legend.facet_figure_fontsize", "legend.facet_fontsize"
+        if old_name in style and new_name in style and style[old_name] != style[new_name]:
+            raise ValueError(f"{new_name} and its old name {old_name} have two values: {style[new_name]!r}, "
+                             f"{style[old_name]!r}")
+        size_key = old_name if old_name in style else new_name
+    place = loc if loc is not None else styleValue("legend.loc", NOT_GIVEN, style)
+    if place not in LEGEND_PLACES:
+        raise ValueError(f"legend.loc {place!r}; one of {list(LEGEND_PLACES)}")
+    out = {"mode": mode, "location": LEGEND_PLACES[place], "title": legend.get("title", NOT_GIVEN),
+           "symbol": legend.get("symbol") or "line+marker", "ncol": checkLayoutValue("legend ncol", "ncol", legend.get("ncol")),
+           "fontsize": value("fontsize", size_key, legend, "legend")}
+    if out["title"] is not NOT_GIVEN and out["title"] is not None and not isinstance(out["title"], str):
+        raise ValueError(f"facet_by / group_by: legend title must be a text or None; got {out['title']!r}")
+    for option in ("title_fontsize", "min_fontsize", "max_height_fraction", "min_plot_fraction"):
+        out[option] = value(option, f"legend.{option}", legend, "legend")
+    out["max_rows"] = value("max_rows", "legend.max_rows" if mode == "shared" else "legend.inside_max_rows", legend, "legend")
+    return {"texts": texts, "legend": out}
+
+
+def _gridStructure(entry, facets, style=None):
+    """PHASE_5_6 group C: the options of a grid entry that say how the grid is built, with dfdraw's parameter names
+    (specification v0.8, section 3b), each checked and refused by name:
+    - ncols: the cells of one facet variable in rows of ncols; left out, all in one row, as before;
+    - sharex, sharey (or share_x, share_y): True or "all", False or "none", "row", "col";
+    - xlabel, ylabel, and shared_xlabel, shared_ylabel: True one label for the grid, False one per cell, a text;
+    - facet_label_format: the format of the numbers in the headings, e.g. ".1f".
+    A value that the entry does not give comes from the style (facet.sharex, ...), else dfdraw's default holds. The texts
+    above the cells (title, selection, legend) are read by _gridTexts.
+    Returns {} when none is given, the style has no layout key, and both facet_by and group_by are given (the grid is
+    then built as before), else the values to write into the grid's description."""
+    style = style or {}
+    given = [k for k in GRID_STRUCTURE_KEYS if entry.get(k) is not None] + [k for k in LAYOUT_KEYS if k in style]
+    # a page fitted to the window (page_layout) builds every grid by the common rule
+    if not given and facets and entry.get("group_by") is not None and entry.get("page_layout") is None:
+        return {}
+    old = entry.get("facetGrid") or {}
+    out = {"compact": True, **_gridTexts(entry, style, facets, entry.get("group_by"), old)}
+    checkLayoutValue("grid.max_cells", "max_cells", styleValue("grid.max_cells", NOT_GIVEN, style))
+    entry = {**{option: style[key] for option, key in (
+        ("sharex", "facet.sharex"), ("sharey", "facet.sharey"), ("shared_xlabel", "facet.shared_xlabel"),
+        ("shared_ylabel", "facet.shared_ylabel"), ("facet_label_format", "facet.label_format"),
+        ("subplot_spacing", "facet.subplot_spacing"), ("figure_margins", "facet.figure_margins"))
+        if key in style and entry.get(option) is None and entry.get(option.replace("share", "share_")) is None}, **entry}
+    ncols = entry.get("ncols")
+    if ncols is not None:
+        if isinstance(ncols, bool) or not isinstance(ncols, numbers.Real) or not math.isfinite(ncols) \
+                or not float(ncols).is_integer() or ncols < 1:
+            raise ValueError(f"facet_by / group_by: ncols must be a whole number >= 1; got {ncols!r}")
+        if len(facets) != 1:
+            raise ValueError("facet_by / group_by: ncols is used with one facet variable; with two, the first gives the "
+                             "rows and the second the columns")
+        out["ncols"] = int(ncols)
+    for axis, common, title in (("x", "commonX", "xTitle"), ("y", "commonY", "yTitle")):
+        shares = {}
+        for key in (f"share{axis}", f"share_{axis}"):
+            value = entry.get(key)
+            if value is None:
+                continue
+            if not (isinstance(value, bool) or (isinstance(value, str) and value in ("all", "none", "row", "col"))):
+                raise ValueError(f"facet_by / group_by: {key} {value!r}; one of True, False, 'row', 'col' (or 'all', "
+                                 f"'none')")
+            shares[key] = {"all": True, "none": False}.get(value, value)
+        if old.get(common) is not None:
+            shares[f"facetGrid {common}"] = old[common]
+        if len(set(shares.values())) > 1:
+            raise ValueError(f"facet_by / group_by: {' and '.join(shares)} disagree: {list(shares.values())}")
+        if shares:
+            out[common] = next(iter(shares.values()))
+        label, shared = entry.get(f"{axis}label"), entry.get(f"shared_{axis}label")
+        if label is not None and not isinstance(label, str):
+            raise ValueError(f"facet_by / group_by: {axis}label must be a text; got {label!r}")
+        if shared is not None and not isinstance(shared, (bool, str)):
+            raise ValueError(f"facet_by / group_by: shared_{axis}label must be True, False or a text; got {shared!r}")
+        text = shared if isinstance(shared, str) else label
+        if text is not None and old.get(title) not in (None, text):
+            raise ValueError(f"facet_by / group_by: {f'shared_{axis}label' if isinstance(shared, str) else f'{axis}label'}"
+                             f" and facetGrid {title} are two texts for one label: {text!r}, {old[title]!r}")
+        # (one label for the grid, dfdraw's default, or one per cell; its text or None = the variable's name)
+        out[f"{axis}label"] = (shared is not False, text if text is not None else old.get(title))
+    label_format = entry.get("facet_label_format")
+    if label_format is not None and (facets or "facet.label_format" not in style):
+        if not facets:
+            raise ValueError("facet_by / group_by: facet_label_format is used with facet_by")
+        try:
+            format(1.0, label_format)
+        except (ValueError, TypeError):
+            raise ValueError(f"facet_by / group_by: facet_label_format {label_format!r} is not a number format, e.g. "
+                             f"'.1f'") from None
+        headings = [k for k in ("columnHeadings", "rowHeadings", "cellTitles") if old.get(k) is not None]
+        if headings:
+            raise ValueError(f"facet_by / group_by: facet_label_format and facetGrid {headings[0]} are both given; the "
+                             f"format is for the headings the grid writes itself")
+        out["label_format"] = label_format
+    for key in ("subplot_spacing", "figure_margins"):
+        if entry.get(key) is not None:
+            if old.get(key) not in (None, entry[key]):
+                raise ValueError(f"facet_by / group_by: {key} and facetGrid {key} are two values: {entry[key]!r}, {old[key]!r}")
+            out[key] = checkLayoutValue(f"facet_by / group_by: {key}", key, entry[key])
+    return out
+
+
 def checkFacetGridEntry(variables, entry, cdsDict, paramDict):
     """PHASE_5_3 stage 2 (proposal v0.9, section 4.9): a figure entry with facet_by / group_by, checked in Python
     before the page is written; each wrong description is refused with a ValueError that names the wrong key,
@@ -825,32 +1372,41 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict):
         raise ValueError(f"facet_by / group_by: error {error!r}; the error bars are one of {list(GRID_ERRORS)} "
                          f"(none when not given)")
     # group B v0.2 (review summary 3.6): an option or style key that changes nothing in this grid is refused by name
+    # group C: only what the entry itself gives; options given once for the page serve other figures too
     marked = vtype == "scatter+line"
-    if not marked and entry.get("group_markers") is not None:
+    if not marked and own.get("group_markers") is not None:
         raise ValueError(f"facet_by / group_by: ['group_markers'] are used only with visualization_type "
                          f"'scatter+line', not {vtype!r}")
     used_keys = {"colors.palette", "colors.many_groups"}
+    # group C: the layout's keys; a font of single plots does nothing in facets, and the other way round
+    in_facets = entry.get("facet_by") is not None
+    used_keys |= {k for k in LAYOUT_KEYS if k not in (
+        ("auto_title.fontsize", "auto_title.sel_fontsize", "legend.fontsize", "legend.position") if in_facets else
+        ("auto_title.facet_fontsize", "legend.facet_fontsize", "legend.facet_figure_fontsize", "facet.sharex", "facet.sharey",
+         "facet.label_format"))}
     if marked or error != "none":
         used_keys.add("lines.linewidth")                 # the line's and the error bars' width
     if error != "none":
         used_keys.add("profile.capsize")
     if marked:
         used_keys |= {"profile.markersize", "markers.cycle"}
-    unused_keys = sorted(k for k in style if k not in used_keys)
+    own_style = own.get("style") or {}
+    unused_keys = sorted(k for k in own_style if k not in used_keys)
     if unused_keys:
         raise ValueError(f"facet_by / group_by: the style key(s) {unused_keys} are not used by this grid "
                          f"(visualization_type {vtype!r}, error {error!r}); it uses {sorted(used_keys)}")
     cycle = style.get("markers.cycle", ["o"])
     if not isinstance(cycle, (list, tuple)) or not cycle:
         raise ValueError(f"markers.cycle must be a non-empty list of marker codes; got {cycle!r}")
-    if "colors.many_groups" in style:
+    if style.get("colors.many_groups") is not None:          # None, the default of the style table: as left out
         if style["colors.many_groups"] not in MANY_GROUPS:
             raise ValueError(f"colors.many_groups {style['colors.many_groups']!r}: one of "
                              f"{list(MANY_GROUPS)}")
-        if "colors.palette" in style:
+        if "colors.palette" in style and own_style.get("colors.many_groups") is not None:
             raise ValueError("colors.many_groups applies to the default palette only; a colors.palette written in "
                              "the style is used as it is (its colours repeat beyond its length)")
-    markers = [bokehMarker(m) for m in entry["group_markers"]] if entry.get("group_markers") is not None else None
+    markers = [bokehMarker(m) for m in entry["group_markers"]] if marked and entry.get("group_markers") is not None \
+        else None
     source = entry.get("source")
     if not isinstance(source, str) or (cdsDict.get(source) or {}).get("type") != "projection":
         raise ValueError(f"facet_by / group_by: the source {source!r} is not a histogram projection (a profile); the "
@@ -869,11 +1425,11 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict):
         # group B v0.2 (review summary 3.6): every value a slider or menu of the parameter can reach, its range's ends
         # and its options, is a whole number >= 0 too (a fractional position of a slider's step acts as the next whole
         # number, count >= 2.5 being count >= 3, so the step is not checked)
+        # group C: the range and the options may be a list, a tuple or a numpy array; 3.0 is the whole number 3
         param = paramDict[min_entries] if isinstance(min_entries, str) and min_entries in paramDict else {}
-        reach = list(param.get("options") or []) + list(param.get("range") or [])
-        whole = [isinstance(v, numbers.Real) and not isinstance(v, bool) and math.isfinite(v) and float(v).is_integer()
-                 and v >= 0 for v in reach]
-        if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 0 or not all(whole):
+        reach = [v for key in ("options", "range") if param.get(key) is not None for v in param[key]]
+        if not all(isinstance(v, numbers.Real) and not isinstance(v, (bool, np.bool_)) and math.isfinite(v)
+                   and float(v).is_integer() and v >= 0 for v in [value] + reach):
             raise ValueError(f"facet_by / group_by: min_entries {min_entries!r} must be a whole number >= 0, or the "
                              f"name of a parameter with such a value (a point with fewer entries is not drawn)")
     hvars = list(hist.get("variables") or [])
@@ -888,14 +1444,19 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict):
         raise ValueError(f"facet_by / group_by: X must be bin_center_j of an axis of {hist_name!r} other than the "
                          f"profile's axis {y_axis}; got {x_names[0]!r}")
     x_axis = int(m.group(1))
-    # finding C5: both are required (proposal section 4.9: one or two variables each); a group-only entry failed
-    # with an IndexError
-    for key in ("facet_by", "group_by"):
-        if entry.get(key) is None:
-            raise ValueError(f"facet_by / group_by: {key} is missing; a grid names one or two facet variables "
-                             f"(facet_by) and one or two group variables (group_by)")
-    facets = _facetNames(entry, "facet_by")
-    groups = _facetNames(entry, "group_by")
+    # PHASE_5_6 group C (requirement R1): one of the two may be left out; each names one or two variables
+    if entry.get("facet_by") is None and entry.get("group_by") is None:
+        raise ValueError("facet_by / group_by: a grid needs facet_by or group_by, or both; each names one or two "
+                         "variables of the histogram")
+    facets = _facetNames(entry, "facet_by") if entry.get("facet_by") is not None else []
+    groups = _facetNames(entry, "group_by") if entry.get("group_by") is not None else []
+    without_groups = [k for k in ("group_labels", "group_colors", "group_markers", "group_shown")
+                      if own.get(k) is not None] if not groups else []
+    if without_groups:
+        raise ValueError(f"facet_by / group_by: {without_groups} are used only with group_by")
+    # the page's own default ncols is -1 (not given); only the entry, or options given once for the page, set it
+    structure = _gridStructure({**entry, "ncols": own.get("ncols", None if entry.get("ncols") == -1 else entry.get("ncols"))},
+                               facets, style)
     for key, names in (("facet_by", facets), ("group_by", groups)):
         for v in names:
             if v not in hvars:
@@ -972,8 +1533,12 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict):
         return out
 
     facet_axes, group_axes = axes_of(facets), axes_of(groups)
+    n_cells = int(np.prod([a["nbins"] for a in facet_axes])) if facet_axes else 1
+    if structure and n_cells > styleValue("grid.max_cells", NOT_GIVEN, style):
+        raise ValueError(f"facet_by / group_by: the grid has {n_cells} cells; at most "
+                         f"{styleValue('grid.max_cells', NOT_GIVEN, style)} are drawn (the style's grid.max_cells)")
     n_groups = int(np.prod([a["nbins"] for a in group_axes])) if group_axes else 1
-    for key in ("group_labels", "group_colors", "group_markers"):
+    for key in ("group_labels", "group_colors") + (("group_markers",) if marked else ()):
         if entry.get(key) is not None and len(entry[key]) != n_groups:
             raise ValueError(f"{key} has {len(entry[key])} entries; the grid has {n_groups} groups")
     weights = projection.get("weights")
@@ -1000,6 +1565,9 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict):
     return {"source": source, "hist": hist_name, "x": x_names[0], "y": y_names[0], "x_axis": x_axis,
             "facets": facet_axes, "groups": group_axes, "n_groups": n_groups, "series": series,
             "shown_groups": shown_groups, "shown_curves": shown_curves,
+            # PHASE_5_6 group C
+            "structure": structure, "x_label": hvars[x_axis],
+            "y_label": f"<{hvars[y_axis]}>" if y_names[0] == "mean" else f"{y_names[0]}({hvars[y_axis]})",
             # PHASE_5_6 group B
             "style": style, "error": error, "markers": markers, "min_entries": min_entries,
             "count_column": "count" if dfdraw else "entries"}
@@ -1044,7 +1612,7 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
     Returns the grid (GridBox) and the memoized columns."""
     from bokeh.models import LegendItem, TeeHead, Whisker
     desc = checkFacetGridEntry(variables, entry, cdsDict, paramDict)
-    style = desc["style"]
+    style, structure = desc["style"], desc["structure"]
     source, x_name, y_name = desc["source"], desc["x"], desc["y"]
     facet_axes, group_axes, series = desc["facets"], desc["groups"], desc["series"]
     with_curves = len(series) > 1
@@ -1060,11 +1628,21 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
     # PHASE_5_6 group B: min_entries is a condition on the rows of each bin, joined to the entry's own filter with a
     # logical 'and': the bitwise '&' would lose a filter with an even number (2 & true is 0)
     conditions = [f"({entry['filter']})"] if entry.get("filter") is not None else []
+    params_of_filter = paramDict
     if desc["min_entries"] is not None:
-        conditions.append(f"({desc['count_column']} >= {desc['min_entries']})")
+        minimum = desc["min_entries"]
+        if isinstance(minimum, str) and paramDict[minimum].get("options") is not None:
+            # group C: a menu. In an expression a parameter with options names a column (one of its options); here its
+            # value is a number. The condition reads the same value through a second name without options, whose
+            # events are those of the menu (the menu's text "3" is compared as the number 3)
+            menu = paramDict[minimum]
+            minimum = f"{minimum}_as_number"
+            params_of_filter = {**paramDict, minimum: {"name": minimum, "value": menu["value"],
+                                                       "subscribed_events": menu.setdefault("subscribed_events", [])}}
+        conditions.append(f"({desc['count_column']} >= {minimum})")
     if conditions:
         filter_columns, _, memoized_columns, used = getOrMakeColumns([" and ".join(conditions)], [source], cdsDict,
-                                                                     paramDict, jsFunctionDict, memoized_columns,
+                                                                     params_of_filter, jsFunctionDict, memoized_columns,
                                                                      aliasDict, cdsFullGetter=getOrMakeCdsFull)
         sources.update(used)
         filter_name = filter_columns[0]["name"]
@@ -1095,9 +1673,8 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
         return narrowed[key]
 
     nb = [a["nbins"] for a in facet_axes]
-    cells = [(0, c) for c in range(nb[0])] if len(nb) == 1 else [(r, c) for r in range(nb[0]) for c in range(nb[1])]
-    if not facet_axes:
-        cells = [(0, 0)]
+    cells = [(0, 0)] if not nb else [(0, c) for c in range(nb[0])] if len(nb) == 1 else \
+        [(r, c) for r in range(nb[0]) for c in range(nb[1])]
     group_bins = [tuple(int(x) for x in idx) for idx in np.ndindex(*[a["nbins"] for a in group_axes])] \
         if group_axes else [()]
     # PHASE_5_6: the default colours come from the style table (colors.palette, dfdraw's tab10 = Category10). With more
@@ -1131,14 +1708,16 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
             size_name, size = size, paramDict[size]["value"]
     line_px = ptToPx(styleValue("lines.linewidth", NOT_GIVEN, style)) if marked or error_ends else 2
     cap_px = 2 * ptToPx(styleValue("profile.capsize", NOT_GIVEN, style))
-    width, height = options.get("plot_width", 600), (entry.get("facetGrid") or {}).get("plot_height") or 200
+    # group C: the entry's own options (merged with those given once for the page), then the page's arguments
+    width, height = entry.get("plot_width", 600), (entry.get("facetGrid") or {}).get("plot_height") or 200
     figures, renderers = {}, []
     for (r, c) in cells:
-        fig = figure(width=width, height=height, tools=options["tools"], x_axis_type=options["x_axis_type"],
-                     y_axis_type=options["y_axis_type"], sizing_mode="stretch_width", name=f"{name}[{r},{c}]")
+        fig = figure(width=width, height=height, tools=entry["tools"], x_axis_type=entry["x_axis_type"],
+                     y_axis_type=entry["y_axis_type"], sizing_mode="stretch_width", name=f"{name}[{r},{c}]")
         cell_bins = [(facet_axes[0]["axis"], c)] if len(facet_axes) == 1 else \
             [(facet_axes[0]["axis"], r), (facet_axes[1]["axis"], c)] if facet_axes else []
         cell_rows = rows
+        cell_sources = []
         for a, b in cell_bins:
             cell_rows = narrow(cell_rows, f"bin_index_{a}", b, f"{name}[{r},{c}] rows" if (a, b) == cell_bins[-1]
                                else f"{name}[{r},*] rows")
@@ -1180,35 +1759,99 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
                     # group B v0.2 (review summary 3.2): the cell's automatic Y range (DataRange1d) counts glyphs, not
                     # annotations; this segment, not visible, holds the bars' two ends, so a long bar is not cut off
                     drawn.append(fig.segment(x0=x_name, x1=x_name, y0=error_ends[0], y1=error_ends[1],
-                                             source=line_rows, line_alpha=0, name=f"{line_name}/reach", visible=shown))
+                                             source=line_rows, line_alpha=0, nonselection_line_alpha=0,
+                                             muted_line_alpha=0,
+                                             name=f"{line_name}/reach", visible=shown))
                 for renderer in drawn:
                     renderer.tags = [{"group": str(k), "curve": w}]
                     renderers.append(renderer)
+                cell_sources.append(line_rows)
+        if structure:
+            _noDataText(fig, cell_sources, y_name)
         figures[(r, c)] = fig
     # the grid's legend: group k by a stand-in line of its colour, then curve v by one of its dash (section 4.4);
     # drawn by renderers without rows, so that it stays the same whatever is shown or selected
     first = figures[cells[0]]
     empty = ColumnDataSource(data={x_name: [], y_name: []})
-    items = []
-    for k, label in enumerate(group_labels):
-        r = first.line(x=x_name, y=y_name, source=empty, line_color=palette[k % len(palette)],
-                       line_width=line_px if marked else 2)
-        stand_ins = [r]
-        if marked:                       # PHASE_5_6 group B: the legend shows the group's marker on its line
-            marker, angle = group_markers[k % len(group_markers)]
-            stand_ins.append(first.scatter(x=x_name, y=y_name, source=empty, marker=marker, angle=angle, size=size,
-                                           fill_color=palette[k % len(palette)], line_color=palette[k % len(palette)]))
-        items.append(LegendItem(label=str(label), renderers=stand_ins))
-    if with_curves:
-        for v, w in enumerate(series):
-            if scatter:
-                r = first.scatter(x=x_name, y=y_name, source=empty, marker=CURVE_MARKERS[v], size=max(size, 6),
-                                  fill_color="gray", line_color="gray")
-            else:
-                r = first.line(x=x_name, y=y_name, source=empty, line_color="gray", line_dash=CURVE_DASHES[v],
-                               line_width=2)
-            items.append(LegendItem(label=str(labels.get(w, w)), renderers=[r]))
-    first.add_layout(Legend(items=items))
+    # group C, for a legend inside a cell: Bokeh draws a symbol only for a source with a row, so the one row without a
+    # position of the older legend strip, which draws no point and counts for no range. (A plain ColumnDataSource with
+    # one row does the same, but made every cut 2.5 times slower with 100 cells: measured, the reason is not known.)
+    no_position = LegendRows(sources=[], names=[x_name, y_name], column_names=[x_name, y_name])
+
+    def standInLegend(fig, turned=True):
+        """The entries of a legend in the figure `fig`; turned False: a legend inside a cell, drawn by Bokeh's legend,
+        which draws a marker without its angle."""
+        items = []
+        empty_or_row = empty if turned else no_position
+        for k, label in enumerate(group_labels):
+            r = fig.line(x=x_name, y=y_name, source=empty_or_row, line_color=palette[k % len(palette)],
+                         line_width=line_px if marked else 2)
+            stand_ins = [r]
+            if marked:                       # PHASE_5_6 group B: the legend shows the group's marker on its line
+                marker, angle = group_markers[k % len(group_markers)]
+                if not turned and marker == "square" and angle:
+                    marker, angle = "diamond", 0.0
+                stand_ins.append(fig.scatter(x=x_name, y=y_name, source=empty_or_row, marker=marker, angle=angle, size=size,
+                                             fill_color=palette[k % len(palette)], line_color=palette[k % len(palette)]))
+            items.append(LegendItem(label=str(label), renderers=stand_ins))
+        if with_curves:
+            for v, w in enumerate(series):
+                if scatter:
+                    r = fig.scatter(x=x_name, y=y_name, source=empty_or_row, marker=CURVE_MARKERS[v], size=max(size, 6),
+                                    fill_color="gray", line_color="gray")
+                else:
+                    r = fig.line(x=x_name, y=y_name, source=empty_or_row, line_color="gray", line_dash=CURVE_DASHES[v],
+                                 line_width=2)
+                items.append(LegendItem(label=str(labels.get(w, w)), renderers=[r]))
+        return Legend(items=items)
+
+    description = None
+    if not structure:
+        if group_axes or with_curves:
+            first.add_layout(standInLegend(first))
+    else:                                    # PHASE_5_6 group C: title, selection and legend by dfdraw's common rule
+        options_of = structure["legend"]
+        inside = None
+        fit = entry.get("page_layout") is not None
+        if options_of["mode"] in ("all", "first"):
+            for key in cells if options_of["mode"] == "all" else cells[:1]:
+                _legendInside(figures[key], standInLegend(figures[key], turned=False), options_of,
+                              (entry.get("facetGrid") or {}).get("plot_height") or 200)
+        legends = []
+        if options_of["mode"] == "shared" or (with_curves and not group_axes) or (
+                fit and options_of["mode"] in ("all", "first")):
+            common = {k: options_of[k] for k in ("title_fontsize", "fontsize", "min_fontsize", "max_rows", "ncol")}
+            if group_axes:
+                heading = options_of["title"]
+                if heading is NOT_GIVEN:                       # dfdraw's: the variables, and the bins of the ranges
+                    heading = "Colors: " + ", ".join(a["name"] for a in group_axes) + (
+                        "" if entry.get("group_labels") else
+                        f" ({' x '.join(str(a['nbins']) for a in group_axes)} global bins)")
+                with_marker = options_of["symbol"] == "line+marker"
+                legends.append({"title": heading, **common, "entries": [
+                    {"label": str(label), "color": palette[k % len(palette)], "dash": "none" if scatter else "solid",
+                     "marker": (group_markers[k % len(group_markers)][0] if marked else CURVE_MARKERS[0])
+                     if (marked and with_marker) or scatter else None,
+                     "angle": group_markers[k % len(group_markers)][1] if marked and with_marker else 0.0}
+                    for k, label in enumerate(group_labels)]})
+            if with_curves:
+                legends.append({"title": "Curves", **common, "entries": [
+                    {"label": str(labels.get(w, w)), "color": "gray", "dash": "none" if scatter else CURVE_DASHES[v],
+                     "marker": CURVE_MARKERS[v] if scatter else None, "angle": 0.0} for v, w in enumerate(series)]})
+        if fit and options_of["mode"] in ("all", "first"):
+            # the page calculates the font of the legends inside from the height of the plots; where they do not fit at
+            # the smallest font, one legend stands above the cells instead (dfdraw's rule for low plots)
+            inside = {"legends": [m for f in figures.values() for m in f.legend], "above": legends,
+                      "rows": _insideRows(len(group_labels) + (len(series) if with_curves else 0), options_of)[1],
+                      "fontsize": options_of["fontsize"], "max_height_fraction": options_of["max_height_fraction"],
+                      "min_fontsize": min(options_of["fontsize"], options_of["min_fontsize"])}
+            legends = []
+        if structure["texts"] or legends or inside:
+            description = GridDescription(texts=structure["texts"], legends=legends, marker_size=max(size, 1),
+                                          min_plot_fraction=options_of["min_plot_fraction"], text="", disable_math=True,
+                                          sizing_mode="stretch_width", margin=0, name=f"{name}/description")
+            if size_name is not None:
+                paramDict[size_name]["subscribed_events"].append(["value", description, "marker_size"])
     # the controls: only the lines' visibility changes (section 4.5); a multi-select gives texts
     for key, part in (("group_shown", "group"), ("curve_shown", "curve")):
         if entry.get(key) is not None:
@@ -1231,16 +1874,42 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
     grid_desc = dict(entry.get("facetGrid") or {})
     nrows = (nb[0] if len(nb) == 2 else 1) if facet_axes else 1
     ncols = (nb[1] if len(nb) == 2 else nb[0]) if facet_axes else 1
-    grid_desc["cells"] = [[f"{name}[{r},{c}]" for c in range(ncols)] for r in range(nrows)]
+    names = [[f"{name}[{r},{c}]" for c in range(ncols)] for r in range(nrows)]
+    wrapped = structure.get("ncols")
+    if wrapped is not None:                  # PHASE_5_6 group C: one facet variable, row by row
+        names = [names[0][i:i + wrapped] for i in range(0, ncols, wrapped)]
+        if grid_desc.get("columnHeadings") is not None and len(grid_desc["columnHeadings"]) == ncols:
+            headings = grid_desc.pop("columnHeadings")               # one per facet value: each cell's own heading
+            grid_desc["cellTitles"] = [headings[i:i + wrapped] for i in range(0, ncols, wrapped)]
+    grid_desc["cells"] = names
     if not any(k in grid_desc for k in ("columnHeadings", "rowHeadings", "cellTitles")) and facet_axes:
-        col_axis = facet_axes[-1]
-        grid_desc["columnHeadings"] = [f"{col_axis['name']} {_intervalLabel(col_axis['texts'], b)}"
-                                       for b in range(ncols)]
+        def heading(axis, b):
+            texts = axis["texts"] if "label_format" not in structure \
+                else [format(e, structure["label_format"]) for e in axis["edges"]]
+            return f"{axis['name']} {_intervalLabel(texts, b)}"
+        headings = [heading(facet_axes[-1], b) for b in range(ncols)]
+        if wrapped is not None:
+            grid_desc["cellTitles"] = [headings[i:i + wrapped] for i in range(0, ncols, wrapped)]
+        else:
+            grid_desc["columnHeadings"] = headings
         if len(facet_axes) == 2:
-            grid_desc["rowHeadings"] = [f"{facet_axes[0]['name']} {_intervalLabel(facet_axes[0]['texts'], b)}"
-                                        for b in range(nrows)]
+            grid_desc["rowHeadings"] = [heading(facet_axes[0], b) for b in range(nrows)]
+    if structure:
+        grid_desc.update({k: structure[k] for k in ("compact", "commonX", "commonY", "subplot_spacing", "figure_margins")
+                          if k in structure})
+        grid_desc["fit"] = entry.get("page_layout") is not None
+        grid_desc.pop("title", None)                 # it is in the description
+        grid_desc["legend"] = "none"                 # no strip: the legend is in the description or inside the cells
+        grid_desc["description"] = description
+        for axis, one, each in (("x", "xTitle", "cellXTitle"), ("y", "yTitle", "cellYTitle")):
+            if f"{axis}label" in structure:
+                for_grid, text = structure[f"{axis}label"]
+                grid_desc.pop(one, None)
+                grid_desc[one if for_grid else each] = text if text is not None else desc[f"{axis}_label"]
     grid, _ = buildFacetGrid({"facetGrid": grid_desc}, [], {f"{name}[{r},{c}]": f for (r, c), f in figures.items()})
     grid.name = name
+    if structure and inside:
+        grid.inside = inside
     return grid, memoized_columns
 
 
@@ -1422,10 +2091,12 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
         "arrayCompression": None,
         "removeExtraColumns": False,
         "axis_label_text_font_size":"12pt",
-        "major_label_text_font_size":"12pt"
+        "major_label_text_font_size":"12pt",
+        "page_layout": None       # PHASE_5_6 group C: "window", the figures and the controls on one screen (pageFit)
         #p.xaxis.axis_label_text_font_size = "40pt"
     }
     options.update(kwargs)
+    page_fit = pageFit(options)
     pageMissing = options.get("missing", "include")
     # PHASE_5_4 stage 3 (8.3): the title-row numbers and the table lines (the selection table counts in any case)
     controlCounts = options.get("controlCounts", True)
@@ -1869,6 +2540,9 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
             if variables[0] == 'multiSelectBitmask':
                 localWidget, widgetFilter = makeBokehMultiSelectBitmaskWidget(column[0], **optionWidget)
                 widgetFull = localWidget
+            if page_fit is not None and isinstance(localWidget, MultiSelect) and "size" not in optionWidget:
+                # the page layout: a list is as high as its entries, at most 12 lines, then it scrolls inside
+                localWidget.size = min(MAX_LIST_LINES, max(1, len(localWidget.options)))
             if variables[0] == 'toggle':
                 label = variables[1][0]
                 if "label" in optionWidget:
@@ -2060,6 +2734,10 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
 
         if "facet_by" in optionLocal or "group_by" in optionLocal:
             # PHASE_5_3 stage 2 (proposal v0.9, section 4): a facet grid drawn from one histogram's profile
+            # PHASE_5_6 group C: the entry's style changes only the keys it gives; the others come from the style given
+            # once for all figures of the page
+            if isinstance(optionLocal.get("style"), dict) and optionLocal["style"] is not optionGroup.get("style"):
+                optionLocal["style"] = {**checkStyle(optionGroup.get("style")), **optionLocal["style"]}
             grid, memoized_columns = drawFacetGridEntry(variables, optionLocal, options, cdsDict, paramDict, jsFunctionDict,
                                                         memoized_columns, aliasDict, sources, colorAll)
             plotArray.append(grid)
@@ -2755,7 +3433,8 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
     if _stats is not None and unattachedIntersections:
         _stats.tags = list(_stats.tags) + unattachedIntersections
     if isinstance(options['layout'], list) or isinstance(options['layout'], dict):
-        pAll = processBokehLayoutArray(options['layout'], plotArray, plotDict)
+        pAll = processBokehLayoutArray(options['layout'] if page_fit is None else _fitLayout(options['layout']),
+                                       plotArray, plotDict)
     if options['doDraw']:
         show(pAll)
     # PHASE_5 Group 4 (R-4): the main table's model exists only if something on the page uses the main table

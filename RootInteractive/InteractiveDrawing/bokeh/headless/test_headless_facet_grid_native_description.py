@@ -35,15 +35,7 @@ from .test_headless_facet_grid_native_layout import LAYOUT, _before, _cells
 
 SINGLE = ONE_SIDE.GRIDS["5 groups only"]
 # the tests that fail with KnownDefect before the code (strict expected failures); the code commit empties it
-KNOWN_WRONG = {name: "no option title, selection, auto_title or legend" for name in (
-    "test_t7_a_legend_inside_a_cell_shows_its_symbols",
-    "test_t7_a_legend_inside_the_cells_does_not_change_the_ranges",
-    "test_t1_the_page_calculates_dfdraws_rule", "test_t2_the_legend_shows_the_groups_as_they_are_drawn",
-    "test_t2_the_heading_of_the_legend", "test_t3_call_before_style_before_default", "test_t3_the_old_name_stays_valid",
-    "test_t4_shortcuts_equal_their_dictionaries", "test_t5_legends_inside_the_cells",
-    "test_t5_font_and_rows_of_a_legend_inside", "test_t6_wrong_options_are_refused_by_name",
-    "test_t6_at_most_max_cells", "test_t7_order_distances_and_sizes_on_the_page",
-    "test_t7_the_legends_markers_follow_the_size_slider")}
+KNOWN_WRONG = {}
 
 
 def _known(f):

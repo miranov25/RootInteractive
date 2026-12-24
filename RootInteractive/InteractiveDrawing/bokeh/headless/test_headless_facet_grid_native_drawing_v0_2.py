@@ -264,7 +264,7 @@ REFUSED = {
                                          "min_entries 'minN' must be a whole number", None),
     "a style key the grid does not use": ({"style": {"legend.fontsize": 12}}, [],
                                           "the style key(s) ['legend.fontsize'] are not used", None),
-    "a limit not used yet": ({"style": {"grid.max_cells": 50}}, [], "the style key(s) ['grid.max_cells'] are not used",
+    "a limit not used yet": ({"style": {"grid.max_lines": 50}}, [], "the style key(s) ['grid.max_lines'] are not used",
                              None),
     "line width of a plain line grid": ({"visualization_type": "line", "style": {"lines.linewidth": 3}}, [],
                                         "the style key(s) ['lines.linewidth'] are not used", None),

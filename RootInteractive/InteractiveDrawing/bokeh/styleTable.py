@@ -48,6 +48,24 @@ DFDRAW_DEFAULTS = {
     "hist.bins": 50,
 }
 
+# the new names of dfdraw's common rule for titles, legends and facets, with the values of its specification v0.8
+# (approved by the Architect on 2026-12-24, section 3). dfdraw's code gets them later; test_styleTable.py compares each
+# one as soon as dfdraw has it (PHASE_5_6 group C)
+DFDRAW_RULE_DEFAULTS = {
+    "auto_title.fontsize": 10, "auto_title.min_fontsize": 6, "auto_title.max_rows": 2, "auto_title.max_chars": 300,
+    "auto_title.sel_fontsize": 8, "auto_title.sel_min_fontsize": 6, "auto_title.sel_max_rows": 2,
+    "auto_title.sel_max_chars": 300,
+    "auto_title.facet_fontsize": None,      # None: axes.titlesize (14 pt)
+    "legend.position": "above", "legend.loc": "best",
+    "legend.facet_fontsize": 9,             # its old name: legend.facet_figure_fontsize
+    "legend.title_fontsize": None,          # None: as the entries
+    "legend.min_fontsize": 6, "legend.max_rows": 3, "legend.inside_max_rows": 10, "legend.max_height_fraction": 0.5,
+    "legend.min_plot_fraction": 0.55,
+    "facet.sharex": True, "facet.sharey": True, "facet.shared_xlabel": True, "facet.shared_ylabel": True,
+    "facet.label_format": None,
+}
+AXES_TITLESIZE = 14                         # dfdraw's axes.titlesize in pt, the normal font of a title over facets
+
 # RootInteractive's own keys (not in dfdraw). Their names are agreed with the dfdraw team, which adds the same keys.
 RI_DEFAULTS = {
     "grid.max_cells": 100,      # the Architect's safeguard: at most 100 cells (e.g. 10 x 10) in one grid
@@ -57,6 +75,13 @@ RI_DEFAULTS = {
     # repeated. None, the default: "tab20" for the grids with the new drawing (markers joined by lines, or error
     # bars), "repeat" for the older line and marker grids, which so keep their look (decision AD7)
     "colors.many_groups": None,
+    # the page layout (the Architect's decisions of 2026-12-24). The two facet keys are values of dfdraw's parameters
+    # subplot_spacing and figure_margins, which have no style name there yet; None: only the room that the texts need
+    "facet.subplot_spacing": None,      # [between columns, between rows] as parts of a plot's width and height
+    "facet.figure_margins": None,       # [left, right, top, bottom] of the plots as parts of the grid's size
+    "page.scroll": "auto",              # "auto": a tab of figures scrolls as the last resort; "never"
+    "page.min_plot_height": 40,         # px; lower plots only where a tab must not scroll
+    "page.max_plot_height": 333,        # px; the plot of a grid cell of 400 px, RootInteractive's usual height
 }
 MANY_GROUPS = ("tab20", "repeat")
 
@@ -65,7 +90,10 @@ MATPLOTLIB_DEFAULTS = {
     "lines.linewidth": 1.5,     # a profile's line and its error bars (matplotlib's errorbar uses the line width)
 }
 
-STYLE_DEFAULTS = {**DFDRAW_DEFAULTS, **RI_DEFAULTS, **MATPLOTLIB_DEFAULTS}
+STYLE_DEFAULTS = {**DFDRAW_DEFAULTS, **DFDRAW_RULE_DEFAULTS, **RI_DEFAULTS, **MATPLOTLIB_DEFAULTS}
+
+# the keys of the layout around the cells; giving one asks for the grid's layout by dfdraw's common rule
+LAYOUT_KEYS = tuple(k for k in STYLE_DEFAULTS if k.split(".")[0] in ("auto_title", "legend", "facet")) + ("grid.max_cells",)
 
 PT_TO_PX = 4.0 / 3.0           # 1 pt = 1/72 inch, 1 CSS px = 1/96 inch
 
@@ -91,6 +119,47 @@ def checkStyle(style):
     if unknown:
         raise ValueError(f"style: unknown keys {unknown}; the known keys are {sorted(STYLE_DEFAULTS)}")
     return copy.deepcopy(style)
+
+
+def checkLayoutValue(name, option, value):
+    """A value of the layout (PHASE_5_6 group C): `option` is the last part of a style key (fontsize, max_rows, ...),
+    `name` how the caller calls it in the message. dfdraw's allowed ranges (specification v0.8, section 3); a wrong
+    value is refused by name. Returns the value."""
+    option = option.replace("sel_", "").replace("inside_", "")
+    number = isinstance(value, numbers.Real) and not isinstance(value, bool) and math.isfinite(value)
+    if option in ("fontsize", "min_fontsize", "facet_fontsize", "facet_figure_fontsize", "title_fontsize"):
+        none_too = option in ("facet_fontsize", "title_fontsize") and name != "legend.facet_fontsize"
+        if not (number and value >= 1) and not (none_too and value is None):
+            raise ValueError(f"{name} must be a number >= 1{' or None' if none_too else ''} (points); got {value!r}")
+    elif option in ("max_rows", "ncol", "max_chars", "max_cells"):
+        least, none_too = 20 if option == "max_chars" else 1, option != "max_cells"
+        if not (number and float(value).is_integer() and value >= least) and not (none_too and value is None):
+            raise ValueError(f"{name} must be a whole number >= {least}{' or None' if none_too else ''}; got {value!r}")
+    elif option == "max_height_fraction":
+        if not (number and 0 < value <= 1) and value is not None:
+            raise ValueError(f"{name} must be a number above 0, up to 1, or None; got {value!r}")
+    elif option == "min_plot_fraction":
+        if not (number and 0 <= value <= 0.9):
+            raise ValueError(f"{name} must be a number from 0 to 0.9; got {value!r}")
+    elif option in ("subplot_spacing", "figure_margins"):
+        n = 2 if option == "subplot_spacing" else 4
+        ok = value is None or (isinstance(value, (list, tuple)) and len(value) == n and all(
+            isinstance(v, numbers.Real) and not isinstance(v, bool) and math.isfinite(v) and v >= 0 for v in value))
+        if ok and value is not None and n == 4:
+            left, right, top, bottom = value
+            ok = left < right <= 1 and bottom < top <= 1
+        if not ok:
+            raise ValueError(f"{name} must be None or " + (
+                "[between columns, between rows], two numbers >= 0 (parts of a plot's width and height)" if n == 2 else
+                "[left, right, top, bottom], numbers from 0 to 1 with left < right and bottom < top (parts of the grid's "
+                "width and height)") + f"; got {value!r}")
+    elif option == "scroll":
+        if value not in ("auto", "never"):
+            raise ValueError(f"{name} must be 'auto' (a tab of figures scrolls as the last resort) or 'never'; got {value!r}")
+    elif option in ("min_plot_height", "max_plot_height"):
+        if not (number and value >= 10):
+            raise ValueError(f"{name} must be a number >= 10 (px); got {value!r}")
+    return value
 
 
 def styleValue(key, given=NOT_GIVEN, *styles):

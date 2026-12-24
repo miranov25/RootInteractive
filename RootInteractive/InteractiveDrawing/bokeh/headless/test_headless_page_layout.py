@@ -42,20 +42,7 @@ from .test_headless_facet_grid_native_drawing import GRID, KnownDefect, _arrays,
 
 LAYOUT = pytest.mark.feature("DISPLAY.page_layout")
 # the tests that fail with KnownDefect before the code (strict expected failures); the code commit empties it
-KNOWN_WRONG = {
-    "test_u1_tab_before_page_before_style_before_default": "a page fitted to the window",
-    "test_u1_wrong_options_are_refused_by_name": "a page fitted to the window",
-    "test_u2_a_page_that_does_not_ask_is_built_as_before": "a page fitted to the window",
-    "test_u11_a_list_is_as_high_as_its_entries_at_most_12_lines": "a page fitted to the window",
-    "test_u3_the_numbers_that_are_written": "a page fitted to the window",
-    "test_u4_the_height_of_a_grid": "a page fitted to the window",
-    "test_u5_plots_and_controls_on_one_screen": "a page fitted to the window",
-    "test_u6_each_tab_scrolls_for_itself_and_the_controls_stay": "a page fitted to the window",
-    "test_u7_high_controls_make_the_page_longer_and_do_not_scroll": "a page fitted to the window",
-    "test_u8_dfdraws_distances_and_margins": "a page fitted to the window",
-    "test_u9_the_drawn_numbers_do_not_touch": "a page fitted to the window",
-    "test_u10_legends_inside_low_plots": "a page fitted to the window",
-}
+KNOWN_WRONG = {}
 KEYS = ("scroll", "min_plot_height", "max_plot_height")
 
 

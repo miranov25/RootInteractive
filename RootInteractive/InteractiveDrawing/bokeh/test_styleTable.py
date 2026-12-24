@@ -300,3 +300,42 @@ def test_native_grid_colours_come_from_the_table(monkeypatch):
     assert colours() == GRID_COLOURS_TODAY[:5], "the grid's default colours changed"
     monkeypatch.setitem(S.STYLE_DEFAULTS, "colors.palette", "tab20")
     assert colours() == list(all_palettes["Category20"][20])[:5], "the grid does not read colors.palette"
+
+
+@pytest.mark.feature("DISPLAY.nd_grid_style")
+def test_the_common_rules_names_and_values():
+    """PHASE_5_6 group C: the names of dfdraw's common rule (specification v0.8, section 3) with its default values.
+    dfdraw's code gets them later: each name that the installed dfdraw has must have the same default."""
+    S = table()
+    rule = S.DFDRAW_RULE_DEFAULTS
+    assert {k: rule[k] for k in ("auto_title.fontsize", "auto_title.sel_fontsize", "auto_title.max_rows",
+                                 "auto_title.sel_max_rows", "auto_title.max_chars", "auto_title.min_fontsize")} == \
+        {"auto_title.fontsize": 10, "auto_title.sel_fontsize": 8, "auto_title.max_rows": 2, "auto_title.sel_max_rows": 2,
+         "auto_title.max_chars": 300, "auto_title.min_fontsize": 6}
+    assert {k: v for k, v in rule.items() if k.startswith("legend.")} == {
+        "legend.position": "above", "legend.loc": "best", "legend.facet_fontsize": 9, "legend.title_fontsize": None,
+        "legend.min_fontsize": 6, "legend.max_rows": 3, "legend.inside_max_rows": 10, "legend.max_height_fraction": 0.5,
+        "legend.min_plot_fraction": 0.55}
+    assert {k: v for k, v in rule.items() if k.startswith("facet.")} == {
+        "facet.sharex": True, "facet.sharey": True, "facet.shared_xlabel": True, "facet.shared_ylabel": True,
+        "facet.label_format": None}
+    assert set(rule) <= set(S.LAYOUT_KEYS) and not set(rule) & set(S.DFDRAW_DEFAULTS)
+    dfdraw_style = pytest.importorskip("dfextensions.dfdraw.style", reason="dfdraw is not installed here")
+    theirs = dfdraw_style.DEFAULT_STYLE
+    print(f"COMMON_RULE_NAMES in dfdraw: {sorted(k for k in rule if k in theirs)}")
+    differ = {k: (rule[k], theirs[k]) for k in rule if k in theirs and plain(rule[k]) != plain(theirs[k])}
+    assert not differ, f"defaults of the common rule differ from dfdraw's ({dfdraw_style.__file__}): {differ}"
+
+
+@pytest.mark.feature("DISPLAY.nd_grid_style")
+@pytest.mark.parametrize("option,right,wrong", [
+    ("fontsize", [1, 7.5], [0, None, True, "9", float("nan")]), ("title_fontsize", [None, 9], [0.5]),
+    ("max_rows", [1, None, 3.0], [0, 1.5, True]), ("sel_max_chars", [20, None], [19]), ("max_cells", [1, 100], [0, None]),
+    ("max_height_fraction", [1, 0.1, None], [0, 1.1]), ("min_plot_fraction", [0, 0.9], [-0.1, 0.91, None])])
+def test_the_allowed_values_of_the_layout(option, right, wrong):
+    S = table()
+    for value in right:
+        assert S.checkLayoutValue("x", option, value) == value
+    for value in wrong:
+        with pytest.raises(ValueError, match="x must be"):
+            S.checkLayoutValue("x", option, value)

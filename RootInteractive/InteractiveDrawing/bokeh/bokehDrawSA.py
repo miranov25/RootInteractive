@@ -182,7 +182,11 @@ class bokehDrawSA(object):
         if isinstance(self.widgetLayout, list) or isinstance(self.widgetLayout, dict):
             widgetList=processBokehLayoutArray(self.widgetLayout, self.plotArray[nFigures:], self.plotDict)
             widgetList = _withLegendLine(widgetList, [v for k, v in self.plotDict.items() if k.startswith("ri_table_line:")])
-        self.pAll=gridplotRow([self.figure, widgetList], sizing_mode=self.options.get('sizing_mode', 'scale_width'))
+        page_fit = pageFit(options)
+        if page_fit is not None:                    # PHASE_5_6 group C: figures and controls on one screen
+            self.pAll = fitPage(self.figure, widgetList, page_fit)
+        else:
+            self.pAll=gridplotRow([self.figure, widgetList], sizing_mode=self.options.get('sizing_mode', 'scale_width'))
         self.widgetList=widgetList
         #self.pAll=column([self.figure,widgetList],sizing_mode=self.options['sizing_mode'])
         self.handle=show(self.pAll,notebook_handle=self.isNotebook)
