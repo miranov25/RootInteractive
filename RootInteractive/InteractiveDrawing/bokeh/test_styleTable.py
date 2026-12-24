@@ -146,8 +146,6 @@ def test_more_than_ten_groups_take_tab20():
 
 
 @pytest.mark.feature("DISPLAY.nd_grid_style")
-@pytest.mark.xfail(strict=True, raises=KnownDefect,
-                   reason="NOT YET CORRECTED (PHASE_5_6 group B v0.2): no option colors.many_groups")
 def test_colours_of_many_groups_are_an_option():
     """Group B v0.2, the Architect's decision D2 of 2026-12-24: colors.many_groups chooses the colours of more than 10
     groups with tab10: "tab20" (as decided on 2026-12-23) or "repeat" (tab10 repeated); its default None lets the grid
@@ -165,8 +163,6 @@ def test_colours_of_many_groups_are_an_option():
 
 
 @pytest.mark.feature("DISPLAY.nd_grid_style")
-@pytest.mark.xfail(strict=True, raises=KnownDefect,
-                   reason="NOT YET CORRECTED (PHASE_5_6 group B v0.2): a list as a marker: TypeError")
 def test_a_marker_that_is_not_a_text_is_refused_by_name():
     """Group B v0.2 (review summary 3.6): a list as a marker was refused with Python's own TypeError."""
     S = table()

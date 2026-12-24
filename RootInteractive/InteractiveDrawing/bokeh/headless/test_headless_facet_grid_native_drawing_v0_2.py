@@ -41,17 +41,7 @@ from .test_headless_facet_grid_native_drawing import (CATEGORY10, GRID, SLIDER_J
 from .engine.runner import SETTLE_ROUNDS
 
 # the tests that fail with KnownDefect before the code of v0.2 (strict expected failures); the code commit empties it
-KNOWN_WRONG = {
-    "test_c1_a_numeric_filter_and_min_entries_keep_every_bin": "3.1, the bitwise & of the two conditions",
-    "test_c2_error_bars_count_for_the_y_range": "3.2, no glyph holds the ends of the error bars",
-    "test_c2_the_reach_draws_the_ends_of_the_error_bars": "3.2, no glyph holds the ends of the error bars",
-    "test_c3_a_bin_with_one_row_has_no_error_bar": "3.3, a bar of length zero for one row",
-    "test_c4_the_marker_size_follows_its_slider": "3.4, the size read once",
-    "test_c5_a_palette_given_in_the_style_is_used_as_it_is": "3.5, tab10 given became tab20",
-    "test_c6_colours_of_many_groups_are_an_option": "D2, no option colors.many_groups",
-    "test_c6_older_grids_keep_their_colours_by_default": "D2, older grids took tab20",
-    "test_c7_wrong_or_unused_options_are_refused_by_name": "3.6, accepted or Python's own error",
-}
+KNOWN_WRONG = {}
 
 
 def _known(f):

@@ -21,8 +21,9 @@ In plain words.
   Bokeh has no exact equivalent, the table says so.
 Step 1.1 added the table and the grid's default colours. Group B (error bars, markers joined by lines, the minimum
 number of entries, colours and markers by group rank) draws with its markers, sizes and widths. Other figure types
-keep their fixed values until the separate proposal "RootInteractive style" is approved.
-Author: Claude10.RI, 2026-12-23.
+keep their fixed values until the separate proposal "RootInteractive style" is approved. Group B v0.2 adds the
+option colors.many_groups (the colours of more than 10 groups), and refuses a marker that is not a text by name.
+Author: Claude10.RI, 2026-12-23; group B v0.2 2026-12-24.
 """
 import copy
 import math
@@ -51,7 +52,13 @@ DFDRAW_DEFAULTS = {
 RI_DEFAULTS = {
     "grid.max_cells": 100,      # the Architect's safeguard: at most 100 cells (e.g. 10 x 10) in one grid
     "grid.max_lines": None,     # lines in one page; None = no limit until the PHASE_5_6 measurement
+    # the colours of more than 10 groups with the default palette tab10 (the Architect's decision D2 of 2026-12-24:
+    # both rules as options): "tab20", the 20 colours of tab20 from 11 groups on; "repeat", tab10's 10 colours
+    # repeated. None, the default: "tab20" for the grids with the new drawing (markers joined by lines, or error
+    # bars), "repeat" for the older line and marker grids, which so keep their look (decision AD7)
+    "colors.many_groups": None,
 }
+MANY_GROUPS = ("tab20", "repeat")
 
 # matplotlib's defaults that dfdraw draws with because it sets no value of its own (rcParamsDefault, same names)
 MATPLOTLIB_DEFAULTS = {
@@ -148,11 +155,14 @@ def paletteColors(value):
                      f"not {value!r}")
 
 
-def groupColors(value, n_groups):
-    """The colours of n_groups groups by rank, from colors.palette. The Architect's decision of 2026-12-23: with more
-    than 10 groups the palette tab10 becomes tab20 (Category20), so that 20 groups have 20 colours; beyond the
-    palette's length the colours repeat. Another palette, or a list, is used as it is."""
-    if value == "tab10" and n_groups > len(paletteColors("tab10")):
+def groupColors(value, n_groups, many="tab20"):
+    """The colours of n_groups groups by rank, from colors.palette. The Architect's decisions of 2026-12-23 and D2 of
+    2026-12-24: with more than 10 groups and many "tab20", the palette tab10 becomes tab20 (Category20), so that 20
+    groups have 20 colours; with many "repeat" it stays tab10. Beyond the palette's length the colours repeat. Another
+    palette, or a list, is used as it is."""
+    if many not in MANY_GROUPS:
+        raise ValueError(f"colors.many_groups {many!r}: one of {list(MANY_GROUPS)}")
+    if value == "tab10" and n_groups > len(paletteColors("tab10")) and many == "tab20":
         value = "tab20"
     return paletteColors(value)
 
@@ -181,7 +191,7 @@ MARKERS = {
 def bokehMarker(code):
     """(Bokeh marker name, angle) of a matplotlib marker code, or of a Bokeh marker name (angle 0); anything else is
     refused by name."""
-    if code in MARKERS:
+    if isinstance(code, str) and code in MARKERS:
         name, angle, _ = MARKERS[code]
         return name, angle
     from bokeh.core.enums import MarkerType
