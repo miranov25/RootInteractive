@@ -536,13 +536,18 @@ def test_u10_legends_inside_low_plots(headless_session, tmp_path):
       const l = ms.filter(m => m.type === 'Legend' && m.items.length === 4);
       return {inside: l.map(m => [m.visible, parseFloat(m.label_text_font_size), Bokeh.index.find_one(m)?.bbox?.height ?? null]), above: g.legends.length,
               drawn: Bokeh.index.find_one(g).markup_el.querySelectorAll('.ri-entry').length} }"""
+    # the height of a line of the legend's font on this computer: Bokeh makes a line at least that high (group C v0.2)
+    line = r"""(sizes) => { const l = [...Bokeh.documents[0]._all_models.values()].find(m => m.type === 'Legend');
+      const x = document.createElement('canvas').getContext('2d');
+      return sizes.map(pt => { x.font = `${l.label_text_font_style} ${pt * 4 / 3}px ${l.label_text_font}`;
+        const t = x.measureText('M'); return t.fontBoundingBoxAscent + t.fontBoundingBoxDescent }) }"""
     with _Browser(headless_session, _page(4, 3, entry={"legend": "all"}), tmp_path, (1440, 1000)) as b:
-        seen = {}
+        seen, lines = {}, dict(zip((9, 8, 7, 6), b.page.evaluate(line, [9, 8, 7, 6])))
         for name, size in (("high", (1440, 1000)), ("middle", (1440, 760)), ("low", (1440, 560)), ("high again", (1440, 1000))):
             s = b.state(size)
             plot, got = _gaps(s)[0][0], b.page.evaluate(js)
             assert len(got["inside"]) == 12
-            font = next((f for f in (9, 8, 7, 6) if 4 * 1.25 * f * 4 / 3 <= plot / 2), None)          # 4 entries, pt
+            font = next((f for f in lines if 4 * max(1.25 * f * 4 / 3, lines[f]) <= plot / 2), None)    # 4 entries, pt
             assert {v for v, *_ in got["inside"]} == {font is not None}, (name, plot)
             assert (got["above"], got["drawn"]) == ((0, 0) if font else (1, 4)), (name, plot)
             if font:

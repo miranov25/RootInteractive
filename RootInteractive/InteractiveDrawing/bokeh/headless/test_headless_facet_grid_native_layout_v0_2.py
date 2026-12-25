@@ -15,9 +15,13 @@ In plain words.
   - w5: title_fontsize and symbol "line" act on a legend inside a cell, also after a change of the window;
   - w6: sizes that contradict each other are named in a message, compatible ones are not;
   - w7: Chromium: a text does not decide the height of the page, and an ordinary figure never becomes higher than its own
-    height. These two passed already; two deliberate mistakes of Claude3.RI showed that no test watched them.
+    height. These two passed already; two deliberate mistakes of Claude3.RI showed that no test watched them;
+  - w8: Chromium: a legend inside a cell is measured with the font that Bokeh draws it with. (On alma2 "helvetica", the
+    font of Bokeh's legends, is drawn as DejaVu Sans, and "Helvetica, Arial, sans-serif", the font of the measurement,
+    is not: a legend was 9 px too wide there, and w3 failed.) This test chooses such fonts itself.
 - Before the code, each test marked in KNOWN_WRONG fails with KnownDefect, raised only for the exact wrong state.
-Author: Claude10.RI, 2026-12-25. w1 and w7 follow findings of Claude3.RI; w2 to w6 of GPT46.RI and GPT44.RI.
+Author: Claude10.RI, 2026-12-25. w1 and w7 follow findings of Claude3.RI; w2 to w6 of GPT46.RI and GPT44.RI;
+w8 follows the run on alma2.
 """
 from __future__ import annotations
 
@@ -36,7 +40,9 @@ from .test_headless_facet_grid_native_layout import LAYOUT
 from .test_headless_page_layout import DIV, OPEN_TAB_JS, SIZES, _Browser, _gaps, _of, _oracle_heights, _page, _wide
 
 # the tests that fail with KnownDefect before the code (strict expected failures); the code commit empties it
-KNOWN_WRONG = {}
+KNOWN_WRONG = {
+    "test_w8_a_legend_inside_is_measured_with_its_own_font": "it is measured with another font than it is drawn with",
+}
 
 
 def _known(f):
@@ -320,6 +326,65 @@ def test_w3_a_legend_inside_never_exceeds_its_plot(headless_session, tmp_path):
     if too_large and any(e["left"] < -50 for *_, e in too_large):
         raise KnownDefect(f"larger than its plot allows: {too_large[0]}")
     assert too_large == [] and 3 <= inside < 14, (inside, too_large[:2])
+
+
+# w8: gives the legends inside the cells an own font, made of a font file and a CSS description; and what fits, calculated
+# in the page: the largest font of 9, 8, 7, 6 pt with which 4 entries and a heading of one line fit into the plot,
+# measured with the drawn font
+OWN_FONT_JS = r"""async ([name, data, description]) => { const style = document.createElement('style');
+  style.textContent = `@font-face {font-family: ${name}; src: url(data:font/ttf;base64,${data}); ${description}}`;
+  document.head.append(style);
+  await Promise.all(['', 'italic '].map(s => document.fonts.load(`${s}12px ${name}`)));
+  for (const m of Bokeh.documents[0]._all_models.values()) if (m.type === 'Legend')
+    m.setv({label_text_font: name, title_text_font: name}, {silent: true}) }"""
+FITS_JS = r"""([labels, title]) => { const ms = [...Bokeh.documents[0]._all_models.values()];
+  const l = ms.find(m => m.type === 'Legend'), f = Bokeh.index.find_one(ms.find(m => m.type === 'Figure' && /^P\[/.test(m.name ?? ''))).frame.bbox;
+  const x = document.createElement('canvas').getContext('2d');
+  for (const pt of [9, 8, 7, 6]) { const px = pt * 4 / 3, line = t => t.fontBoundingBoxAscent + t.fontBoundingBoxDescent;
+    x.font = `${l.label_text_font_style} ${px}px ${l.label_text_font}`;
+    const entries = labels.map(t => x.measureText(t)), wide = Math.round(2 * px) + Math.round(px / 2) + Math.max(...entries.map(t => t.width));
+    x.font = `${l.title_text_font_style} ${px}px ${l.title_text_font}`;
+    const head = x.measureText(title), high = 4 * Math.max(1.25 * px, line(entries[0])) + Math.max(1.25 * px, line(head)) + 5;
+    if (Math.max(wide, head.width) <= f.width - 10 && high <= f.height / 2) return pt }
+  return null }"""
+
+
+@pytest.mark.browser_display
+@LAYOUT
+@_known
+@pytest.mark.parametrize("font", ["wide", "high"])
+def test_w8_a_legend_inside_is_measured_with_its_own_font(headless_session, tmp_path, font):
+    """A font with letters 1.4 times as wide as those of DejaVu Sans, itself a wide font, and one with high lines (170 % of
+    its size): the legends stay in their plots, at most half as high, with the largest font that fits; else one legend
+    stands above the cells."""
+    import base64
+    from pathlib import Path
+    matplotlib = pytest.importorskip("matplotlib")                                       # only for its font file
+    data = base64.b64encode((Path(matplotlib.get_data_path()) / "fonts" / "ttf" / "DejaVuSans.ttf").read_bytes()).decode()
+    # size-adjust makes the letters and the lines larger, so the lines are described smaller
+    description = {"wide": "size-adjust: 140%; ascent-override: 65%; descent-override: 15%",
+                   "high": "ascent-override: 130%; descent-override: 40%"}[font]
+    names = [f"group {k} of the example" for k in range(4)]
+    seen, wrong = [], []
+    for title in ("Example", WORDS * 2):
+        with _Browser(headless_session, _page(3, 4, entry={"legend": {"mode": "all", "title": title}, "group_labels": names}),
+                      tmp_path, SIZES[0]) as b:
+            b.page.evaluate(OWN_FONT_JS, ["RIOwn", data, description])
+            for size in ((1440, 890), (1440, 830), (1440, 780), (1440, 740), (1100, 900), (980, 900), (900, 900)):
+                b.state(size)
+                s = b.page.evaluate(INSIDE_JS)
+                assert (len(s["inside"]) == 12) != (s["above"] == 1), (title, size, s)
+                wrong += [(title, size, e) for e in s["inside"]
+                          if e["left"] < -1 or e["right"] < -1 or e["legend"][1] > e["plot"][1] / 2 + 1][:1]
+                if title == "Example":
+                    want = b.page.evaluate(FITS_JS, [names, title])
+                    got = round(float(s["inside"][0]["font"][:-2]) * 3 / 4) if s["inside"] else None
+                    seen.append((size, want, got))
+    wrong += [("the font", size, f"{got} pt instead of {want} pt") for size, want, got in seen if want != got]
+    if wrong:
+        raise KnownDefect(f"measured with another font than it is drawn with: {wrong[0]}")
+    print(font, seen)
+    assert len({got for *_, got in seen}) >= 3, seen
 
 
 @_python
