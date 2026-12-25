@@ -146,7 +146,7 @@ def _oracle(texts, legends, width, plot, rest, char, bold, min_plot):
             height += (3 * PT if i else 0) + len(lines) * LINE * s * PT
         if legends:
             for s in _sizes(legends[0]["fontsize"], legends[0]["min_fontsize"], f):
-                got, all_fit = [], True
+                got, all_fit, heading = [], True, []
                 for g in legends:
                     n, gap = len(g["labels"]), 1.5 * s * PT
                     column = 2.5 * s * PT + max(len(x) for x in g["labels"]) * char * s * PT
@@ -158,15 +158,17 @@ def _oracle(texts, legends, width, plot, rest, char, bold, min_plot):
                     if g["ncol"] is None:
                         ncol = math.ceil(n / rows)
                     w = ncol * column + (ncol - 1) * gap
-                    fit = w <= width + 1e-6 and (g["ncol"] is not None or g["max_rows"] is None or rows <= g["max_rows"])
+                    # the heading: its font, and as many lines as it needs (group C v0.2)
+                    h = s if g["title_fontsize"] is None else max(min(g["min_fontsize"], g["title_fontsize"]),
+                                                                  g["title_fontsize"] * s / g["fontsize"])
+                    lines, wide = ([], False) if g["title"] is None else _wrap(g["title"], h, width, char)
+                    fit = w <= width + 1e-6 and not wide and \
+                        (g["ncol"] is not None or g["max_rows"] is None or rows <= g["max_rows"])
                     all_fit = all_fit and fit
-                    got.append((ncol, rows, w, fit))
+                    heading.append(h * len(lines))
+                    got.append((ncol, rows, max([w] + [len(x) * char * h * PT for x in lines]), fit))
                 if all_fit:
                     break
-            heading = [0 if g["title"] is None else
-                       (s if g["title_fontsize"] is None else max(min(g["min_fontsize"], g["title_fontsize"]),
-                                                                  g["title_fontsize"] * s / g["fontsize"]))
-                       for g in legends]
             tall = [(h + r * s) * LINE * PT for h, (_, r, _, _) in zip(heading, got)]
             beside = len(legends) > 1 and sum(w for _, _, w, _ in got) + 14 * PT * (len(legends) - 1) <= width
             if not all_fit:
