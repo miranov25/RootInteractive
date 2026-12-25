@@ -4,6 +4,7 @@
 // alone made Bokeh calculate the whole page again for every cell: 25 to 31 s with 100 cells.)
 import {GridBox, GridBoxView} from "models/layouts/grid_box"
 import * as p from "core/properties"
+import {headingSize, wrap} from "./GridDescription"
 
 const PT = 4 / 3                     // 1 pt = 4/3 CSS px
 const LINE = 1.25                    // the height of a text line in fonts
@@ -17,49 +18,65 @@ function measure(text: string, px: number, bold: boolean): number {
   return context.measureText(text).width
 }
 
-export type Inside = {legends: any[], above: any[], rows: number, fontsize: number, min_fontsize: number,
-                      max_height_fraction: number | null}
+export type Inside = {legends: any[], above: any[], rows: number, ncol: number, labels: string[], title: string | null,
+                      title_fontsize: number | null, fontsize: number, min_fontsize: number, max_height_fraction: number | null}
+// the columns of cells: their number, the px left of the first plot, right of the last one, between two plots, of the
+// tools; and what the caller asked for (parts of a plot's width, of the grid's width), or null
+export type Columns = {n: number, left: number, right: number, between: number, spacing: number | null,
+                       margins: [number, number] | null}
 export type Heights = {total: number, above: number, below: number}
+
+const MARGIN = 5, STANDOFF = 5       // Bokeh's px between a legend and its plot, and between its heading and its entries
 
 export class FitGridView extends GridBoxView {
   model: FitGrid
+  private _timer = 0
+  private _told = ""
+
+  override remove(): void {
+    clearTimeout(this._timer)
+    super.remove()
+  }
 
   override render(): void {
     super.render()
     if (this.model.plot_height != null) this.set_plot_height(this.model.plot_height, this.el.clientWidth)
   }
 
-  // sets the height of every plot; the caller has the page laid out once afterwards. Returns whether it changed
-  set_plot_height(plot: number, width: number): boolean {
+  // sets the height of every plot; the caller has the page laid out once afterwards
+  set_plot_height(plot: number, width: number): void {
     const {above, below} = this.model.heights(plot, width)
     const values: [string, string][] = [["--ri-plot", `${plot}px`], ["--ri-above", `${above}px`], ["--ri-below", `${below}px`]]
-    let changed = false
     for (const [name, value] of values) {
-      if (this.el.style.getPropertyValue(name) == value) continue
-      this.el.style.setProperty(name, value)
-      changed = true
+      if (this.el.style.getPropertyValue(name) != value) this.el.style.setProperty(name, value)
     }
     const {description} = this.model
     if (description != null) description.setv({plot: this.model.block(plot), ...(this.model.inside == null ? {}
-      : {legends: this.model.legends_above(plot)})})
-    return this._fit_inside(plot) || changed
+      : {legends: this.model.legends_above(plot, width)})})
+    this._fit_inside(plot, width)
+    // the message once, and only when the sizes have settled: the first sizes of a page are not yet the final ones
+    clearTimeout(this._timer)
+    this._timer = window.setTimeout(() => {
+      const told = this.model.not_followed(plot, width).join("; ")
+      if (told != "" && told != this._told) console.warn(`RootInteractive grid ${this.model.name ?? ""}: ${told}`)
+      this._told = told
+    }, 500)
   }
 
-  // the legends inside the cells: their font, or not shown where they do not fit
-  private _fit_inside(plot: number): boolean {
+  // the legends inside the cells: their fonts, or not shown where they do not fit
+  private _fit_inside(plot: number, width: number): void {
     const {inside} = this.model
-    if (inside == null) return false
-    const size = this.model.inside_font(plot), px = (size ?? inside.min_fontsize) * PT
-    let changed = false
+    if (inside == null) return
+    const size = this.model.inside_font(plot, width), pt = size ?? inside.min_fontsize, px = pt * PT
+    const heading = headingSize(pt, inside.fontsize, inside.min_fontsize, inside.title_fontsize) * PT
+    const title = inside.title == null ? null
+      : wrap(inside.title, heading, this.model.plot_width(width) - 2 * MARGIN, false, measure).lines.join("\n")
     for (const legend of inside.legends) {
-      if (legend.visible == (size != null) && (size == null || legend.label_text_font_size == `${px}px`)) continue
       // without a signal each: the page is laid out once afterwards
-      legend.setv({visible: size != null, label_text_font_size: `${px}px`, title_text_font_size: `${px}px`,
-                   label_height: Math.round(1.25 * px), glyph_height: Math.round(1.25 * px),
+      legend.setv({visible: size != null, label_text_font_size: `${px}px`, title_text_font_size: `${heading}px`, title,
+                   label_height: Math.round(LINE * px), glyph_height: Math.round(LINE * px),
                    glyph_width: Math.round(2 * px), label_standoff: Math.round(px / 2)}, {silent: true})
-      changed = true
     }
-    return changed
   }
 }
 
@@ -75,6 +92,7 @@ export namespace FitGrid {
     plot_height: p.Property<number | null>
     max_plot_height: p.Property<number | null>
     inside: p.Property<Inside | null>
+    columns: p.Property<Columns | null>
   }
 }
 
@@ -88,19 +106,57 @@ export class FitGrid extends GridBox {
     super(attrs)
   }
 
-  // the font in pt of the legends inside plots of this height (dfdraw's rule: 1 pt smaller at a time while a legend is
-  // higher than its part of the plot); null: it does not fit even with the smallest font
-  inside_font(plot: number): number | null {
-    const {rows, fontsize, min_fontsize, max_height_fraction} = this.inside!
-    if (max_height_fraction == null) return fontsize
+  // the width of a plot in a grid of this width, as the CSS lengths of the columns give it (_compactCells)
+  plot_width(width: number): number {
+    const {n, left, right, between, spacing, margins} = this.columns!
+    const before = margins == null ? 0 : Math.max(0, margins[0] * width - left)
+    const after = margins == null ? 0 : Math.max(0, (1 - margins[1]) * width - right)
+    const room = width - left - right - before - after - (n - 1) * between
+    return spacing == null || n == 1 ? room / n : Math.min(room / n, (room + (n - 1) * between) / (n + (n - 1) * spacing))
+  }
+
+  // the font in pt of the legends inside plots of this height, in a grid of this width (dfdraw's rule: 1 pt smaller at a
+  // time while a legend, with its heading, is wider than the plot or higher than its part of the plot); null: it does
+  // not fit even with the smallest font
+  inside_font(plot: number, width: number): number | null {
+    const {rows, ncol, labels, title, title_fontsize, fontsize, min_fontsize, max_height_fraction} = this.inside!
+    const room = this.plot_width(width) - 2 * MARGIN
     for (let size = fontsize; ; size = Math.max(min_fontsize, size - 1)) {
-      if (rows * LINE * size * PT <= max_height_fraction * plot) return size
+      const px = size * PT, heading = headingSize(size, fontsize, min_fontsize, title_fontsize) * PT
+      const {lines, wide} = title == null ? {lines: [], wide: false} : wrap(title, heading, room, false, measure)
+      const height = rows * LINE * px + (lines.length > 0 ? lines.length * LINE * heading + STANDOFF : 0)
+      const entries = ncol * (Math.round(2 * px) + Math.round(px / 2) + Math.max(20, ...labels.map((l) => measure(l, px, false))))
+      if (!wide && entries <= room && (max_height_fraction == null || height <= max_height_fraction * plot)) return size
       if (size <= min_fontsize) return null
     }
   }
 
-  legends_above(plot: number): any[] {
-    return this.inside_font(plot) == null ? this.inside!.above : []
+  legends_above(plot: number, width: number): any[] {
+    return this.inside_font(plot, width) == null ? this.inside!.above : []
+  }
+
+  // the distances and margins that the caller asked for and that would cut the numbers, titles or headings (v0.2)
+  not_followed(plot: number, width: number): string[] {
+    const {columns, borders, row_space} = this, out: string[] = []
+    if (columns == null) return out
+    const w = this.plot_width(width), {n, left, right, between, spacing, margins} = columns
+    const rows = Math.max(0, ...borders.slice(1).map(([top], i) => borders[i][1] + top)), px = (x: number) => `${Math.round(x)} px`
+    if (spacing != null && n > 1 && between > spacing * w + 1) {
+      out.push(`subplot_spacing asks for ${px(spacing * w)} between two columns; their numbers and titles need ${px(between)}`)
+    }
+    if (spacing != null && rows > row_space * plot + 1) {
+      out.push(`subplot_spacing asks for ${px(row_space * plot)} between two rows; their numbers and titles need ${px(rows)}`)
+    }
+    if (margins != null) {
+      const {total, above, below} = this.heights(plot, width), top = total - this.block(plot) - borders[borders.length - 1][1]
+        - this.texts_height - above - below, bottom = borders[borders.length - 1][1] + this.texts_height
+      for (const [name, asked, needed] of [["left", margins[0] * width, left], ["right", (1 - margins[1]) * width, right],
+                                           ["top", (1 - this.margin_top!) * total, top],
+                                           ["bottom", this.margin_bottom! * total, bottom]] as [string, number, number][]) {
+        if (needed > asked + 1) out.push(`figure_margins asks for ${px(asked)} at the ${name}; the texts there need ${px(needed)}`)
+      }
+    }
+    return out
   }
 
   // from the top of the highest plot to the bottom of the lowest one
@@ -120,7 +176,7 @@ export class FitGrid extends GridBox {
     const {borders, description} = this, block = this.block(plot)
     const top = borders[0][0], bottom = borders[borders.length - 1][1] + this.texts_height
     const texts = description == null ? 0 : description.layout_for(
-      width - 2, measure, block, top + bottom, this.inside == null ? undefined : this.legends_above(plot)).height
+      width - 2, measure, block, top + bottom, this.inside == null ? undefined : this.legends_above(plot, width)).height
     // the plots stand between the fractions margin_top and margin_bottom of the height, if the texts leave the room:
     // height = max(texts + top, a height) + block + max(bottom, b height), so the largest of the four solutions
     const a = 1 - (this.margin_top ?? 1), b = this.margin_bottom ?? 0
@@ -145,6 +201,7 @@ export class FitGrid extends GridBox {
       plot_height: [Nullable(Number), null],
       max_plot_height: [Nullable(Number), null],
       inside: [Any, null],
+      columns: [Any, null],
     }))
   }
 }

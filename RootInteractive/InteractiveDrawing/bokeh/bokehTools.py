@@ -270,6 +270,14 @@ def fitPage(figures, controls, tabs):
     for model in figures.references():
         if isinstance(model, LayoutDOM) and model.sizing_mode in ("scale_width", "scale_both"):
             model.sizing_mode = "stretch_width"
+    panels = [(p.title, p.child) for p in figures.tabs] if isinstance(figures, LazyTabs) else [(None, figures)]
+    for (title, panel), values in zip(panels, tabs):
+        for grid in (m for m in panel.references() if isinstance(m, FitGrid) and m.max_plot_height is not None):
+            if grid.max_plot_height < values["min_plot_height"]:       # v0.2: it was settled without a message
+                logging.warning(
+                    f"page_layout: the plot_height of the grid{'' if title is None else f' in the tab {title!r}'} allows "
+                    f"plots of {grid.max_plot_height:g} px, min_plot_height asks for {values['min_plot_height']:g} px; "
+                    f"the plots get {values['min_plot_height']:g} px")
     return PageFit(children=[figures] + ([controls] if controls is not None else []), tabs=tabs,
                    sizing_mode="stretch_width", name="ri_page")
 
@@ -637,6 +645,9 @@ def _cellText(fig, text):
     return label
 
 
+LEGEND_STANDOFF = 5              # px between the heading and the entries of a legend inside a cell (FitGrid.ts has it too)
+
+
 def _insideRows(n, options):
     """The columns and rows of a legend of n entries inside a cell."""
     ncol = min(options["ncol"], n) if options["ncol"] is not None else \
@@ -647,17 +658,27 @@ def _insideRows(n, options):
 def _legendInside(fig, legend, options, plot_height):
     """PHASE_5_6 group C: a legend inside a cell by dfdraw's rule for legends inside (specification v0.8, section 2): one
     column first, more only when there are more entries than max_rows (or ncol, when given); not higher than
-    max_height_fraction of the plot area, else the font gets smaller, 1 pt at a time down to min_fontsize; there it
-    stays complete, with a warning."""
+    max_height_fraction of the plot area, its heading included, else the font gets smaller, 1 pt at a time down to
+    min_fontsize, the heading's by the same factor; there it stays complete, with a warning. On a page fitted to the
+    window FitGrid calculates it again, there with the width of the plots too."""
     ncol, rows = _insideRows(len(legend.items), options)
     n = len(legend.items)
+    title = None if options["title"] is NOT_GIVEN else options["title"]
+
+    def heading(pt):
+        own = options["title_fontsize"]
+        return pt if own is None else max(min(options["min_fontsize"], own), own * pt / options["fontsize"])
+
+    def height(pt):
+        return rows * 1.25 * ptToPx(pt) + (0 if title is None else
+                                           len(title.split("\n")) * 1.25 * ptToPx(heading(pt)) + LEGEND_STANDOFF)
     room = math.inf if options["max_height_fraction"] is None else \
         options["max_height_fraction"] * max(40, plot_height - CELL_TODAY)
     low = min(options["fontsize"], options["min_fontsize"])
     size = options["fontsize"]
-    while size > low and rows * 1.25 * ptToPx(size) > room:
+    while size > low and height(size) > room:
         size = max(low, size - 1)
-    if rows * 1.25 * ptToPx(size) > room:
+    if height(size) > room:
         logging.warning(f"facet_by / group_by: the legend inside the cells ({n} entries) is higher than "
                         f"{options['max_height_fraction']:g} of the plot at {size:g} pt; legend='shared' puts it above")
     px = ptToPx(size)
@@ -665,8 +686,8 @@ def _legendInside(fig, legend, options, plot_height):
                   label_height=round(1.25 * px), glyph_height=round(1.25 * px), glyph_width=round(2 * px),
                   label_standoff=round(px / 2), spacing=0, padding=3, margin=5, background_fill_alpha=0.7,
                   border_line_color=None)
-    if options["title"] not in (NOT_GIVEN, None):
-        legend.update(title=options["title"], title_text_font_size=fontSize(size))
+    if title is not None:
+        legend.update(title=title, title_text_font_size=fontSize(heading(size)), title_standoff=LEGEND_STANDOFF)
     fig.add_layout(legend)
 
 
@@ -766,7 +787,8 @@ def _compactCells(figures, numbers, d, heading_width, tools_width):
     - figure_margins [left, right, top, bottom], as in dfdraw: where the plots begin and end, as parts of the grid's
       width and height; again the texts keep their room.
     Returns the tracks of the columns and of the rows as CSS lengths, the track of each column and of each row of cells
-    (a given distance or margin is an empty track of its own), and the borders above and below the plots of each row."""
+    (a given distance or margin is an empty track of its own), the borders above and below the plots of each row, and the
+    numbers behind the widths of the columns (FitGrid calculates the width of a plot from them)."""
     left_numbers = d.get("min_border_left", 60)
     frame = max(40, (d.get("plot_height") or 200) - CELL_TODAY)
     spacing, margins = d.get("subplot_spacing"), d.get("figure_margins")
@@ -830,7 +852,11 @@ def _compactCells(figures, numbers, d, heading_width, tools_width):
         rows.append(f"calc({plot} + {top + bottom}px)")
     if margins is not None:
         rows.append("var(--ri-below, 0px)")
-    return cols, rows, col_of, row_of, borders
+    between = max((right[j] + left[j + 1] for j in range(ncols - 1)), default=0) if spacing is not None else \
+        (sum(left[1:]) + sum(right[:-1])) / max(1, ncols - 1)
+    return cols, rows, col_of, row_of, borders, {
+        "n": ncols, "left": lead + left[0], "right": right[-1] + tools_width, "between": between,
+        "spacing": None if spacing is None else spacing[0], "margins": None if margins is None else list(margins[:2])}
 
 
 def buildFacetGrid(description, widgetArray, widgetDict):
@@ -956,7 +982,7 @@ def buildFacetGrid(description, widgetArray, widgetDict):
     toolbar = None
     if d.get("compact"):
         toolbar = _gridToolbar(flat)
-        cell_cols, cell_rows, col_of, row_of, borders = _compactCells(
+        cell_cols, cell_rows, col_of, row_of, borders, columns = _compactCells(
             figures, numbers, d, heading_width, GRID_TOOLBAR if toolbar is not None else 0)
         if heading_width > 30:                       # beside the middle of the plot, not of the whole row
             for heading, (top, bottom) in zip(row_headings, borders):
@@ -1020,7 +1046,7 @@ def buildFacetGrid(description, widgetArray, widgetDict):
         description_model.plot = nrows * max(40, (d.get("plot_height") or 200) - CELL_TODAY)
     return FitGrid(children=children, cols=cols, sizing_mode="stretch_width", name="facet_grid", borders=borders,
                    rows=["auto"] * row0 + cell_rows + ["auto"] * (last - row0 - n_rows), description=description_model,
-                   texts_height=texts_height, max_plot_height=frame,
+                   texts_height=texts_height, max_plot_height=frame, columns=columns,
                    row_space=(d.get("subplot_spacing") or (0, 0))[1],
                    margin_top=margins[2] if margins is not None else None,
                    margin_bottom=margins[3] if margins is not None else None), flat
@@ -1148,8 +1174,8 @@ LEGEND_PLACES = {"best": "top_right", "upper right": "top_right", "upper left": 
                  "lower right": "bottom_right", "right": "center_right", "center left": "center_left",
                  "center right": "center_right", "lower center": "bottom_center", "upper center": "top_center",
                  "center": "center"}
-LEGEND_SHORTCUTS = {"shared": {"mode": "shared"}, "above": {"mode": "shared"}, "all": {"mode": "all"}, True: {"mode": "all"},
-                    "inside": {"mode": "all"}, "first": {"mode": "first"}, "none": {"mode": "none"}, False: {"mode": "none"}}
+LEGEND_SHORTCUTS = {"shared": {"mode": "shared"}, "above": {"position": "above"}, "all": {"mode": "all"}, True: {"mode": "all"},
+                    "inside": {"position": "inside"}, "first": {"mode": "first"}, "none": {"mode": "none"}, False: {"mode": "none"}}
 LEGEND_OPTIONS = ("mode", "position", "loc", "title", "symbol", "fontsize", "title_fontsize", "min_fontsize", "max_rows",
                   "ncol", "max_height_fraction", "min_plot_fraction")
 TITLE_OPTIONS = ("fontsize", "min_fontsize", "max_rows", "max_chars", "sel_fontsize", "sel_min_fontsize", "sel_max_rows",
@@ -1223,19 +1249,18 @@ def _gridTexts(entry, style, facets, groups, old):
                              ("loc", loc, tuple(LEGEND_PLACES)), ("symbol", legend.get("symbol"), ("line", "line+marker"))):
         if v is not None and v not in allowed:
             raise ValueError(f"facet_by / group_by: legend {name} {v!r}; one of {list(allowed)}")
-    if position is not None and mode is not None and (mode in ("shared", "none")) == (position == "inside"):
+    single = mode in ("all", "first") and not in_facets          # one plot: "all" and "first" leave the place open
+    if position is not None and mode is not None and not single and (mode in ("shared", "none")) == (position == "inside"):
         raise ValueError(f"facet_by / group_by: legend mode {mode!r} and position {position!r} contradict each other")
     if loc is not None and (mode in ("shared", "none") or position == "above"):
         raise ValueError(f"facet_by / group_by: legend loc {loc!r} is a place inside a cell; the legend is "
                          f"{'above the cells' if mode != 'none' else 'not drawn'}")
-    if mode is None:
+    if mode is None or single:               # a shortcut and its dictionary mean the same (specification v0.8, section 3a)
         if position is None and loc is None and not in_facets:
             position = styleValue("legend.position", NOT_GIVEN, style)
             if position not in ("above", "inside"):
                 raise ValueError(f"legend.position {position!r}; one of 'above', 'inside'")
         mode = "all" if position == "inside" or loc is not None else "shared"
-    elif mode in ("all", "first") and not in_facets and position is None and loc is None and not isinstance(given, dict):
-        mode = "all" if given == "inside" or styleValue("legend.position", NOT_GIVEN, style) == "inside" else "shared"
     if old.get("legend") is not None and given is not None and (old["legend"] == "top") != (mode == "shared"):
         raise ValueError(f"facet_by / group_by: legend and facetGrid legend disagree: {given!r}, {old['legend']!r}")
     if given is None and old.get("legend") == "none":
@@ -1778,16 +1803,16 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
     # one row does the same, but made every cut 2.5 times slower with 100 cells: measured, the reason is not known.)
     no_position = LegendRows(sources=[], names=[x_name, y_name], column_names=[x_name, y_name])
 
-    def standInLegend(fig, turned=True):
+    def standInLegend(fig, turned=True, with_marker=True):
         """The entries of a legend in the figure `fig`; turned False: a legend inside a cell, drawn by Bokeh's legend,
-        which draws a marker without its angle."""
+        which draws a marker without its angle; with_marker False: only the lines (legend symbol "line")."""
         items = []
         empty_or_row = empty if turned else no_position
         for k, label in enumerate(group_labels):
             r = fig.line(x=x_name, y=y_name, source=empty_or_row, line_color=palette[k % len(palette)],
                          line_width=line_px if marked else 2)
             stand_ins = [r]
-            if marked:                       # PHASE_5_6 group B: the legend shows the group's marker on its line
+            if marked and with_marker:       # PHASE_5_6 group B: the legend shows the group's marker on its line
                 marker, angle = group_markers[k % len(group_markers)]
                 if not turned and marker == "square" and angle:
                     marker, angle = "diamond", 0.0
@@ -1815,7 +1840,8 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
         fit = entry.get("page_layout") is not None
         if options_of["mode"] in ("all", "first"):
             for key in cells if options_of["mode"] == "all" else cells[:1]:
-                _legendInside(figures[key], standInLegend(figures[key], turned=False), options_of,
+                _legendInside(figures[key], standInLegend(figures[key], turned=False,
+                                                           with_marker=options_of["symbol"] == "line+marker"), options_of,
                               (entry.get("facetGrid") or {}).get("plot_height") or 200)
         legends = []
         if options_of["mode"] == "shared" or (with_curves and not group_axes) or (
@@ -1841,8 +1867,12 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
         if fit and options_of["mode"] in ("all", "first"):
             # the page calculates the font of the legends inside from the height of the plots; where they do not fit at
             # the smallest font, one legend stands above the cells instead (dfdraw's rule for low plots)
+            texts = [str(t) for t in group_labels] + ([str(labels.get(w, w)) for w in series] if with_curves else [])
+            ncol, nlines = _insideRows(len(texts), options_of)
             inside = {"legends": [m for f in figures.values() for m in f.legend], "above": legends,
-                      "rows": _insideRows(len(group_labels) + (len(series) if with_curves else 0), options_of)[1],
+                      "rows": nlines, "ncol": ncol, "labels": texts,
+                      "title": None if options_of["title"] is NOT_GIVEN else options_of["title"],
+                      "title_fontsize": options_of["title_fontsize"],
                       "fontsize": options_of["fontsize"], "max_height_fraction": options_of["max_height_fraction"],
                       "min_fontsize": min(options_of["fontsize"], options_of["min_fontsize"])}
             legends = []

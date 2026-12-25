@@ -12,6 +12,7 @@
 import {Div, DivView} from "models/widgets/div"
 import {Plot} from "models/plots/plot"
 import {Title} from "models/annotations/title"
+import {marker_funcs} from "models/glyphs/defs"
 import * as p from "core/properties"
 
 const PT = 4 / 3                     // 1 pt = 4/3 CSS px
@@ -27,7 +28,7 @@ export type LegendSpec = {title: string | null, title_fontsize: number | null, f
                           max_rows: number | null, ncol: number | null, entries: Entry[]}
 export type Measure = (text: string, px: number, bold: boolean) => number
 export type Element = {role: string, fontsize: number, lines?: string[], ncol?: number, rows?: number, width?: number,
-                       heading?: number}
+                       heading?: number, heading_lines?: string[]}
 export type Result = {factor: number, height: number, share: number, warnings: string[], beside: boolean,
                       elements: Element[]}
 
@@ -50,7 +51,7 @@ export function cut(text: string, limit: number | null): string {
   return text.slice(0, ok.length > 0 ? ok[ok.length - 1] : limit - 1).trimEnd() + "\u2026"
 }
 
-function wrap(text: string, px: number, width: number, bold: boolean, measure: Measure): {lines: string[], wide: boolean} {
+export function wrap(text: string, px: number, width: number, bold: boolean, measure: Measure): {lines: string[], wide: boolean} {
   const lines: string[] = []
   let wide = false
   for (const part of text.split("\n")) {
@@ -91,7 +92,13 @@ function fitText(t: TextSpec, factor: number, width: number, measure: Measure): 
   return {element: {role: t.role, fontsize: size, lines}, fits}
 }
 
-// all legends with the same font: as few rows as possible, equal columns, read row by row
+// the font of a legend's heading when its entries have the font `size`: its own, made smaller by the same factor
+export function headingSize(size: number, fontsize: number, min_fontsize: number, title_fontsize: number | null): number {
+  return title_fontsize == null ? size : Math.max(Math.min(min_fontsize, title_fontsize), title_fontsize * size / fontsize)
+}
+
+// all legends with the same font: as few rows as possible, equal columns, read row by row. A heading that is wider than
+// the grid takes several lines (v0.2: it was cut off without a message)
 function fitLegends(legends: LegendSpec[], factor: number, width: number, measure: Measure): {elements: Element[], fits: boolean} {
   let elements: Element[] = [], fits = false
   for (const size of sizes(legends[0].fontsize, legends[0].min_fontsize, factor)) {
@@ -104,11 +111,11 @@ function fitLegends(legends: LegendSpec[], factor: number, width: number, measur
                                 : Math.max(1, Math.min(n, Math.floor((width + gap) / (column + gap) + 1e-9)))
       const rows = Math.ceil(n / ncol)
       if (g.ncol == null) ncol = Math.ceil(n / rows)
-      const w = ncol * column + (ncol - 1) * gap
-      fits = fits && w <= width + 1e-6 && (g.ncol != null || g.max_rows == null || rows <= g.max_rows)
-      const heading = g.title == null ? 0 : g.title_fontsize == null ? size
-        : Math.max(Math.min(g.min_fontsize, g.title_fontsize), g.title_fontsize * size / g.fontsize)
-      return {role: "legend", fontsize: size, ncol, rows, width: w, heading}
+      const entries = ncol * column + (ncol - 1) * gap
+      const heading = headingSize(size, g.fontsize, g.min_fontsize, g.title_fontsize), one = (l: string) => measure(l, heading * PT, false)
+      const {lines, wide} = g.title == null ? {lines: [], wide: false} : wrap(g.title, heading * PT, width, false, measure)
+      fits = fits && !wide && entries <= width + 1e-6 && (g.ncol != null || g.max_rows == null || rows <= g.max_rows)
+      return {role: "legend", fontsize: size, ncol, rows, width: Math.max(entries, ...lines.map(one)), heading, heading_lines: lines}
     })
     if (fits) break
   }
@@ -132,7 +139,7 @@ export function layoutDescription(texts: TextSpec[], legends: LegendSpec[], min_
       const fitted = fitLegends(legends, factor, width, measure)
       elements.push(...fitted.elements)
       if (!fitted.fits) warnings.push("legend")
-      const tall = fitted.elements.map((e) => (e.heading! + e.rows! * e.fontsize) * LINE * PT)
+      const tall = fitted.elements.map((e) => (e.heading! * e.heading_lines!.length + e.rows! * e.fontsize) * LINE * PT)
       const wide = fitted.elements.reduce((sum, e) => sum + e.width!, 0) + BESIDE * PT * (legends.length - 1)
       beside = legends.length > 1 && wide <= width
       height += (texts.length > 0 ? TO_LEGEND * PT : 0)
@@ -148,26 +155,46 @@ export function layoutDescription(texts: TextSpec[], legends: LegendSpec[], min_
   return result!
 }
 
-// Bokeh's markers as SVG outlines of radius r around (0, 0) (models/glyphs/defs)
-const SQ3 = Math.sqrt(3)
-function outline(marker: string, r: number): string {
-  const closed = (points: number[][]) => "M" + points.map(([x, y]) => `${x},${y}`).join("L") + "Z"
-  switch (marker) {
-    case "square": return closed([[-r, -r], [r, -r], [r, r], [-r, r]])
-    case "triangle": return closed([[-r, r * SQ3 / 3], [r, r * SQ3 / 3], [0, -2 * r * SQ3 / 3]])
-    case "inverted_triangle": return closed([[-r, -r * SQ3 / 3], [r, -r * SQ3 / 3], [0, 2 * r * SQ3 / 3]])
-    case "diamond": return closed([[0, r], [r / 1.5, 0], [0, -r], [-r / 1.5, 0]])
-    case "hex": return closed([0, 1, 2, 3, 4, 5].map((i) => [r * Math.cos(i * Math.PI / 3), r * Math.sin(i * Math.PI / 3)]))
-    case "plus": {
-      const a = 3 * r / 8
-      return closed([[a, r], [a, a], [r, a], [r, -a], [a, -a], [a, -r], [-a, -r], [-a, -a], [-r, -a], [-r, a], [-a, a], [-a, r]])
-    }
-    case "star": return closed([0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) => {
-      const radius = i % 2 == 0 ? r : r * 0.382, angle = i * Math.PI / 5
-      return [radius * Math.sin(angle), -radius * Math.cos(angle)]
-    }))
-    default: return `M${-r},0A${r},${r} 0 1 0 ${r},0A${r},${r} 0 1 0 ${-r},0Z`      // a circle
+// Bokeh's own drawing of a marker of radius r around (0, 0), as SVG paths: its functions draw into this recorder instead
+// of a canvas, so the legend shows every marker that a cell can show. (Until v0.2 there was a list of eight outlines
+// here, and any other marker was shown as a circle.)
+class PathRecorder {
+  parts: {d: string, filled: boolean}[] = []
+  fillStyle = ""
+  strokeStyle = ""
+  private _d = ""
+  private _angle = 0
+  private _at(x: number, y: number): string {
+    const c = Math.cos(this._angle), s = Math.sin(this._angle)
+    return `${x * c - y * s},${x * s + y * c}`
   }
+  rotate(angle: number): void { this._angle += angle }
+  beginPath(): void { this._d = "" }
+  closePath(): void { this._d += "Z" }
+  moveTo(x: number, y: number): void { this._d += `M${this._at(x, y)}` }
+  // as a canvas: the first line of a path without a start only sets the start
+  lineTo(x: number, y: number): void { this._d += `${this._d == "" ? "M" : "L"}${this._at(x, y)}` }
+  quadraticCurveTo(a: number, b: number, x: number, y: number): void { this._d += `Q${this._at(a, b)} ${this._at(x, y)}` }
+  rect(x: number, y: number, w: number, h: number): void {
+    this.moveTo(x, y)
+    this.lineTo(x + w, y)
+    this.lineTo(x + w, y + h)
+    this.lineTo(x, y + h)
+    this.closePath()
+  }
+  arc(x: number, y: number, r: number): void {                     // Bokeh's markers have whole circles only
+    this._d += `M${this._at(x - r, y)}A${r},${r} 0 1 0 ${this._at(x + r, y)}A${r},${r} 0 1 0 ${this._at(x - r, y)}Z`
+  }
+  fill(): void { this.parts.push({d: this._d, filled: true}) }
+  stroke(): void { this.parts.push({d: this._d, filled: false}) }
+}
+
+export function markerParts(marker: string, r: number): {d: string, filled: boolean}[] {
+  const recorder = new PathRecorder(), nothing = {apply: () => false, set_vectorize: () => {}}
+  const visuals = {fill: {...nothing, apply: () => recorder.fill()}, hatch: nothing,
+                   line: {...nothing, apply: () => recorder.stroke()}}
+  ;(marker_funcs as any)[marker](recorder, 0, r, visuals)
+  return recorder.parts
 }
 
 const DASHES: {[key: string]: string} = {solid: "", dashed: "6", dotted: "2 4", dotdash: "2 4 6 4", dashdot: "6 4 2 4"}
@@ -286,7 +313,9 @@ export class GridDescriptionView extends DivView {
   private _legend(g: LegendSpec, e: Element): HTMLElement {
     const px = e.fontsize * PT, height = LINE * px
     const legend = box("ri-legend", {})
-    if (g.title != null) legend.appendChild(box("ri-heading", {"font-size": `${e.heading! * PT}px`, "white-space": "nowrap"}, g.title))
+    for (const line of e.heading_lines!) {
+      legend.appendChild(box("ri-heading", {"font-size": `${e.heading! * PT}px`, "white-space": "nowrap"}, line != "" ? line : "\u00a0"))
+    }
     const grid = box("ri-entries", {display: "inline-grid", "grid-template-columns": `repeat(${e.ncol}, max-content)`,
                                     "column-gap": `${COLUMN_GAP * px}px`, "text-align": "left", "font-size": `${px}px`,
                                     "vertical-align": "top"})
@@ -306,8 +335,12 @@ export class GridDescriptionView extends DivView {
       if (entry.marker != null) {
         // Bokeh turns a marker counter-clockwise, SVG clockwise
         const degrees = Math.round(-1800 * entry.angle / Math.PI) / 10
-        picture.appendChild(svg("path", {class: "ri-marker", d: outline(entry.marker, radius), fill: entry.color,
-                                         transform: `rotate(${degrees == 0 ? 0 : degrees})`}))
+        const symbol = svg("g", {class: "ri-marker", transform: `rotate(${degrees == 0 ? 0 : degrees})`})
+        for (const part of markerParts(entry.marker, radius)) {
+          symbol.appendChild(svg("path", {d: part.d, fill: part.filled ? entry.color : "none",
+                                          stroke: part.filled ? "none" : entry.color, "stroke-width": 1}))
+        }
+        picture.appendChild(symbol)
       }
       item.appendChild(picture)
       const label = document.createElement("span")

@@ -134,15 +134,17 @@ export class PageFitView extends ColumnView {
     return Math.floor(low + t * (own - low))
   }
 
-  private _apply(view: any, t: number, f: TabFit, least: number, width: number): boolean {
-    if (isGrid(view)) return view.set_plot_height(this._grid_plot(view, t, f, least), width)
+  private _apply(view: any, t: number, f: TabFit, least: number, width: number): void {
+    if (isGrid(view)) {
+      view.set_plot_height(this._grid_plot(view, t, f, least), width)
+      return
+    }
     if (isPlot(view)) {
       const height = this._figure_height(view, t, f, least)
-      if (view.model.height == height) return false
-      view.model.setv({height}, {silent: true})                   // the page is laid out once, below
-      return true
+      if (view.model.height != height) view.model.setv({height}, {silent: true})        // the page is laid out once, below
+      return
     }
-    return [...(view.child_views ?? [])].map((v: any) => this._apply(v, t, f, least, width)).some((c) => c)
+    for (const v of view.child_views ?? []) this._apply(v, t, f, least, width)
   }
 
   fit(): void {
@@ -166,10 +168,10 @@ export class PageFitView extends ColumnView {
       warnings.push(`the controls are ${Math.round(controls)} px high, so the page is longer than the window; `
                     + "several controls in one row need less height")
     }
-    let plot: number | null = null, scrolls = false, changed = false
+    let plot: number | null = null, scrolls = false
     if (highest == header) {                                      // no plot on the page: as high as its text
       this._frame(figures, panels, active, null, 0, false)
-      this.compute_layout()
+      this.invalidate_layout()
       return
     }
     const inside = area - header
@@ -200,7 +202,7 @@ export class PageFitView extends ColumnView {
       }
       const grids = this._grids(panel)
       plot = grids.length > 0 ? this._grid_plot(grids[0], t, f, least) : null
-      changed = this._apply(panel, t, f, least, width)
+      this._apply(panel, t, f, least, width)
     } else {
       panel.el.style.height = ""                                  // a text: its own height
       scrolls = panel.el.scrollHeight > inside
@@ -208,8 +210,9 @@ export class PageFitView extends ColumnView {
     this._frame(figures, panels, active, area, header, scrolls)
     this._warn(warnings)
     this.last_fit = {window: whole, controls, room, area, tab: this._name(active), plot, scrolls, warnings}
-    if (changed) this.invalidate_layout()
-    else this.compute_layout()
+    // not compute_layout, also when nothing had to change: while the page is being built it has no layout yet, and the
+    // page stayed without figures (v0.2, found by Claude3.RI)
+    this.invalidate_layout()
   }
 
   // the messages, once each and only when the sizes have settled: the first sizes of a page are not yet the final ones

@@ -15,5 +15,8 @@ class FitGrid(GridBox):
     margin_bottom = Nullable(Float, default=None, help="the plots begin at this part of the grid's height")
     plot_height = Nullable(Float, default=None, help="the height of a plot before the page has calculated it")
     max_plot_height = Nullable(Float, default=None, help="the largest height of a plot, when the grid was given one")
-    inside = Any(default=None, help="the legends inside the cells: legends, rows, fontsize, min_fontsize (pt), "
-                                    "max_height_fraction, and above, the legends above the cells where they do not fit")
+    inside = Any(default=None, help="the legends inside the cells: legends, rows, ncol, labels, title, title_fontsize, "
+                                    "fontsize, min_fontsize (pt), max_height_fraction, and above, the legends above the "
+                                    "cells where they do not fit")
+    columns = Any(default=None, help="the columns of cells: n, the px left of the first plot, right of the last one and "
+                                     "between two plots, and the spacing and margins that were asked for")

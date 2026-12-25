@@ -36,20 +36,7 @@ from .test_headless_facet_grid_native_layout import LAYOUT
 from .test_headless_page_layout import DIV, OPEN_TAB_JS, SIZES, _Browser, _gaps, _of, _oracle_heights, _page, _wide
 
 # the tests that fail with KnownDefect before the code (strict expected failures); the code commit empties it
-KNOWN_WRONG = {
-    "test_w1_a_page_whose_first_tab_has_no_grid_is_drawn": "the page stays without figures",
-    "test_w2_the_legend_shows_every_marker_as_bokeh_draws_it": "20 markers are shown as a circle",
-    "test_w3_the_rule_with_long_headings": "the width of a heading does not count",
-    "test_w3_a_long_heading_stays_on_the_page": "a long heading is cut off",
-    "test_w3_a_legend_inside_never_exceeds_its_plot": "the heading of a legend inside does not count",
-    "test_w3_the_font_on_a_page_of_fixed_height": "the heading of a legend inside does not count",
-    "test_w4_shortcut_and_dictionary_in_a_single_plot": "a dictionary puts the legend into the plot",
-    "test_w4_all_with_a_place_in_a_single_plot": "mode all with position above is refused",
-    "test_w5_heading_font_and_symbol_inside_a_cell": "title_fontsize and symbol do nothing inside a cell",
-    "test_w6_a_plot_height_below_the_smallest_plot_is_named": "settled without a message",
-    "test_w6_distances_that_the_texts_do_not_allow": "settled without a message",
-    "test_w6_the_message_on_the_page": "settled without a message",
-}
+KNOWN_WRONG = {}
 
 
 def _known(f):
