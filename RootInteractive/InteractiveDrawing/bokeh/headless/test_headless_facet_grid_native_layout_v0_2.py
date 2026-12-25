@@ -40,9 +40,7 @@ from .test_headless_facet_grid_native_layout import LAYOUT
 from .test_headless_page_layout import DIV, OPEN_TAB_JS, SIZES, _Browser, _gaps, _of, _oracle_heights, _page, _wide
 
 # the tests that fail with KnownDefect before the code (strict expected failures); the code commit empties it
-KNOWN_WRONG = {
-    "test_w8_a_legend_inside_is_measured_with_its_own_font": "it is measured with another font than it is drawn with",
-}
+KNOWN_WRONG = {}
 
 
 def _known(f):

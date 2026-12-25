@@ -3,8 +3,9 @@
 // model PageFit) calculates that height from the window and sets the one variable. (Changing the height of each cell
 // alone made Bokeh calculate the whole page again for every cell: 25 to 31 s with 100 cells.)
 import {GridBox, GridBoxView} from "models/layouts/grid_box"
+import {font_metrics} from "core/util/text"
 import * as p from "core/properties"
-import {headingSize, wrap} from "./GridDescription"
+import {headingSize, wrap, type Measure} from "./GridDescription"
 
 const PT = 4 / 3                     // 1 pt = 4/3 CSS px
 const LINE = 1.25                    // the height of a text line in fonts
@@ -16,6 +17,23 @@ function measure(text: string, px: number, bold: boolean): number {
   if (context == null) return text.length * px * 0.55
   context.font = `${bold ? "bold " : ""}${px}px ${FONT}`
   return context.measureText(text).width
+}
+
+// the texts of a legend inside a cell, measured as Bokeh draws them, with the legend's own font: the width of a text, and
+// the height of its lines. (Until now they were measured with FONT. A computer can draw the two names with different
+// fonts; on one, a legend became 9 px wider than its plot allows.)
+function legendText(legend: any, part: "label" | "title"): {width: Measure, height: (lines: number, px: number) => number} {
+  const style = legend[`${part}_text_font_style`], family = legend[`${part}_text_font`], spacing = legend[`${part}_text_line_height`]
+  const font = (px: number) => `${style} ${px}px ${family}`
+  return {
+    width: (text, px) => {
+      context = context ?? document.createElement("canvas").getContext("2d")
+      if (context == null) return text.length * px * 0.55
+      context.font = font(px)
+      return context.measureText(text).width
+    },
+    height: (lines, px) => lines == 0 ? 0 : font_metrics(font(px)).height * (lines + (spacing - 1) * (lines - 1)),
+  }
 }
 
 export type Inside = {legends: any[], above: any[], rows: number, ncol: number, labels: string[], title: string | null,
@@ -70,7 +88,7 @@ export class FitGridView extends GridBoxView {
     const size = this.model.inside_font(plot, width), pt = size ?? inside.min_fontsize, px = pt * PT
     const heading = headingSize(pt, inside.fontsize, inside.min_fontsize, inside.title_fontsize) * PT
     const title = inside.title == null ? null
-      : wrap(inside.title, heading, this.model.plot_width(width) - 2 * MARGIN, false, measure).lines.join("\n")
+      : wrap(inside.title, heading, this.model.plot_width(width) - 2 * MARGIN, false, legendText(inside.legends[0], "title").width).lines.join("\n")
     for (const legend of inside.legends) {
       // without a signal each: the page is laid out once afterwards
       legend.setv({visible: size != null, label_text_font_size: `${px}px`, title_text_font_size: `${heading}px`, title,
@@ -119,13 +137,14 @@ export class FitGrid extends GridBox {
   // time while a legend, with its heading, is wider than the plot or higher than its part of the plot); null: it does
   // not fit even with the smallest font
   inside_font(plot: number, width: number): number | null {
-    const {rows, ncol, labels, title, title_fontsize, fontsize, min_fontsize, max_height_fraction} = this.inside!
-    const room = this.plot_width(width) - 2 * MARGIN
+    const {legends, rows, ncol, labels, title, title_fontsize, fontsize, min_fontsize, max_height_fraction} = this.inside!
+    const room = this.plot_width(width) - 2 * MARGIN, label = legendText(legends[0], "label"), top = legendText(legends[0], "title")
     for (let size = fontsize; ; size = Math.max(min_fontsize, size - 1)) {
       const px = size * PT, heading = headingSize(size, fontsize, min_fontsize, title_fontsize) * PT
-      const {lines, wide} = title == null ? {lines: [], wide: false} : wrap(title, heading, room, false, measure)
-      const height = rows * LINE * px + (lines.length > 0 ? lines.length * LINE * heading + STANDOFF : 0)
-      const entries = ncol * (Math.round(2 * px) + Math.round(px / 2) + Math.max(20, ...labels.map((l) => measure(l, px, false))))
+      const {lines, wide} = title == null ? {lines: [], wide: false} : wrap(title, heading, room, false, top.width)
+      const height = rows * Math.max(LINE * px, label.height(1, px))
+        + (lines.length > 0 ? Math.max(lines.length * LINE * heading, top.height(lines.length, heading)) + STANDOFF : 0)
+      const entries = ncol * (Math.round(2 * px) + Math.round(px / 2) + Math.max(20, ...labels.map((l) => label.width(l, px, false))))
       if (!wide && entries <= room && (max_height_fraction == null || height <= max_height_fraction * plot)) return size
       if (size <= min_fontsize) return null
     }
