@@ -22,7 +22,7 @@ Claude10.RI, 2026-12-18. Combined implementation proposal v0.1 (MD5 `17842f3a…
 | Family | Statements | Where tested now | Deferred, and why |
 |---|---|---|---|
 | S, selection | S1 off keeps all; S2 partition; S3 missing algebra; S4 AND of filters per table; S5 order of cuts; S6 restore; S7 narrower cut is a subset; S8 equivalent controls | D4: S1–S4, S6, S7 in every popup state, isolated and combined (`test_headless_invariance_missing.py`); S5, S8 in D1 (T06, T07, T09, T10) | — |
-| F, figures add up | F1 partition of counts, weighted sums, profile entries; F2 facets and groups; F3 projections; F4 several Y | D4: F1 (counts, nonnegative and signed weights, rows by id, profile entries); F3 in D1 (T12, T13) | F2, F4: compiled pages, PHASE_3 (Claude3.RI / Claude20.RI) |
+| F, figures add up | F1 partition of counts, weighted sums, profile entries; F2 facets and groups; F3 projections; F4 several Y | D4: F1 (counts, nonnegative and signed weights, rows by id, profile entries); F3 in D1 (T12, T13) | F2, F4 on the native grid: see the next section; on compiled pages: PHASE_3 (Claude3.RI / Claude20.RI) |
 | B, binning | B1 total conserved; B2 merging; B3 edges fixed | D4: B1, B3 and the number of bins really changing; B2 in D1 (T11) | — |
 | A, alias arithmetic | A+B = B+A and others, on bounded domains | D1 (T01–T05, T15, T16) | no new case in 2a; a derived-column revision case only if the closing register needs one |
 | W, weights | weight 1, weight c, indicator weight | D2; D4 adds a signed-weight counterexample to monotony | — |
@@ -30,6 +30,29 @@ Claude10.RI, 2026-12-18. Combined implementation proposal v0.1 (MD5 `17842f3a…
 | R, representation | R3 row order; R4 a replaced table | D4: a table replaced (N, N′, 33, 0, 33, N) | R1/R2 compression: existing compression tests and PHASE_5_5 |
 | C, counters | C1 line; C2 title; C3 missing; C4 the full self-check | D4: in every state, the title texts, the lines and the selection table against the reference, with the full self-check on | — |
 | K, compiler | K1 compile twice; K2 style changes; K3 dfdraw reference | — | PHASE_3 compiled invariance group (Claude3.RI / Claude20.RI) |
+
+## The native facet and group grid (PHASE_5_6 delivery 2, 2026-12-26)
+
+Claude10.RI; idea and priorities: Marian Ivanov. File: `test_headless_invariance_facet_grid.py`, in Node, about 2 minutes. The
+selections and the ways of the controls are random with fixed seeds. The rows of every drawn line are compared bin by bin:
+number of rows, sum of weights and of squared weights, mean, standard deviation, its error, median.
+
+| Family | What must be equal | Tests |
+|---|---|---|
+| S, selections | a + not a = all rows; b and a = a and b; not (a and b) = not a or not b; Python = browser; before and after a cut | `test_s_random_selections` (12 seeds), `test_s_columns_of_32_bits`, `test_s_where_python_calculates_with_64_bits` |
+| S8, equivalent controls | a number = a slider = an entry of a menu (also of weights) = the same cut on the page; "in" = "or" | `test_s8_…` |
+| A, aliases | an alias = its expression; a column of another table or of a join = the column itself | `test_a_…` |
+| W, weights | three times the weight; weight 1; weight 0 or 1 = selection; weight 3 = the row three times; two weights add up | `test_w_…` |
+| F2, facets and groups | the sum over them = the plot without them; facet and group, or two facet variables, exchanged | `test_f2_…` |
+| F4, several Y | a curve alone = the same curve beside others, in three orders of the list | `test_f4_…` |
+| Y and X | 2 Y + 1 gives 2 mean + 1 and doubled errors; two fine X bins = one coarse bin | `test_y_…`, `test_x_…` |
+| R3, data | another order of the rows; every row twice | `test_r3_…` |
+| S6, controls | the page depends on where the controls stand, not on the way there; all moved back = the start | `test_s6_…` |
+
+**Found by them:** a column of 32-bit numbers, compared in the browser, gave other rows than Python (corrected in the same
+delivery). **Open, a strict expected failure:** the page's range slider does the same (registered as P13).
+
+**Not covered yet:** two group variables, counts and histograms on the grid. Each gets its rows here with its delivery.
 
 ## Page D4 and the tools
 
