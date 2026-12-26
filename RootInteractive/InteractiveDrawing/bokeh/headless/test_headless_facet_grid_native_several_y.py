@@ -9,13 +9,17 @@ In plain words.
     statistics written again in numpy), in facets, in groups, in both, and with two facet variables; also after a cut. The
     second Y has missing values: a row that misses it still counts for the first;
   - y2: Node: min_entries counts the rows of each Y; hiding a Y hides its line, markers and error bars;
-  - y3: what tells the Y apart: colour for the groups; marker and line style together for the Y, or one of them
-    (vector_style, as in dfdraw); without groups the colour; the same for lines alone and markers alone;
+  - y3: what tells the Y apart: colour for the groups; line style, marker, or both for the Y (vector_style, as in
+    dfdraw; the default: y9); without groups the colour; the same for lines alone and markers alone;
   - y4: the legends (groups by colour, then "Variable"), above and inside; the Y title by dfdraw's rule;
   - y5: wrong descriptions are refused by name;
   - y6: Chromium: the page with its legends, a cut, "(no data)" only where no Y has a point;
   - y7: against dfdraw itself, where it is installed: points, Y title and what tells the Y apart;
-  - y8: one Y given as a list draws what one Y draws.
+  - y8: one Y given as a list draws what one Y draws;
+  - y9 to y13 (group 2, from the reviews of group 1): what tells several Y apart by default (the line style); the Y axis
+    follows the shown groups and curves (Chromium); the entry's filter, the groups and curves hidden at the start and a live
+    number of X bins, each for every Y; a legend of lines keeps the markers that tell the curves apart; two curves that look
+    alike are refused; the Y title of names with several lines.
 - Before the code, each test marked in KNOWN_WRONG fails with KnownDefect, raised only for today's refusal by name.
 Author: Claude10.RI, 2026-12-26.
 """
@@ -33,7 +37,11 @@ from .test_headless_facet_grid_native_drawing import (DRAWN_JS, GRID, KnownDefec
                                                       _python)
 
 SEVERAL = pytest.mark.feature("DISPLAY.nd_grid_drawing")
-KNOWN_WRONG = {}                          # the code commit empties it
+KNOWN_WRONG = {                           # the code commit empties it
+    "test_y9_several_y_differ_by_the_line_style": "several Y differ by marker and line style, not by the line style alone",
+    "test_y10_the_y_axis_follows_what_is_shown": "the Y axis keeps the range of a hidden Y or group",
+    "test_y12_the_legend_and_the_style_keep_the_curves_apart": "a legend or a style can make two curves look alike",
+    "test_y13_the_y_title_of_names_with_several_lines": "the common beginning of the names goes over a line break"}
 Y1, Y2, Y3 = F.Y_AXIS[0], "yTwo", "yThree"
 GRIDS = {"4x5": F.GRIDS["4x5"], "4x3x5": F.GRIDS["4x3x5"], "facets only": ONE_SIDE.GRIDS["4 facets only"],
          "groups only": ONE_SIDE.GRIDS["5 groups only"]}
@@ -190,7 +198,7 @@ def test_y3_what_tells_the_y_apart(vtype, grouped):
     df, grid = _data(), GRIDS["4x5"] if grouped else GRIDS["facets only"]
     allowed = {"scatter+line": ["linestyle", "marker", "marker+linestyle"], "line": ["linestyle"],
                "scatter": ["marker"]}[vtype]
-    looks = {None: allowed[-1] if grouped else "color", **{k: k for k in allowed}, **({} if grouped else {"color": "color"})}
+    looks = {**({} if grouped else {None: "color", "color": "color"}), **{k: k for k in allowed}}
     for given, look in looks.items():
         for where in ("call", "style"):
             extra = {"visualization_type": vtype}
@@ -232,7 +240,7 @@ def _texts(page):
 @_known
 def test_y4_legends_and_the_y_title():
     df = _data()
-    arrays = _several(GRID)
+    arrays = _several(GRID, extra={"vector_style": "marker+linestyle"})
     _known_missing(df, arrays)
     above, inside = _texts(F.from_array(df, arrays))
     c = F.CATEGORY10
@@ -303,7 +311,7 @@ REFUSED = {
                         ["not visible", "'line'"]),
     "dash of markers": (lambda a: a["figures"][0][2].update(visualization_type="scatter", vector_style="linestyle"),
                         ["not visible", "'scatter'"]),
-    "group markers": (lambda a: a["figures"][0][2].update(group_markers=["o"] * 5), ["group_markers", "vector_style"]),
+    "group markers": (lambda a: a["figures"][0][2].update(group_markers=["o"] * 5, vector_style="marker"), ["group_markers", "vector_style"]),
     "other X bins": (lambda a: a["histograms"][1]["nbins"].__setitem__(1, 7), ["the X axis", "h_yTwo_0"]),
     "other facets": (lambda a: a["histograms"][1]["range"].__setitem__(2, [0, 40]), ["facet variables", "h_yTwo_0"]),
     "other groups": (lambda a: a["histograms"][1]["range"].__setitem__(3, [40, 90]), ["group variables", "h_yTwo_0"]),
@@ -338,17 +346,17 @@ def test_y5_too_many_y_and_options_of_one_y():
         arrays = _several(GRID, extra={"curve_labels": [f"y {i}" for i in range(n)], **extra})
         arrays["figures"][0][2]["source"] = ["h_yTwo_0"] * n
         return F.build_error(df, arrays)
-    assert many(8) is None and many(4, vector_style="linestyle") is None
-    for n, extra in ((9, {}), (5, {"vector_style": "linestyle"}), (9, {"vector_style": "marker"})):
+    assert many(8, vector_style="marker+linestyle") is None and many(4, vector_style="linestyle") is None
+    for n, extra in ((9, {"vector_style": "marker+linestyle"}), (5, {"vector_style": "linestyle"}), (9, {"vector_style": "marker"})):
         err = many(n, **extra)
-        assert err is not None and f"{n} Y in one grid" in err[1], (n, extra, err)
-    # several weights together with several Y: the next part of the delivery
+        assert err is not None and "alike" in err[1], (n, extra, err)
+    # a histogram with a list of weights of its own is not combined with several Y
     arrays = _several(GRID, curves=list(F.CURVES)[:2], curve_control=False)
     err = F.build_error(df, arrays)
-    assert err is not None and "several weights together with several Y" in err[1], err
+    assert err is not None and "several weights" in err[1], err
     one = _arrays(GRID, extra={"vector_style": "marker"})
     err = F.build_error(df, one)
-    assert err is not None and "used with several Y" in err[1], err
+    assert err is not None and "used with several" in err[1], err
 
 
 # ========================================================================= y6: the page in Chromium
@@ -445,3 +453,145 @@ def test_y8_a_list_of_one_is_one_y():
     _known_missing(df, listed)
     a, b = _models(df, listed), _models(df, single)
     assert sorted(a) == sorted(b) and f"{F.ENTRY}[0,0]:0" in a and f"{F.ENTRY}[0,0]:0:0" not in a
+
+
+# ========================================================================= y9 to y13: from the reviews of group 1
+def _wrong_today(wrong, what):
+    """The defect that the reviews found, where it is seen: before the code commit the test must end here."""
+    if wrong:
+        raise KnownDefect(what)
+
+
+@_python
+@SEVERAL
+@_known
+def test_y9_several_y_differ_by_the_line_style():
+    """The Architect's decision of 2026-12-26 (the convention of the proposal "Ranges&Facetting", chapter 5): colour and
+    marker by group, line style by Y. The legend: the groups with their markers, the Y as black lines."""
+    df, arrays = _data(500), _several(GRID, (Y1, Y2, Y3))
+    m = _models(df, arrays)
+    for k in range(5):
+        for v in range(3):
+            name = f"{F.ENTRY}[0,1]:{k}:{v}"
+            line, mark = m[name].glyph, m[f"{name}/markers"].glyph
+            _wrong_today((mark.marker, mark.angle) != GROUP_MARKS[k], "the marker is not the group's")
+            assert line.line_color == mark.fill_color == F.CATEGORY10[k]
+            assert (line.line_dash if v else []) == [[], [7, 3], [13, 3, 2, 3]][v] and (v or line.line_dash in ("solid", []))
+    above, _ = _texts(F.from_array(df, arrays))
+    assert [e[3] for e in above[0][1]] == ["circle", "square", "triangle", "square", "plus"]
+    assert above[1] == ("Variable", [(y, "black", True, None) for y in (Y1, Y2, Y3)])
+    # a fifth Y has no line style left: refused, with the way out
+    arrays = _several(GRID, extra={"curve_labels": [f"y {i}" for i in range(5)]})
+    arrays["figures"][0][2]["source"] = ["h_yTwo_0"] * 5
+    err = F.build_error(df, arrays)
+    assert err is not None and "need 5 line styles" in err[1] and "vector_style" in err[1], err
+
+
+RANGE_JS = r"""() => { const ms = [...Bokeh.documents[0]._all_models.values()], f = ms.find(m => m.type === 'Figure');
+  return [f.y_range.start, f.y_range.end] }"""
+SHOW_JS = r"""([name, value]) => { const ms = [...Bokeh.documents[0]._all_models.values()];
+  const w = ms.find(m => m.type === 'MultiSelect' && m.options.length === (name === 'groups' ? 5 : 2)); w.value = value }"""
+
+
+@pytest.mark.browser_display
+@SEVERAL
+@_known
+def test_y10_the_y_axis_follows_what_is_shown(headless_session, tmp_path):
+    """yTwo is 8 units higher. Hiding it narrows the Y axis to the first Y, showing it widens the axis again; the same for
+    groups (the last group is 3 units lower); after hiding everything the axis comes back."""
+    from .test_headless_facet_grid_native_description import _open
+    df = _data()
+    df[Y2] = df[Y1] + 8
+    last = df["mdEdxExp"] >= 88
+    df.loc[last, Y1] -= 3
+    arrays = _several(GRID, extra={"error": "sem", "curve_shown": "yShown"})
+    for h, r in zip(arrays["histograms"], ([-5, 3], [5, 12])):
+        h["range"][0] = r
+    arrays["parameters"].append({"name": "yShown", "value": [Y1, Y2], "options": [Y1, Y2]})
+    arrays["widgets"].append(["multiSelect", ["yShown"], {"name": "ys"}])
+    arrays["widgetLayout"] = [list(range(len(arrays["widgets"])))]
+    ctx, page, errors = _open(headless_session, F.from_array(df, arrays), tmp_path)
+
+    def shown(name, value):
+        if name is not None:
+            page.evaluate(SHOW_JS, [name, value])
+        page.wait_for_timeout(500)
+        low, high = page.evaluate(RANGE_JS)
+        assert value == [] or low < high, (name, value, low, high)
+        return low, high
+    try:
+        page.wait_for_timeout(500)
+        low, high = shown(None, None)
+        assert low < -1.5 and high > 8.5, (low, high)
+        first = shown("ys", [Y1])
+        _wrong_today(first[1] > 5, f"the Y axis keeps the range of the hidden Y: {first}")
+        assert first[0] < -1.5 and 1 < first[1] < 2, first
+        without = shown("groups", ["0", "1", "2", "3"])
+        assert .5 < without[0] < 1 and 1 < without[1] < 1.5, without
+        assert shown("ys", [Y2])[0] > 8
+        shown("groups", [])
+        assert shown("groups", ["0", "1", "2", "3", "4"])[0] > 8
+        again = shown("ys", [Y1, Y2])
+        assert np.allclose(again, (low, high), atol=.02) and not errors, (again, low, high, errors)
+    finally:
+        ctx.close()
+
+
+@_node()
+@SEVERAL
+def test_y11_filter_and_start_values_and_live_bins_for_every_y(node_session, tmp_path):
+    """Four mistakes that the tests of group 1 did not notice when a reviewer built them in."""
+    df, ys = _data(2000), (Y1, Y2)
+    arrays = _several(GRID, ys, extra={"error": "sem", "curve_shown": "yShown"}, x_bins_parameter=True, min_entries=9)
+    arrays["parameters"].append({"name": "yShown", "value": [Y2], "options": [Y1, Y2]})
+    next(p for p in arrays["parameters"] if p["name"] == "groupsShown")["value"] = [1, 3]
+    F.node_open(node_session, F.write_json(F.from_array(df, arrays), tmp_path / "page.json"))
+    # the entry's filter (count >= 9) acts on each Y
+    n = _check_all(node_session, df, GRID, ys, "filter", min_entries=9)
+    assert 0 < n < sum(_finite(df, y, GRID) for y in ys)
+    # only yTwo and the groups 1 and 3 are drawn at the start, with their markers and error bars
+    seen = F.node_eval(node_session, r"""() => window.__riH.models().filter(m => /^grid1\[.*:\d+:\d+/.test(m.name ?? '')
+      && 'visible' in m).map(m => [...m.name.match(/:(\d+):(\d+)/).slice(1), m.visible])""")
+    assert len(seen) == 4 * 5 * 2 * 4 and all(on == (v == "1" and k in ("1", "3")) for k, v, on in seen), seen[:8]
+    # a live number of X bins changes each Y
+    F.node_eval(node_session, """() => { const m = window.__riH.models().find(m => m.type === 'Select'
+      && m.options.map(String).includes('20')); m.value = '5'; return m.value }""")
+    drawn = _drawn(node_session)
+    for v, y in enumerate(ys):
+        ref = F.dfdraw_profile(_one(df, y), GRID, x_bins=5)
+        for (r, c, k), (x, yy) in F.oracle_lines(ref, GRID, stat="mean", min_entries=9, x_bins=5).items():
+            got = drawn[f"{r},{c}:{k}:{v}"]
+            F.assert_close(got["x"], x, f"5 bins, {y}, x", rtol=1e-12)
+            F.assert_close(got["y"], yy, f"5 bins, {y}")
+
+
+@_python
+@SEVERAL
+@_known
+def test_y12_the_legend_and_the_style_keep_the_curves_apart():
+    df = _data(500)
+    # a legend of lines leaves out the markers, but not those that tell the curves apart
+    above, _ = _texts(F.from_array(df, _several(GRID, extra={"vector_style": "marker", "legend": {"symbol": "line"}})))
+    assert [e[3] for e in above[0][1]] == [None] * 5
+    _wrong_today([e[3] for e in above[1][1]] == [None, None], "the legend shows two black lines for two Y")
+    assert [e[3] for e in above[1][1]] == ["circle", "square"]
+    # the style's values may be the same: refused with the names of the curves
+    for extra, grid in (({"vector_style": "marker", "style": {"channels.cycles.marker": ["o", "o"]}}, GRID),
+                        ({"vector_style": "linestyle", "style": {"channels.cycles.linestyle": ["--", "dashed"]}}, GRID),
+                        ({"style": {"colors.palette": ["red", "#FF0000"]}}, GRIDS["facets only"])):
+        err = F.build_error(df, _several(grid, extra=extra))
+        assert err is not None and "would look alike" in err[1] and Y1 in err[1] and Y2 in err[1], (extra, err)
+    # one of the two may repeat as long as the pair differs
+    assert F.build_error(df, _several(GRID, extra={"vector_style": "marker+linestyle",
+                                                   "style": {"channels.cycles.marker": ["o", "o"]}})) is None
+
+
+@_python
+@SEVERAL
+@_known
+def test_y13_the_y_title_of_names_with_several_lines():
+    from RootInteractive.InteractiveDrawing.bokeh.bokehTools import curvesLabel
+    _wrong_today("\n" in curvesLabel(["dEdx\nregion A", "dEdx\nregion B"]), "the common beginning goes over the line break")
+    assert curvesLabel(["dEdx\nregion A", "dEdx\nregion B"]) == "dEdx*"
+    assert curvesLabel(["dEdxTot\n(A)", "dEdxMax\n(A)"]) == "dEdx*"
+    assert curvesLabel(["a\nx1", "a\nx2"]) == "[a\nx1, a\nx2]"
