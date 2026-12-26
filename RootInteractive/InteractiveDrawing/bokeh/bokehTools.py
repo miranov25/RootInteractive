@@ -2958,6 +2958,7 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                 # PHASE_5 Batch 3 (A-D4, A-D3): what the expression reads beyond this table's own columns - other tables'
                 # columns and aliases, the options of column selectors - read by compileVarName when the alias is used
                 transform._ri_dependencies = sorted(evaluator.dependencies, key=repr)
+                transform._ri_size = result.get("size")           # PHASE_5_6 delivery 2 v0.3: 32-bit numbers, see sizeOfColumn
                 fields = variablesAlias
             else:
                 raise NotImplementedError(f"alias {i['name']!r}: the expression {i['expr']!r} is not a column expression "

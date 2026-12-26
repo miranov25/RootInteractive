@@ -119,6 +119,51 @@ JAVASCRIPT_FLOOR_DIVIDE = ("($l, $r) => {const $m = $l % $r; if ($r == 0) return
                            "return $d - $f > 0.5 ? $f + 1 : $f}")
 
 
+# PHASE_5_6 delivery 2 v0.3: comparisons with 32-bit numbers. numpy calculates a 32-bit column with a number, or with whole
+# numbers of 8 or 16 bits, in 32 bits: r > 0.3 rounds 0.3 to 32 bits, too. JavaScript knows only 64 bits, in which the
+# column's 0.3 is 0.300000012, more than 0.3. So each part of an expression carries its "size":
+# - "single": numpy's result has 32 bits; "single" then holds the JavaScript that rounds as numpy does;
+# - "small": whole numbers of 8 or 16 bits, or true and false; "number": one number (a constant, a slider);
+# - none: everything else, calculated with 64 bits.
+# Only comparisons use the rounded form. The values that an expression gives keep their 64 bits, as before.
+def sizeOfColumn(dtype):
+    """The size of a table's column."""
+    if not isinstance(dtype, np.dtype):
+        return None
+    if dtype.kind == "f" and dtype.itemsize <= 4:
+        return "single"
+    return "small" if dtype.kind == "b" or (dtype.kind in "iu" and dtype.itemsize <= 2) else None
+
+
+def sizeTogether(a, b):
+    """The size of the result of two parts, by numpy's rule."""
+    sizes = {a.get("size"), b.get("size")}
+    if None in sizes:
+        return None
+    if "single" in sizes:
+        return "single"
+    if sizes == {"small", "number"}:                         # q + 1 stays small, q * 0.1 has 64 bits
+        number = a if a["size"] == "number" else b
+        return "small" if isinstance(number.get("value"), int) else None
+    return "small" if "small" in sizes else "number"
+
+
+def asSingle(part):
+    """The JavaScript of a part as numpy uses it together with 32-bit numbers."""
+    if part["size"] == "single":
+        return part["single"]
+    return f"Math.fround({part['implementation']})" if part["size"] == "number" else part["implementation"]
+
+
+def withSize(result, size, single=None):
+    """The part with its size; `single`: its JavaScript before the rounding to 32 bits."""
+    if size is not None:
+        result["size"] = size
+    if size == "single":
+        result["single"] = f"Math.fround({single})"
+    return result
+
+
 class ColumnEvaluator:
     # This class walks the Python abstract syntax tree of the expressions to detect its dependencies
     def __init__(self, context, cdsDict, paramDict, funcDict, code, aliasDict, firstGeneratedID=0):
@@ -175,12 +220,17 @@ class ColumnEvaluator:
             args.append(self.visit(iArg))
         implementation += ", ".join([i["implementation"] for i in args])
         implementation += ')'
-        return {
+        result = {
             "implementation": implementation,
             "type": "javascript",
             "name": self.code,
             "is_customjs_func": left.get("is_customjs", False)
         }
+        sizes = {i.get("size") for i in args}
+        if isinstance(node.func, ast.Name) and left["implementation"] == JAVASCRIPT_GLOBALS.get(node.func.id) \
+                and node.func.id in math_functions and "single" in sizes and sizes <= {"single", "number"}:
+            withSize(result, "single", f"{left['implementation']}({', '.join(asSingle(i) for i in args)})")
+        return result
 
     def visit_Num(self, node: ast.Constant):
         if isinstance(node.value, bool):
@@ -189,7 +239,8 @@ class ColumnEvaluator:
             "implementation": "true" if node.n else "false",
             "type": "constant",
             "value": node.n,
-            "is_boolean": True            
+            "is_boolean": True,
+            "size": "small"
             }
         # Kept for compatibility with old Python
         return {
@@ -198,7 +249,8 @@ class ColumnEvaluator:
             "implementation": json.dumps(node.value) if isinstance(node.value, str) else str(node.n),
             "type": "constant",
             "value": node.n,
-            "is_text": isinstance(node.value, str)
+            "is_text": isinstance(node.value, str),
+            "size": "number" if isinstance(node.value, (int, float)) else None
         }
     
     def visit_Subscript(self, node: ast.Subscript):
@@ -213,16 +265,18 @@ class ColumnEvaluator:
                 "name": self.code,
                 "implementation": f"{param_name}[{index}]",
                 "type": "parameter_element",
+                "size": "number",
                 "table": sliceValue.get("table", None)
             }
         self.isSource = False
         slice_index = sliceValue["implementation"]
-        return {
+        implementation = f"{value['implementation'].replace('{index_suffix}', '')}[{slice_index}]"
+        return withSize({
             "name": self.code,
-            "implementation": f"{value['implementation'].replace('{index_suffix}', '')}[{slice_index}]",
+            "implementation": implementation,
             "type": "javascript",
             "table": sliceValue.get("table", None)
-            }
+            }, value.get("size"), implementation)
 
     def visit_Attribute(self, node: ast.Attribute):
         value_n = self.visit(node.value)
@@ -282,12 +336,12 @@ class ColumnEvaluator:
                 # PHASE_5 Batch 3 (A-D5): an alias of another table is read from that table ($tmp_n, make_vfunc), not as a
                 # column of this one
                 self.dependencies.add((value, node.attr))
-            return {
+            return withSize({
                 "name": node.attr,
                 "implementation": tmp_name + "{index_suffix}",    # PHASE_5 Batch 3 (A-D1): the row's value, not the column
                 "type": "alias",
                 "table": value
-            }
+            }, getattr(self.aliasDict[value][node.attr].get("transform", None), "_ri_size", None), tmp_name + "{index_suffix}")
         if self.cdsDict[value]["type"] == "join":
             if value != self.context:
                 tmp_name = f"$tmp_{self.helper_idx}"
@@ -323,12 +377,13 @@ class ColumnEvaluator:
             if attrChainStr not in self.aliasDependencies:
                 self.aliasDependencies[attrChainStr] = "$parameter_" + str(self.helper_idx)
                 self.helper_idx += 1
-            return {
+            implementation = self.aliasDependencies[attrChainStr]+"{index_suffix}"
+            return withSize({
                 "name": node.attr,
-                "implementation": self.aliasDependencies[attrChainStr]+"{index_suffix}",
+                "implementation": implementation,
                 "type": "column",
                 "table": value
-            }
+            }, self.sizeOfJoined(cds, attrChain, node.attr), implementation)
         if value in self.cdsDict and self.cdsDict[value]["type"] == "stack":
             self.isSource = False
             if node.attr != "$source_index":
@@ -351,17 +406,33 @@ class ColumnEvaluator:
         else:
             self.dependencies.add((value, node.attr))
         try:
-            kind = self.cdsDict[value]["data"][node.attr].dtype.kind if "data" in self.cdsDict[value] else ""
+            dtype = self.cdsDict[value]["data"][node.attr].dtype if "data" in self.cdsDict[value] else None
         except AttributeError:
-            kind = ""
-        return {
+            dtype = None
+        kind = getattr(dtype, "kind", "")
+        return withSize({
             "name": node.attr,
             "implementation": tmp_name+"{index_suffix}",
             "type": "column",
             "is_boolean": kind == "b",
             "is_text": kind in ("O", "U", "S"),
             "table": value
-        }
+        }, sizeOfColumn(dtype), tmp_name+"{index_suffix}")
+
+    def sizeOfJoined(self, join, chain, column):
+        """The size of a column read through a join: that of the table which holds it (None: an alias, or not known)."""
+        side = next((t for t in reversed(chain) if t in (join["left"], join["right"])), None)
+        for table in (side,) if side is not None else (join["left"], join["right"]):
+            held = self.cdsDict.get(table) or {}
+            if held.get("type") == "join":
+                found = self.sizeOfJoined(held, [], column)
+                if found is not None:
+                    return found
+            elif column in self.aliasDict.get(table, {}):
+                return None
+            elif "data" in held and column in held["data"]:
+                return sizeOfColumn(getattr(held["data"][column], "dtype", None))
+        return None
 
     def visit_Name(self, node: ast.Name):
         # There are two cases, either we are selecting the namespace or the column from the current one
@@ -406,7 +477,9 @@ class ColumnEvaluator:
             return {
                 "name": node.id,
                 "implementation": node.id if "options" not in self.paramDict[node.id] else node.id+"{index_suffix}",
-                "type": "paramTensor" if isinstance(self.paramDict[node.id]["value"], list) else "parameter"
+                "type": "paramTensor" if isinstance(self.paramDict[node.id]["value"], list) else "parameter",
+                "size": "number" if "options" not in self.paramDict[node.id] and isinstance(
+                    self.paramDict[node.id]["value"], (int, float, np.number)) else None
             }
         if node.id in [self.context, "self"]:
             return {
@@ -514,13 +587,21 @@ class ColumnEvaluator:
         if isinstance(op, (ast.FloorDiv, ast.Mod)):
             function = JAVASCRIPT_FLOOR_DIVIDE if isinstance(op, ast.FloorDiv) else JAVASCRIPT_REMAINDER
             implementation = f"({function})({left['implementation']}, {right['implementation']})"
-        return {
+        size, single = sizeTogether(left, right), None
+        if size == "small" and isinstance(op, ast.Div):                    # whole numbers divided have 64 bits
+            size = None
+        if size == "single":
+            if isinstance(op, (ast.FloorDiv, ast.Mod)):
+                single = f"({function})({asSingle(left)}, {asSingle(right)})"
+            else:
+                single = f"({asSingle(left)}){operator_infix}({asSingle(right)})"
+        return withSize({
             "name": self.code,
             "type": "javascript",
             "implementation": implementation,
             "is_boolean": is_boolean,
             "table": self.merge_cds(left.get("table", None), right.get("table", None))
-        }
+        }, size, single)
         
     def visit_UnaryOp(self, node: ast.UnaryOp):
         op = node.op
@@ -534,12 +615,13 @@ class ColumnEvaluator:
         elif isinstance(op, ast.Invert):
             operator_prefix = "~"
         implementation = f"{operator_prefix}({operand['implementation']})"
-        return {
+        size = "small" if isinstance(op, ast.Not) else operand.get("size")
+        return withSize({
             "name": self.code,
             "type": "javascript",
             "implementation": implementation,
             "table": operand.get("table", None)
-        }
+        }, size, f"{operator_prefix}({asSingle(operand)})" if size == "single" else None)
 
     def visit_Compare(self, node:ast.Compare):
         # PHASE_5_6 delivery 2 v0.2: true equals 1 and false equals 0, as in Python: JavaScript's "==". With a text, "===":
@@ -572,7 +654,10 @@ class ColumnEvaluator:
                 op_infix = " >= "
             else:
                 raise NotImplementedError(f"Binary operator {ast.dump(op)} not implemented for expressions on the client")
-            js_comparisons.append(f"(({lhs['implementation']}){op_infix}({rhs['implementation']}))")
+            # v0.3: with 32-bit numbers both sides are rounded as numpy rounds them
+            left_js, right_js = (asSingle(lhs), asSingle(rhs)) if sizeTogether(lhs, rhs) == "single" else \
+                (lhs['implementation'], rhs['implementation'])
+            js_comparisons.append(f"(({left_js}){op_infix}({right_js}))")
             rhs_last = rhs
         implementation = " && ".join(js_comparisons)
         return {
@@ -580,6 +665,7 @@ class ColumnEvaluator:
             "type": "javascript",
             "implementation": implementation,
             "is_boolean": True,
+            "size": "small",
             "table": cds
         }
     
