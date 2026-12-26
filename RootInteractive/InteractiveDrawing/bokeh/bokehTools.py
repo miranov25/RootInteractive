@@ -669,9 +669,17 @@ def _legendInside(fig, legend, options, plot_height):
         own = options["title_fontsize"]
         return pt if own is None else max(min(options["min_fontsize"], own), own * pt / options["fontsize"])
 
+    # the heights in lines of the font: a text of n lines has n lines and n - 1 gaps of 0.2 lines (Bokeh's line height);
+    # Bokeh places the names column by column, and a row is as high as its highest name
+    def lines(text):
+        n = len(text.split("\n"))
+        return n + 0.2 * (n - 1)
+    names = [lines(str(item.label.value)) for item in legend.items]
+    entries = sum(max(names[r::rows]) for r in range(rows))
+
     def height(pt):
-        return rows * 1.25 * ptToPx(pt) + (0 if title is None else
-                                           len(title.split("\n")) * 1.25 * ptToPx(heading(pt)) + LEGEND_STANDOFF)
+        return entries * 1.25 * ptToPx(pt) + (0 if title is None else
+                                              lines(title) * 1.25 * ptToPx(heading(pt)) + LEGEND_STANDOFF)
     room = math.inf if options["max_height_fraction"] is None else \
         options["max_height_fraction"] * max(40, plot_height - CELL_TODAY)
     low = min(options["fontsize"], options["min_fontsize"])

@@ -42,10 +42,7 @@ from .test_headless_facet_grid_native_layout import LAYOUT
 from .test_headless_page_layout import DIV, OPEN_TAB_JS, SIZES, _Browser, _gaps, _of, _oracle_heights, _page, _wide
 
 # the tests that fail with KnownDefect before the code (strict expected failures); the code commit empties it
-KNOWN_WRONG = {
-    "test_w9_names_of_several_lines_inside": "each name counts as one line",
-    "test_w9_names_of_several_lines_on_a_page_of_fixed_height": "each name counts as one line",
-}
+KNOWN_WRONG = {}
 
 
 def _known(f):

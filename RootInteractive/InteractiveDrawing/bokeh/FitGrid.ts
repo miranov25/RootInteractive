@@ -20,8 +20,8 @@ function measure(text: string, px: number, bold: boolean): number {
 }
 
 // the texts of a legend inside a cell, measured as Bokeh draws them, with the legend's own font: the width of a text, and
-// the height of its lines. (Until now they were measured with FONT. A computer can draw the two names with different
-// fonts; on one, a legend became 9 px wider than its plot allows.)
+// the height of its lines. (Before, they were measured with FONT. A computer can draw the letters of the two names with
+// different widths; on one, a legend became 9 px wider than its plot allows.)
 function legendText(legend: any, part: "label" | "title"): {width: Measure, height: (lines: number, px: number) => number} {
   const style = legend[`${part}_text_font_style`], family = legend[`${part}_text_font`], spacing = legend[`${part}_text_line_height`]
   const font = (px: number) => `${style} ${px}px ${family}`
@@ -138,13 +138,16 @@ export class FitGrid extends GridBox {
   // not fit even with the smallest font
   inside_font(plot: number, width: number): number | null {
     const {legends, rows, ncol, labels, title, title_fontsize, fontsize, min_fontsize, max_height_fraction} = this.inside!
+    // a name can have several lines (given with a line break); Bokeh places the names column by column
+    const names = labels.map((l) => l.split("\n"))
+    const lines_of_row = Array.from({length: rows}, (_, r) => Math.max(1, ...names.filter((_, i) => i % rows == r).map((n) => n.length)))
     const room = this.plot_width(width) - 2 * MARGIN, label = legendText(legends[0], "label"), top = legendText(legends[0], "title")
     for (let size = fontsize; ; size = Math.max(min_fontsize, size - 1)) {
       const px = size * PT, heading = headingSize(size, fontsize, min_fontsize, title_fontsize) * PT
       const {lines, wide} = title == null ? {lines: [], wide: false} : wrap(title, heading, room, false, top.width)
-      const height = rows * Math.max(LINE * px, label.height(1, px))
+      const height = lines_of_row.reduce((sum, n) => sum + Math.max(LINE * px, label.height(n, px)), 0)
         + (lines.length > 0 ? Math.max(lines.length * LINE * heading, top.height(lines.length, heading)) + STANDOFF : 0)
-      const entries = ncol * (Math.round(2 * px) + Math.round(px / 2) + Math.max(20, ...labels.map((l) => label.width(l, px, false))))
+      const entries = ncol * (Math.round(2 * px) + Math.round(px / 2) + Math.max(20, ...names.map((n) => Math.max(...n.map((l) => label.width(l, px, false))))))
       if (!wide && entries <= room && (max_height_fraction == null || height <= max_height_fraction * plot)) return size
       if (size <= min_fontsize) return null
     }
