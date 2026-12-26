@@ -39,6 +39,7 @@ DFDRAW_DEFAULTS = {
     "channels.cycles.marker": ["o", "s", "^", "D", "v", "<", ">", "p"],
     "channels.cycles.linestyle": ["-", "--", "-.", ":"],
     "channels.cycles.color_count": 10,
+    "channels.default.vector": None,        # what tells several Y apart; None: the rule (PHASE_5_6 delivery 2)
     "channels.overflow": "error",
     "profile.marker": "o",
     "profile.markersize": 6,

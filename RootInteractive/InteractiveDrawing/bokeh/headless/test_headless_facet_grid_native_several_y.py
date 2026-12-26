@@ -33,19 +33,7 @@ from .test_headless_facet_grid_native_drawing import (DRAWN_JS, GRID, KnownDefec
                                                       _python)
 
 SEVERAL = pytest.mark.feature("DISPLAY.nd_grid_drawing")
-KNOWN_WRONG = {name: "several Y are refused" for name in (      # the code commit empties it
-    "test_y1_each_y_draws_its_own_result",
-    "test_y1_two_statistics_of_one_y",
-    "test_y2_min_entries_and_the_control_of_the_curves",
-    "test_y3_what_tells_the_y_apart",
-    "test_y4_legends_and_the_y_title",
-    "test_y4_the_y_title_is_dfdraws",
-    "test_y5_wrong_descriptions_are_refused_by_name",
-    "test_y5_too_many_y_and_options_of_one_y",
-    "test_y6_the_page_with_several_y",
-    "test_y7_the_points_are_dfdraws",
-    "test_y8_a_list_of_one_is_one_y",
-)}
+KNOWN_WRONG = {}                          # the code commit empties it
 Y1, Y2, Y3 = F.Y_AXIS[0], "yTwo", "yThree"
 GRIDS = {"4x5": F.GRIDS["4x5"], "4x3x5": F.GRIDS["4x3x5"], "facets only": ONE_SIDE.GRIDS["4 facets only"],
          "groups only": ONE_SIDE.GRIDS["5 groups only"]}
