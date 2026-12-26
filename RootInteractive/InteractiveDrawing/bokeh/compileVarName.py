@@ -545,10 +545,12 @@ class ColumnEvaluator:
         else:
             raise NotImplementedError("Automatically generated JS functions from server derived columns are not supported")
         code = compile(ast.Expression(body=node), self.code, "eval")
+        value = evaluateRows(code, self.cdsDict[self.context]["data"])
         return {
             "name": column_id,
-            "value": evaluateRows(code, self.cdsDict[self.context]["data"]),
-            "type": "server_derived_column"
+            "value": value,
+            "type": "server_derived_column",
+            "size": sizeOfColumn(getattr(value, "dtype", None))
             }
 
     def visit_BinOp(self, node):
@@ -856,7 +858,8 @@ def getOrMakeColumns(variableNames, context = None, cdsDict: dict = {}, paramDic
                     newColumn = {
                         "type": "expr",
                         "name": columnName,
-                        "is_boolean": column.get("is_boolean", False)
+                        "is_boolean": column.get("is_boolean", False),
+                        "size": column.get("size")
                     }
                     evaluator.dependencies.update({(evaluator.context, i) for i in evaluator.aliasDependencies})
                     column = newColumn

@@ -1507,12 +1507,14 @@ def _curveLook(entry, own, style, curves, labels, groups, vtype):
     return out
 
 
-def _rowExpression(text, key, menus=None):
+def _rowExpression(text, key, menus=None, isWhole=None):
     """PHASE_5_6 delivery 2: a selection or a weight as dfdraw writes it (pandas' query: "a > 1 and b < 2", "a > 1 & b < 2",
     "not a", "0 < a < 1", "a in [1, 2]") as the expression RootInteractive calculates for each row, in Python or in the
     browser: "&", "and", "|", "or" join conditions with pandas' order (after the comparisons).
     v0.2: a part of "and", "or", "not" that is no comparison (a column or an alias of 1 and 0, or true and false) is the
     condition "it equals 1", after "not" "it equals 0": a row with a missing value is in neither.
+    v0.4 (review C2): "&" and "|" of whole numbers inside a comparison calculate with bits, "(sec & 4) > 0". isWhole tells
+    whether a name holds whole numbers (a column, or a parameter that is one number).
     menus: {parameter with options: the parameter that holds the entries' expressions}, for the names used as conditions
     or as the whole weight.
     Returns (the expression, the parts that must be conditions because nothing compares them: [(text, menu or None)])."""
@@ -1571,11 +1573,30 @@ def _rowExpression(text, key, menus=None):
         else:
             node = value(node)
             parts.append((ast.unparse(node), None))
-        # a number first: true counts as 1 in the browser, too
-        return compared(ast.BinOp(left=ast.Constant(1), op=ast.Mult(), right=node), ast.Eq(), ast.Constant(int(wanted)))
+        # v0.4 (review C1): compared directly; "1 * value" made 0 of a missing value that is null
+        return compared(node, ast.Eq(), ast.Constant(int(wanted)))
+
+    def whole(node):
+        """Whether the node is made of whole numbers only (no condition, no unknown name)."""
+        if isinstance(node, ast.Constant):
+            return isinstance(node.value, int) and not isinstance(node.value, bool)
+        if isinstance(node, ast.Name):
+            return isWhole is not None and isWhole(node.id)
+        if isinstance(node, ast.BoolOp):
+            return all(whole(v) for v in node.values)
+        if isinstance(node, ast.BinOp):
+            return not isinstance(node.op, ast.Div) and whole(node.left) and whole(node.right)
+        return isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd, ast.Invert)) and whole(node.operand)
+
+    def bits(node):
+        """Whether "&" or "|" joins the bits of numbers: all are whole numbers, or one is a number such as 4 (not 0 or 1)."""
+        return isinstance(node, ast.BoolOp) and (whole(node) or any(
+            isinstance(v, ast.Constant) and whole(v) and v.value not in (0, 1) for v in node.values))
 
     class Values(ast.NodeTransformer):
         def generic_visit(self, node):
+            if bits(node):
+                return joined([value(v) for v in node.values], ast.BitAnd if isinstance(node.op, ast.And) else ast.BitOr)
             if isinstance(node, (ast.BoolOp, ast.Compare)) or (isinstance(node, ast.UnaryOp)
                                                                and isinstance(node.op, (ast.Not, ast.Invert))):
                 return condition(node)
@@ -1590,9 +1611,9 @@ def _rowExpression(text, key, menus=None):
         body = ast.Name(menus[body.id])
     else:
         body = value(body)
-        whole = isinstance(tree.body, (ast.Compare, ast.BoolOp)) or (isinstance(tree.body, ast.UnaryOp)
-                                                                      and isinstance(tree.body.op, (ast.Not, ast.Invert)))
-        if key == "selection_vector" and not whole:
+        done = not bits(tree.body) and (isinstance(tree.body, (ast.Compare, ast.BoolOp)) or (
+            isinstance(tree.body, ast.UnaryOp) and isinstance(tree.body.op, (ast.Not, ast.Invert))))
+        if key == "selection_vector" and not done:
             parts.append((ast.unparse(body), None))
     return ast.unparse(body), parts
 
@@ -1636,7 +1657,7 @@ def _checkRows(cdsDict, table, expression, parts, text, key, median):
             in_browser.append(part)
         elif not np.isin(found, (0, 1)).all():
             raise ValueError(f"facet_by / group_by: {key}: {part!r} has values other than true and false (1 and 0); a selection "
-                             f"is a condition, for example \"{part} > 0\"")
+                             f"is a condition, for example \"{part if part.isidentifier() else f'({part})'} > 0\"")
     found = values(expression)
     if key == "weights_vector" and median and found is not None and (found < 0).any():
         raise ValueError(f"facet_by / group_by: weights_vector: {text!r} has negative values; a weighted median needs "
@@ -1668,7 +1689,14 @@ def _readSelection(cdsDict, paramDict, table, text, key, median):
     message, menu or None, option or None]], the menu that is the whole weight or None)."""
     second = {name: f"{name}_as_{'condition' if key == 'selection_vector' else 'weight'}" for name, p in paramDict.items()
               if p.get("options") is not None and not isinstance(p.get("value"), list)}
-    expression, parts = _rowExpression(text, key, second)
+    data = (cdsDict.get(table) or {}).get("data")
+
+    def isWhole(name):
+        if name in paramDict:
+            value = paramDict[name].get("value")
+            return paramDict[name].get("options") is None and isinstance(value, (int, float)) and float(value).is_integer()
+        return data is not None and name in data and getattr(getattr(data[name], "dtype", None), "kind", "") in ("i", "u")
+    expression, parts = _rowExpression(text, key, second, isWhole)
     check = [[p, text, None, None] for p in _checkRows(cdsDict, table, expression, [p for p, menu in parts if menu is None],
                                                        text, key, median)]
     menus = list(dict.fromkeys(menu for _, menu in parts if menu is not None))
@@ -1678,7 +1706,7 @@ def _readSelection(cdsDict, paramDict, table, text, key, median):
             if _isNone(option):
                 expressions.append([str(option), "1"])
                 continue
-            made, of_option = _rowExpression(str(option), key)
+            made, of_option = _rowExpression(str(option), key, isWhole=isWhole)
             check += [[p, str(option), menu, str(option)] for p in
                       _checkRows(cdsDict, table, made, [p for p, _ in of_option], str(option), key, median)]
             expressions.append([str(option), made])
@@ -3276,6 +3304,8 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                         this.js_on_change("value", CustomJS(args={"other": other, "filter": widgetFilter, "relative_step": relativeStep,
                                                                   "index": index}, code=_SPINNER_JS))
                 widgetFull=localWidget=row([localWidgetMin, localWidgetMax])
+            if rangeKind and isinstance(widgetFilter, RangeFilter) and column[0].get("size") == "single":
+                widgetFilter.single = True             # PHASE_5_6 delivery 2 v0.4: limits rounded as the column's numbers
             if popupState is not None and listKind:
                 missing, outside, off, label, _ = popupState
                 controlName = optionWidget.get("name", variables[1][0])

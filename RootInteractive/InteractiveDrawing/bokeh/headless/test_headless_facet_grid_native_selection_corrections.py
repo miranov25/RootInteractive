@@ -308,7 +308,8 @@ def test_t4_in_and_not_in(node_session, tmp_path):
 @_known
 @pytest.mark.parametrize("text, words", [("q in side", ["q in side", "list of values"]), ("q in []", []),
                                          ("w and pion", ["'w'", "true and false"]), ("not w", ["'w'", "true and false"]),
-                                         ("side == 0 and w2", ["'w2'", "true and false"])])
+                                         ("side == 0 and w2", ["'w2'", "true and false"]),
+                                         ("q & 4", ["'q & 4'", "true and false", '"(q & 4) > 0"'])])
 def test_t4_what_cannot_be_a_selection_is_named(text, words):
     err = F.build_error(_table(500), _vectors(extra={"selection_vector": [text, SIDE1]}))
     with _wrong_today(text):

@@ -39,9 +39,9 @@ number of rows, sum of weights and of squared weights, mean, standard deviation,
 
 | Family | What must be equal | Tests |
 |---|---|---|
-| S, selections | a + not a = all rows; b and a = a and b; not (a and b) = not a or not b; Python = browser; before and after a cut | `test_s_random_selections` (12 seeds), `test_s_columns_of_32_bits`, `test_s_where_python_calculates_with_64_bits` |
-| S8, equivalent controls | a number = a slider = an entry of a menu (also of weights) = the same cut on the page; "in" = "or" | `test_s8_…` |
-| A, aliases | an alias = its expression; a column of another table or of a join = the column itself | `test_a_…` |
+| S, selections | a + not a = all rows; b and a = a and b; not (a and b) = not a or not b; Python = browser; before and after a cut; the bits of a number | `test_s_random_selections` (12 seeds), `test_s_bits_of_a_number`, `test_s_columns_of_32_bits`, `test_s_where_python_calculates_with_64_bits` |
+| S8, equivalent controls | a number = a slider = an entry of a menu (also of weights) = the same cut on the page, also on 32-bit columns; "in" = "or" | `test_s8_…` |
+| A, aliases | an alias = its expression; a missing value given as `null`, `NaN` or nothing; a column of another table or of a join = the column itself | `test_a_…` |
 | W, weights | three times the weight; weight 1; weight 0 or 1 = selection; weight 3 = the row three times; two weights add up | `test_w_…` |
 | F2, facets and groups | the sum over them = the plot without them; facet and group, or two facet variables, exchanged | `test_f2_…` |
 | F4, several Y | a curve alone = the same curve beside others, in three orders of the list | `test_f4_…` |
@@ -50,7 +50,7 @@ number of rows, sum of weights and of squared weights, mean, standard deviation,
 | S6, controls | the page depends on where the controls stand, not on the way there; all moved back = the start | `test_s6_…` |
 
 **Found by them:** a column of 32-bit numbers, compared in the browser, gave other rows than Python (corrected in the same
-delivery). **Open, a strict expected failure:** the page's range slider does the same (registered as P13).
+delivery); the page's range slider did the same (corrected in v0.4).
 
 **Not covered yet:** two group variables, counts and histograms on the grid. Each gets its rows here with its delivery.
 

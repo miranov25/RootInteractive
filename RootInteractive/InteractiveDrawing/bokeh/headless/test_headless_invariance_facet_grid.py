@@ -35,11 +35,7 @@ from .test_headless_facet_grid_native_several_y import GRIDS, Y1, Y2, Y3, _sever
 from .test_headless_node_aliases import _build, _complete, _num, _run, read
 
 FEATURE = pytest.mark.feature("DISPLAY.nd_grid_drawing")
-KNOWN_WRONG = {                           # the code commit empties it
-    "test_s_bits_of_a_number": "refused (review C2)",
-    "test_a_a_missing_value_may_be_null_or_nan": "null counts as 0 (review C1)",
-    "test_s8_the_pages_range_control_on_a_column_of_32_bits": "rows at the limit of a slider are dropped",
-}
+KNOWN_WRONG = {}                          # the code commit empties it
 COLUMNS = ("count", "entries", "sum_w2", "mean", "std", "sem", "quantile_0")
 READ = """([name, columns]) => { const out = {}
   for (const m of window.__riH.models()) {
