@@ -56,6 +56,9 @@ of an alias, a constant and a parameter each read directly, before and after the
 function and an alias read through an index; an alias kind that is refused, by name. D-B4 is decided (2026-11-14,
 the Architect): the browser operators stay as today, so A-D8 stays a strict expected failure.
 
+PHASE_5_6 DELIVERY 2 v0.2 (the Architect, 2026-12-26): "//", "%" and "==" of true/false with a number have Python's meaning
+in the browser on all pages (replaces D-B4 for these three). `~` and `**` stay a strict expected failure.
+
 CORRECTED AFTER THE TEST REVIEW. Before the fix is written, the reviewers check the test-only commit (here 0149b82;
 summary by GPT28.RI). GPT27.RI found that a verdict accepted a read in which a column it does not look at threw an
 error (finding G5a-F1). Now a read in which ANY column threw is never OK, and never KNOWN unless that error is itself
@@ -751,12 +754,17 @@ DF_P = pd.DataFrame({"x": P, "b": np.array([1.0, -1.0, 1.0, 2.0, 1.0, -1.0, 0.5,
 with np.errstate(all="ignore"):
     AD8 = {
         # expression: (numpy = Python semantics, today's browser result)
-        "x//2": (np.floor_divide(P, 2), np.array([_js_int32(v) for v in P / 2])),
-        "x%2": (np.mod(P, 2), np.fmod(P, 2)),
         "~(x>1)": ((~(P > 1)).astype(float), np.where(P > 1, -2.0, -1.0)),
         "b**e": (np.power(DF_P.b.to_numpy(), DF_P.e.to_numpy()),
                  np.where((np.abs(DF_P.b.to_numpy()) == 1) & ~np.isfinite(DF_P.e.to_numpy()), np.nan,
                           np.power(DF_P.b.to_numpy(), DF_P.e.to_numpy()))),
+    }
+    # corrected in PHASE_5_6 delivery 2 v0.2 (the Architect, 2026-12-26: Python's meaning on all pages): {expression: (numpy =
+    # Python semantics, the browser's result before)}
+    AD8_CORRECTED = {
+        "x//2": (np.floor_divide(P, 2), np.array([_js_int32(v) for v in P / 2])),
+        "x%2": (np.mod(P, 2), np.fmod(P, 2)),
+        "(x>1)==0": ((~(P > 1)).astype(float), np.zeros(len(P))),
     }
 
 
@@ -790,6 +798,16 @@ def test_strict_one_expression_one_result(node_session, tmp_path, expr):
         return
     known_defect(_same(alias, browser) and _same(server, numpy_), f"A-D8 ({expr})")
     raise AssertionError(f"A-D8 ({expr}): neither numpy nor the A-D8 signature: alias {list(alias)}, server {list(server)}")
+
+
+@pytest.mark.feature("DSL.server_client_parity")
+@pytest.mark.parametrize("expr", list(AD8_CORRECTED))
+def test_the_corrected_operators_equal_numpy_on_both_paths(node_session, tmp_path, expr):
+    """A-D8 for "//" and "%", and A-D10 for "==" of true/false with a number: the alias and the server column equal numpy."""
+    numpy_, before = AD8_CORRECTED[expr]
+    alias, server = _two_paths(node_session, tmp_path, expr)
+    regression(_same(alias, before), f"A-D8 ({expr})")
+    assert _same(alias, numpy_) and _same(server, numpy_), (expr, list(alias), list(server))
 
 
 @pytest.mark.feature("DSL.server_client_parity")

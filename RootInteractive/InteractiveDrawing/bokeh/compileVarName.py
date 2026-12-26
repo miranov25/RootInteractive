@@ -1,4 +1,5 @@
 import ast
+import json
 import numpy as np
 
 from RootInteractive.InteractiveDrawing.bokeh.CustomJSNAryFunction import CustomJSNAryFunction
@@ -73,6 +74,50 @@ if($output == null || $output.length !== len){
     $output = new Array(len).fill(0, len);
 }
 """
+
+def evaluateRows(code, data, names=None):
+    """The value of an expression for all rows of a table in Python. PHASE_5_6 delivery 2 v0.2: whole numbers of less than
+    64 bits are calculated with 64 bits where their own size gives a wrong result (nCl - nShared of 8 bits: 10 - 30 was
+    236). A right result keeps its type, so an old page gets the same numbers in the same size.
+    code: compiled; data: {column: values}; names: the globals (default: Python's own)."""
+    values = {**data, **math_functions}
+    names = {} if names is None else names
+    small = {}
+    for c in code.co_names:
+        v = data[c] if c in data and c not in math_functions else None
+        if isinstance(getattr(v, "dtype", None), np.dtype) and v.dtype.kind in "iu" and (       # an array or a pandas column
+                v.dtype.itemsize < 8 or v.dtype.kind == "u" and (v.size == 0 or v.max() <= np.iinfo(np.int64).max)):
+            small[c] = v.astype(np.int64)
+    if not small:
+        return eval(code, names, values)
+    wide = eval(code, names, {**values, **small})
+    try:
+        today = eval(code, names, values)
+    except OverflowError:                    # numpy 2 refuses a number that the small type cannot hold
+        today = None
+    if isinstance(getattr(today, "dtype", None), np.dtype) and np.shape(today) == np.shape(wide):
+        if today.dtype.kind not in "biuf" or wide.dtype.kind not in "biuf":
+            return today
+        if "f" in today.dtype.kind + wide.dtype.kind:
+            # equal within the rounding of single precision, where it is used; half precision (sqrt of 8 bits) is not kept
+            single = np.float32 if np.float32 in (today.dtype, wide.dtype) else np.float64
+            same = np.allclose(today, wide, rtol=4 * np.finfo(single).eps, atol=0, equal_nan=True)
+        else:
+            same = np.array_equal(today, wide)
+        if same:
+            return today
+    if getattr(wide, "size", 0) and wide.dtype.kind == "i":                          # as few bytes as the numbers need
+        return wide.astype(np.result_type(np.min_scalar_type(wide.min()), np.min_scalar_type(wide.max())))
+    return wide
+
+
+# PHASE_5_6 delivery 2 v0.2: "%" and "//" with Python's rules, written as numpy calculates them (npy_divmod). JavaScript's
+# own "%" has the sign of the first number (-3 % 2 is -1), and (a / b) | 0 cuts towards 0 and holds only 32 bits
+JAVASCRIPT_REMAINDER = "($l, $r) => {const $m = $l % $r; return $m !== 0 && ($m < 0) !== ($r < 0) ? $m + $r : $m}"
+JAVASCRIPT_FLOOR_DIVIDE = ("($l, $r) => {const $m = $l % $r; if ($r == 0) return $l / $r; "
+                           "const $d = ($l - $m) / $r - ($m !== 0 && ($m < 0) !== ($r < 0) ? 1 : 0), $f = Math.floor($d); "
+                           "return $d - $f > 0.5 ? $f + 1 : $f}")
+
 
 class ColumnEvaluator:
     # This class walks the Python abstract syntax tree of the expressions to detect its dependencies
@@ -149,9 +194,11 @@ class ColumnEvaluator:
         # Kept for compatibility with old Python
         return {
             "name": str(node.n),
-            "implementation": str(node.n),
+            # PHASE_5_6 delivery 2 v0.2: a text with its quotes; before, det == 'TPC' read a variable TPC
+            "implementation": json.dumps(node.value) if isinstance(node.value, str) else str(node.n),
             "type": "constant",
-            "value": node.n
+            "value": node.n,
+            "is_text": isinstance(node.value, str)
         }
     
     def visit_Subscript(self, node: ast.Subscript):
@@ -304,14 +351,15 @@ class ColumnEvaluator:
         else:
             self.dependencies.add((value, node.attr))
         try:
-            is_boolean = "data" in self.cdsDict[value] and self.cdsDict[value]["data"][node.attr].dtype.kind == "b"
+            kind = self.cdsDict[value]["data"][node.attr].dtype.kind if "data" in self.cdsDict[value] else ""
         except AttributeError:
-            is_boolean = False
+            kind = ""
         return {
             "name": node.attr,
             "implementation": tmp_name+"{index_suffix}",
             "type": "column",
-            "is_boolean": is_boolean,
+            "is_boolean": kind == "b",
+            "is_text": kind in ("O", "U", "S"),
             "table": value
         }
 
@@ -424,10 +472,9 @@ class ColumnEvaluator:
         else:
             raise NotImplementedError("Automatically generated JS functions from server derived columns are not supported")
         code = compile(ast.Expression(body=node), self.code, "eval")
-        locals = {**self.cdsDict[self.context]["data"], **math_functions}
         return {
             "name": column_id,
-            "value": eval(code, {}, locals),
+            "value": evaluateRows(code, self.cdsDict[self.context]["data"]),
             "type": "server_derived_column"
             }
 
@@ -441,10 +488,10 @@ class ColumnEvaluator:
         elif isinstance(op, ast.Sub):
             operator_infix = " - "
         elif isinstance(op, ast.Mult):
-            left_boolean = left.get("is_boolean", False)
-            right_boolean = right.get("is_boolean", True)
-            is_boolean = left_boolean and right_boolean
-            operator_infix = " && " if left_boolean else " * "
+            # PHASE_5_6 delivery 2 v0.2: only two conditions are joined by "and"; a condition times a number is a number,
+            # 0 where the condition fails. Before, it was "false" there, and a histogram counted false as a row
+            is_boolean = left.get("is_boolean", False) and right.get("is_boolean", False)
+            operator_infix = " && " if is_boolean else " * "
         elif isinstance(op, ast.Div) or isinstance(op, ast.FloorDiv):
             operator_infix = " / "
         elif isinstance(op, ast.Mod):
@@ -464,8 +511,9 @@ class ColumnEvaluator:
         else:
             raise NotImplementedError(f"Binary operator {ast.dump(op)} not implemented for expressions on the client")
         implementation = f"({left['implementation']}){operator_infix}({right['implementation']})"
-        if isinstance(op, ast.FloorDiv):
-            implementation = f"(({implementation})|0)"
+        if isinstance(op, (ast.FloorDiv, ast.Mod)):
+            function = JAVASCRIPT_FLOOR_DIVIDE if isinstance(op, ast.FloorDiv) else JAVASCRIPT_REMAINDER
+            implementation = f"({function})({left['implementation']}, {right['implementation']})"
         return {
             "name": self.code,
             "type": "javascript",
@@ -494,6 +542,11 @@ class ColumnEvaluator:
         }
 
     def visit_Compare(self, node:ast.Compare):
+        # PHASE_5_6 delivery 2 v0.2: true equals 1 and false equals 0, as in Python: JavaScript's "==". With a text, "===":
+        # the text "1" is not the number 1
+        def equal(a, b):
+            return "===" if a.get("is_text") or b.get("is_text") else "=="
+
         js_comparisons = []
         rhs_last = None    
         cds = None  
@@ -506,9 +559,9 @@ class ColumnEvaluator:
             rhs = self.visit(node.comparators[i])
             cds = self.merge_cds(cds, rhs.get("table", None))
             if isinstance(op, ast.Eq):
-                op_infix = " === "
+                op_infix = f" {equal(lhs, rhs)} "
             elif isinstance(op, ast.NotEq):
-                op_infix = " !== "           
+                op_infix = f" !{equal(lhs, rhs)[1:]} "
             elif isinstance(op, ast.Lt):
                 op_infix = " < "
             elif isinstance(op, ast.LtE):

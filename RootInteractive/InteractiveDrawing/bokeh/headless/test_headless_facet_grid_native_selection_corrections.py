@@ -38,11 +38,6 @@ from .test_headless_node_aliases import _build, _complete, _num, _run, _same, re
 FEATURE = pytest.mark.feature("DISPLAY.nd_grid_drawing")
 DSL = pytest.mark.feature("DSL.server_client_parity")
 KNOWN_WRONG = {                           # the code commit empties it; the numbers are those of the review summary
-    "test_t1_the_browser_gives_numpys_result": "text, remainder, whole division, true/false, condition times number (1, 2, 3, 9)",
-    "test_t2_small_whole_numbers_do_not_overflow": "whole numbers of 8, 16, 32 bits overflow in Python (4)",
-    "test_t3_a_selection_takes_pandas_rows": "wrong rows, or no curve (1, 2, 3, 4)",
-    "test_t3_weights_of_8_bits_and_a_condition_as_a_weight": "weights overflow (4); a condition times a number (9)",
-    "test_t3_a_condition_times_one_as_the_histograms_own_weight": "false counts as a row (9)",
     "test_t4_columns_of_one_and_zero_are_conditions": "columns of 1.0 and 0.0 are refused in 'and', 'or' (6)",
     "test_t4_in_and_not_in": "refused (7)",
     "test_t4_what_cannot_be_a_selection_is_named": "refused without the reason, or drawn (5, 7)",
