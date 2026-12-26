@@ -18,7 +18,9 @@ In plain words.
     height. These two passed already; two deliberate mistakes of Claude3.RI showed that no test watched them;
   - w8: Chromium: a legend inside a cell is measured with the font that Bokeh draws it with. (On alma2 "helvetica", the
     font of Bokeh's legends, is drawn as DejaVu Sans, and "Helvetica, Arial, sans-serif", the font of the measurement,
-    is not: a legend was 9 px too wide there, and w3 failed.) This test chooses such fonts itself.
+    is not: a legend was 9 px too wide there, and w3 failed.) This test chooses such fonts itself;
+  - w9: names of groups with several lines in a legend inside a cell count with all their lines, for the height and for
+    the width (found by GPT44.RI and GPT46.RI in the review of group C v0.2).
 - Before the code, each test marked in KNOWN_WRONG fails with KnownDefect, raised only for the exact wrong state.
 Author: Claude10.RI, 2026-12-25. w1 and w7 follow findings of Claude3.RI; w2 to w6 of GPT46.RI and GPT44.RI;
 w8 follows the run on alma2.
@@ -40,7 +42,10 @@ from .test_headless_facet_grid_native_layout import LAYOUT
 from .test_headless_page_layout import DIV, OPEN_TAB_JS, SIZES, _Browser, _gaps, _of, _oracle_heights, _page, _wide
 
 # the tests that fail with KnownDefect before the code (strict expected failures); the code commit empties it
-KNOWN_WRONG = {}
+KNOWN_WRONG = {
+    "test_w9_names_of_several_lines_inside": "each name counts as one line",
+    "test_w9_names_of_several_lines_on_a_page_of_fixed_height": "each name counts as one line",
+}
 
 
 def _known(f):
@@ -383,6 +388,67 @@ def test_w8_a_legend_inside_is_measured_with_its_own_font(headless_session, tmp_
         raise KnownDefect(f"measured with another font than it is drawn with: {wrong[0]}")
     print(font, seen)
     assert len({got for *_, got in seen}) >= 3, seen
+
+
+# w9: the largest font of `sizes` with which the names fit into a plot, calculated in the page: Bokeh places the names
+# column by column; a row is as high as its highest name; a text of n lines has n lines and n - 1 gaps
+LINES_JS = r"""([labels, title, ncol, sizes]) => { const ms = [...Bokeh.documents[0]._all_models.values()];
+  const l = ms.find(m => m.type === 'Legend'), f = Bokeh.index.find_one(ms.find(m => m.type === 'Figure' && /^P\[/.test(m.name ?? ''))).frame.bbox;
+  const x = document.createElement('canvas').getContext('2d'), rows = Math.ceil(labels.length / ncol);
+  for (const pt of sizes) { const px = pt * 4 / 3;
+    const line = part => { x.font = `${l[part + '_text_font_style']} ${px}px ${l[part + '_text_font']}`; const t = x.measureText('M');
+      return t.fontBoundingBoxAscent + t.fontBoundingBoxDescent };
+    let high = 0; const one = line('label'), gap = (l.label_text_line_height - 1) * one;
+    const names = labels.map(t => t.split('\n')), wide = Math.max(...names.flat().map(t => x.measureText(t).width));
+    for (let r = 0; r < rows; r++) { const n = Math.max(...names.filter((_, i) => i % rows === r).map(t => t.length));
+      high += Math.max(1.25 * px, n * one + (n - 1) * gap) }
+    if (title != null) high += Math.max(1.25 * px, line('title')) + 5;
+    if (ncol * (Math.round(2 * px) + Math.round(px / 2) + Math.max(20, wide)) <= f.width - 10 && high <= f.height / 2) return pt }
+  return null }"""
+L3 = ["low q/pT\n-1 to 0\nall", "B\nb\nb", "C\nc\nc", "D\nd\nd"]
+
+
+@pytest.mark.browser_display
+@LAYOUT
+@_known
+def test_w9_names_of_several_lines_inside(headless_session, tmp_path):
+    """The legends inside stay at most half as high as their plot, with the largest font that fits, else one stands
+    above; also with one name of several lines only, in two columns, and with a long name that is short in each line."""
+    many, wrong, seen = ["a long first line\nand a second one"] * 4, [], []
+    for names, title, ncol, sizes in ((L3, None, 1, [9, 8, 7, 6]), (["a\nb\nc", "d", "e", "f"], "Title", 1, [9]),
+                                      (["a", "b\nb\nb", "c", "d\nd\nd"], None, 2, [9, 8, 7, 6]), (many, None, 1, [9, 8, 7, 6])):
+        legend = {"mode": "all", "fontsize": 9, "min_fontsize": sizes[-1], **({"ncol": 2} if ncol == 2 else {}),
+                  **({"title": title} if title else {})}
+        with _Browser(headless_session, _page(2, 4, entry={"legend": legend, "group_labels": names}), tmp_path, SIZES[0]) as b:
+            for size in ((1440, 1100), (1440, 900), (1440, 640), (900, 900), (760, 900)):
+                b.state(size)
+                s = b.page.evaluate(INSIDE_JS)
+                assert (len(s["inside"]) == 8) != (s["above"] == 1), (names, size, s)
+                wrong += [(names[0], size, e) for e in s["inside"]
+                          if e["left"] < -1 or e["right"] < -1 or e["legend"][1] > e["plot"][1] / 2 + 1][:1]
+                want = b.page.evaluate(LINES_JS, [names, title, ncol, sizes])
+                seen.append((names[0], size, want, round(float(s["inside"][0]["font"][:-2]) * 3 / 4) if s["inside"] else None))
+    if any(e["legend"][1] > e["plot"][1] / 2 + 1 for *_, e in wrong):
+        raise KnownDefect(f"higher than its plot allows: {wrong[0]}")
+    assert wrong == [] and all(want == got for *_, want, got in seen), (wrong[:2], seen)
+    assert {None, 9} < {got for *_, got in seen}, seen
+
+
+@_python
+@LAYOUT
+@_known
+def test_w9_names_of_several_lines_on_a_page_of_fixed_height():
+    """A page that is not fitted: plot area 400 - 67 px, half of it 166.5 px. Five names of one line: the usual 9 pt. With
+    four names of three lines (three lines and two gaps of 0.2 lines) and one of one line: 4 x 3.4 + 1 = 14.6 lines of
+    1.25 times the font: 170.3 px at 7 pt, 146 px at 6 pt."""
+    def fonts(names):
+        page = _grid_page({"legend": {"mode": "all"}, "facetGrid": {"plot_height": 400}, "group_labels": names + ["e"]})
+        return {lg.label_text_font_size for lg in _of(page, "Legend") if lg.visible}
+    one, three = fonts(["A", "B", "C", "D"]), fonts(L3)
+    assert one == {f"{round(9 * PT, 2):g}px"}
+    if three == one:
+        raise KnownDefect("each name counts as one line")
+    assert three == {f"{round(6 * PT, 2):g}px"}, three
 
 
 @_python
