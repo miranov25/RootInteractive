@@ -8,7 +8,7 @@ from bokeh.models.widgets.markups import Div
 from bokeh.models.plots import Plot
 from bokeh.transform import factor_mark, factor_cmap
 from RootInteractive.InteractiveDrawing.bokeh.ConcatenatedString import ConcatenatedString
-from RootInteractive.InteractiveDrawing.bokeh.compileVarName import getOrMakeColumns, math_functions
+from RootInteractive.InteractiveDrawing.bokeh.compileVarName import evaluateRows, getOrMakeColumns, math_functions
 from RootInteractive.Tools.pandaTools import initMetadata
 from bokeh.models.layouts import TabPanel, GridBox
 from bokeh.models import Legend
@@ -20,6 +20,7 @@ from bokeh.models.widgets import Select, Slider, RangeSlider, MultiSelect, Table
 from bokeh.models import CustomJS, ColumnDataSource, InlineStyleSheet, CategoricalColorMapper
 from RootInteractive.InteractiveDrawing.bokeh.bokehVisJS3DGraph import BokehVisJSGraph3D
 from RootInteractive.InteractiveDrawing.bokeh.HistogramCDS import HistogramCDS
+from RootInteractive.InteractiveDrawing.bokeh.MarkerTeeHead import MarkerTeeHead
 from RootInteractive.InteractiveDrawing.bokeh.HistoNdCDS import HistoNdCDS
 from RootInteractive.Tools.compressArray import checkSafeIntegers, compressCDSPipe, removeInt64
 from RootInteractive.InteractiveDrawing.bokeh.CDSCompress import CDSCompress
@@ -705,21 +706,33 @@ def _legendInside(fig, legend, options, plot_height):
     fig.add_layout(legend)
 
 
-def _noDataText(fig, sources, y_names):
+def _noDataText(fig, sources, y_names, profiles=()):
     """PHASE_5_6 group C (the Architect's decision of 2026-12-23): a cell that a cut empties stays in its place and says
     "(no data)", as dfdraw does. The text is shown while none of the cell's curves has a point; it is checked when their
-    rows change and when the cell gets its size. y_names: the Y column of each source."""
+    rows change and when the cell gets its size. y_names: the Y column of each source.
+    Delivery 2 v0.2: where the browser finds a selection that is not a condition (profiles), its curve is not drawn, and
+    every cell names the selection."""
     from bokeh.models import CustomJS
     label = _cellText(fig, "(no data)")
     label.visible = False
-    check = CustomJS(args={"label": label, "sources": sources, "columns": y_names}, code="""
+    check = CustomJS(args={"label": label, "sources": sources, "columns": y_names, "profiles": list(profiles)}, code="""
         // whether any curve of the cell has a point: the first finite Y ends the search
         let empty = true
         for (const [i, s] of sources.entries()) {
             for (const v of (s.get_column(columns[i]) ?? [])) if (Number.isFinite(v)) { empty = false; break }
             if (!empty) break
         }
-        if (label.visible !== empty) label.visible = empty
+        const wrong = []
+        for (const p of profiles) { p.get_column("mean"); wrong.push(...p.not_conditions.filter(n => !wrong.includes(n))) }
+        if (profiles.length > 0) {
+            const text = wrong.length > 0 ? ["not drawn, not a condition:", ...wrong].join("\\n") : "(no data)"
+            if (label.text !== text) {
+                label.text = text
+                label.background_fill_color = wrong.length > 0 ? "white" : null
+            }
+        }
+        const visible = empty || wrong.length > 0
+        if (label.visible !== visible) label.visible = visible
     """)
     for s in sources:
         s.js_on_change("change", check)
@@ -1494,10 +1507,15 @@ def _curveLook(entry, own, style, curves, labels, groups, vtype):
     return out
 
 
-def _rowExpression(text, key):
+def _rowExpression(text, key, menus=None):
     """PHASE_5_6 delivery 2: a selection or a weight as dfdraw writes it (pandas' query: "a > 1 and b < 2", "a > 1 & b < 2",
-    "not a", "0 < a < 1") as the expression RootInteractive calculates for each row, in Python or in the browser: "&",
-    "and", "|", "or" join conditions with pandas' order (after the comparisons)."""
+    "not a", "0 < a < 1", "a in [1, 2]") as the expression RootInteractive calculates for each row, in Python or in the
+    browser: "&", "and", "|", "or" join conditions with pandas' order (after the comparisons).
+    v0.2: a part of "and", "or", "not" that is no comparison (a column or an alias of 1 and 0, or true and false) is the
+    condition "it equals 1", after "not" "it equals 0": a row with a missing value is in neither.
+    menus: {parameter with options: the parameter that holds the entries' expressions}, for the names used as conditions
+    or as the whole weight.
+    Returns (the expression, the parts that must be conditions because nothing compares them: [(text, menu or None)])."""
     if not isinstance(text, str) or not text.strip():
         raise ValueError(f"facet_by / group_by: {key}: {text!r}; each value is a column, an alias or an expression, or None")
     try:
@@ -1506,29 +1524,77 @@ def _rowExpression(text, key):
         tree = ast.parse(tokenize.untokenize(words).strip(), mode="eval")
     except (SyntaxError, tokenize.TokenError) as err:
         raise ValueError(f"facet_by / group_by: {key}: {text!r} is not an expression ({err})") from None
+    parts = []
 
-    class Conditions(ast.NodeTransformer):
-        def visit_BoolOp(self, node):
-            values = [self.visit(v) for v in node.values]
-            out = values[0]
-            for v in values[1:]:
-                out = ast.BinOp(left=out, op=ast.BitAnd() if isinstance(node.op, ast.And) else ast.BitOr(), right=v)
-            return out
+    def joined(values, op):
+        out = values[0]
+        for v in values[1:]:
+            out = ast.BinOp(left=out, op=op(), right=v)
+        return out
 
-        def visit_UnaryOp(self, node):
-            if isinstance(node.op, (ast.Not, ast.Invert)):        # 1 - condition: the same in Python and in the browser
-                return ast.BinOp(left=ast.Constant(1), op=ast.Sub(), right=self.visit(node.operand))
-            return self.generic_visit(node)
+    def compared(a, op, b):
+        return ast.Compare(left=a, ops=[op], comparators=[b])
 
-        def visit_Compare(self, node):
-            parts = [self.visit(v) for v in [node.left] + node.comparators]
-            pairs = [ast.Compare(left=a, ops=[op], comparators=[b]) for a, op, b in zip(parts, node.ops, parts[1:])]
-            out = pairs[0]
-            for p in pairs[1:]:
-                out = ast.BinOp(left=out, op=ast.BitAnd(), right=p)
-            return out
+    def one_of(a, op, b):
+        """a in [1, 2]: a == 1 | a == 2. pandas reads "==" and "!=" with a list in the same way."""
+        if not isinstance(b, (ast.List, ast.Tuple, ast.Set)):
+            raise ValueError(f"facet_by / group_by: {key}: {text!r}: 'in' needs a list of values, for example "
+                             f"\"{ast.unparse(a)} in [1, 2]\"")
+        inside = isinstance(op, (ast.In, ast.Eq))
+        if not b.elts:                       # no value: no row, or every row
+            nothing = joined([compared(a, ast.Eq(), a), compared(a, ast.NotEq(), a)], ast.BitAnd)
+            return nothing if inside else ast.BinOp(left=ast.Constant(1), op=ast.Sub(), right=nothing)
+        return joined([compared(a, ast.Eq() if inside else ast.NotEq(), v) for v in b.elts], ast.BitOr if inside else ast.BitAnd)
 
-    return ast.unparse(Conditions().visit(tree))
+    def comparison(node):
+        values, out = [value(v) for v in [node.left] + node.comparators], []
+        for a, op, b in zip(values, node.ops, values[1:]):
+            listed = isinstance(op, (ast.In, ast.NotIn)) or (isinstance(op, (ast.Eq, ast.NotEq))
+                                                             and isinstance(b, (ast.List, ast.Tuple, ast.Set)))
+            out.append(one_of(a, op, b) if listed else compared(a, op, b))
+        return joined(out, ast.BitAnd)
+
+    def condition(node, wanted=True):
+        """The rows where the condition is true (wanted), or false."""
+        if isinstance(node, ast.BoolOp):
+            both = isinstance(node.op, ast.And) == wanted                 # not (a and b): not a or not b
+            return joined([condition(v, wanted) for v in node.values], ast.BitAnd if both else ast.BitOr)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.Not, ast.Invert)):
+            return condition(node.operand, not wanted)
+        if isinstance(node, ast.Compare):
+            done = comparison(node)
+            # 1 - condition: the same in Python and in the browser
+            return done if wanted else ast.BinOp(left=ast.Constant(1), op=ast.Sub(), right=done)
+        if isinstance(node, ast.Name) and node.id in (menus or {}):
+            parts.append((node.id, node.id))
+            node = ast.Name(menus[node.id])
+        else:
+            node = value(node)
+            parts.append((ast.unparse(node), None))
+        # a number first: true counts as 1 in the browser, too
+        return compared(ast.BinOp(left=ast.Constant(1), op=ast.Mult(), right=node), ast.Eq(), ast.Constant(int(wanted)))
+
+    class Values(ast.NodeTransformer):
+        def generic_visit(self, node):
+            if isinstance(node, (ast.BoolOp, ast.Compare)) or (isinstance(node, ast.UnaryOp)
+                                                               and isinstance(node.op, (ast.Not, ast.Invert))):
+                return condition(node)
+            return super().generic_visit(node)
+
+    def value(node):
+        return Values().visit(node)
+
+    body = tree.body
+    if isinstance(body, ast.Name) and body.id in (menus or {}):
+        parts.append((body.id, body.id))
+        body = ast.Name(menus[body.id])
+    else:
+        body = value(body)
+        whole = isinstance(tree.body, (ast.Compare, ast.BoolOp)) or (isinstance(tree.body, ast.UnaryOp)
+                                                                      and isinstance(tree.body.op, (ast.Not, ast.Invert)))
+        if key == "selection_vector" and not whole:
+            parts.append((ast.unparse(body), None))
+    return ast.unparse(body), parts
 
 
 def _vectorOf(entry, key):
@@ -1539,33 +1605,96 @@ def _vectorOf(entry, key):
     value = list(value) if isinstance(value, (list, tuple)) else [value]
     if not value:
         raise ValueError(f"facet_by / group_by: {key} is an empty list")
-    return [None if v is None or (isinstance(v, str) and v.strip().lower() == "none") else v for v in value]
+    return [None if _isNone(v) else v for v in value]
 
 
-def _checkRows(cdsDict, table, text, key, median):
-    """What can be checked in Python: a selection holds only true and false (or 1 and 0), and a weight is not negative when
-    a median is asked for. A column that only the browser calculates (an alias, a slider in the expression) is not checked."""
+def _checkRows(cdsDict, table, expression, parts, text, key, median):
+    """What can be checked in Python: a selection holds only true and false (or 1 and 0), also each part of it that nothing
+    compares, and a weight is not negative when a median is asked for. Returns the parts that only the browser calculates
+    (an alias, a slider): the profile checks them there."""
     data = (cdsDict.get(table) or {}).get("data")
-    names = {node.id for node in ast.walk(ast.parse(text, mode="eval")) if isinstance(node, ast.Name)}
-    if data is None or not all(v in data or v in math_functions for v in names):
-        return
-    try:
-        values = np.asarray(eval(compile(text, text, "eval"), {"__builtins__": {}},
-                                 {**math_functions, **{v: data[v] for v in names if v in data}}))
-    except Exception as err:
-        raise ValueError(f"facet_by / group_by: {key}: {text!r} cannot be calculated from the table's columns "
-                         f"({type(err).__name__}: {err})") from None
-    if values.dtype.kind == "b":
-        return
-    if values.dtype.kind not in "iuf":
-        raise ValueError(f"facet_by / group_by: {key}: {text!r} is not a number or a condition ({values.dtype})")
-    values = values[~np.isnan(values)] if values.dtype.kind == "f" else values
-    if key == "selection_vector" and not np.isin(values, (0, 1)).all():
-        raise ValueError(f"facet_by / group_by: selection_vector: {text!r} has values other than true and false (1 and 0); a "
-                         f"selection is a condition, for example \"{text} > 0\"")
-    if key == "weights_vector" and median and (values < 0).any():
+
+    def values(of):
+        """The values without the missing ones; None: the browser calculates them."""
+        names = {node.id for node in ast.walk(ast.parse(of, mode="eval")) if isinstance(node, ast.Name)}
+        if data is None or not all(v in data or v in math_functions for v in names):
+            return None
+        try:
+            out = np.asarray(evaluateRows(compile(of, of, "eval"), {v: data[v] for v in names if v in data},
+                                          {"__builtins__": {}}))
+        except Exception as err:
+            raise ValueError(f"facet_by / group_by: {key}: {text!r} cannot be calculated from the table's columns "
+                             f"({type(err).__name__}: {err})") from None
+        if out.dtype.kind not in "biuf":
+            raise ValueError(f"facet_by / group_by: {key}: {of!r} is not a number or a condition ({out.dtype})")
+        return out[~np.isnan(out)] if out.dtype.kind == "f" else out
+
+    in_browser = []
+    for part in parts:
+        found = values(part)
+        if found is None:
+            in_browser.append(part)
+        elif not np.isin(found, (0, 1)).all():
+            raise ValueError(f"facet_by / group_by: {key}: {part!r} has values other than true and false (1 and 0); a selection "
+                             f"is a condition, for example \"{part} > 0\"")
+    found = values(expression)
+    if key == "weights_vector" and median and found is not None and (found < 0).any():
         raise ValueError(f"facet_by / group_by: weights_vector: {text!r} has negative values; a weighted median needs "
                          f"weights >= 0")
+    return in_browser
+
+
+class _MenuEvents(list):
+    """The events of a parameter that holds the expressions of a menu's entries: each event is given to the menu, and gets
+    the expression of the chosen entry as its value."""
+    def __init__(self, menu, expressions):
+        super().__init__()
+        self.menu, self.expressions = menu, expressions
+
+    def append(self, event):
+        super().append(event)
+        from bokeh.models import CustomJS
+        attribute, callback = event
+        self.menu.setdefault("subscribed_events", []).append([attribute, CustomJS(
+            args={**callback.args, "entries_of_menu": self.expressions},
+            code="const chosen = entries_of_menu.find(e => e[0] === String(this.value ?? 'None'));\n"
+                 "if (chosen != null) (function() {" + callback.code + "\n}).call({value: chosen[1]})")])
+
+
+def _readSelection(cdsDict, paramDict, table, text, key, median):
+    """v0.2: the text of a selection or a weight, read and checked. A parameter with options as a condition, or as the whole
+    weight, is a menu: each option is treated as an entry of the list (None, "a & b", "not a"); a second parameter holds
+    the options' expressions. Returns (the expression, what the profile must check in the browser: [[part, name for the
+    message, menu or None, option or None]], the menu that is the whole weight or None)."""
+    second = {name: f"{name}_as_{'condition' if key == 'selection_vector' else 'weight'}" for name, p in paramDict.items()
+              if p.get("options") is not None and not isinstance(p.get("value"), list)}
+    expression, parts = _rowExpression(text, key, second)
+    check = [[p, text, None, None] for p in _checkRows(cdsDict, table, expression, [p for p, menu in parts if menu is None],
+                                                       text, key, median)]
+    menus = list(dict.fromkeys(menu for _, menu in parts if menu is not None))
+    for menu in menus:
+        expressions = []
+        for option in paramDict[menu]["options"]:
+            if _isNone(option):
+                expressions.append([str(option), "1"])
+                continue
+            made, of_option = _rowExpression(str(option), key)
+            check += [[p, str(option), menu, str(option)] for p in
+                      _checkRows(cdsDict, table, made, [p for p, _ in of_option], str(option), key, median)]
+            expressions.append([str(option), made])
+        if second[menu] not in paramDict:
+            now = dict(expressions).get(str(paramDict[menu]["value"]))
+            if now is None:
+                raise ValueError(f"facet_by / group_by: {key}: the value {paramDict[menu]['value']!r} of the parameter {menu!r} "
+                                 f"is not one of its options {paramDict[menu]['options']}")
+            paramDict[second[menu]] = {"name": second[menu], "value": now, "options": list(dict.fromkeys(e for _, e in expressions)),
+                                       "subscribed_events": _MenuEvents(paramDict[menu], expressions)}
+    return expression, check, menus[0] if expression in second.values() else None
+
+
+def _isNone(value):
+    """An entry that means all rows, or no weight."""
+    return value is None or (isinstance(value, str) and value.strip().lower() == "none")
 
 
 def _profileOfSeries(cdsDict, paramDict, source, wanted, grid):
@@ -1580,13 +1709,17 @@ def _profileOfSeries(cdsDict, paramDict, source, wanted, grid):
                          f"with selection_vector or weights_vector write the weights into weights_vector")
     own_kind = (hist.get("series_kind") or {}).get(str(own), "weighted")
     median = bool(hist.get("quantiles"))
-    series, kinds = {}, {}
+    series, kinds, conditions, unweighted, read = {}, {}, [], [], {}
+
     for selection, weight in wanted:
-        factors = []
+        factors, check, menu = [], [], None
         for text, key in ((selection, "selection_vector"), (weight, "weights_vector")):
             if text is not None:
-                factors.append(_rowExpression(text, key))
-                _checkRows(cdsDict, hist.get("source"), factors[-1], key, median)
+                if (text, key) not in read:
+                    read[(text, key)] = _readSelection(cdsDict, paramDict, hist.get("source"), text, key, median)
+                expression, of_text, menu = read[(text, key)]
+                factors.append(expression)
+                check += of_text
         if not factors:
             series[(selection, weight)] = own
         else:
@@ -1594,8 +1727,12 @@ def _profileOfSeries(cdsDict, paramDict, source, wanted, grid):
             # 1 or 1.0, so that one column as a selection and as a weight are two series, each with its own statistics
             series[(selection, weight)] = "*".join(["1" if weight is None else "1.0"] +
                                                    [f"({f})" for f in factors + ([own] if own is not None else [])])
-        kinds[str(series[(selection, weight)])] = "weighted" if weight is not None or (
-            own is not None and own_kind == "weighted") else "unweighted"
+        text = str(series[(selection, weight)])
+        kinds[text] = "weighted" if weight is not None or (own is not None and own_kind == "weighted") else "unweighted"
+        conditions += [[text] + c for c in check]
+        if weight is not None and menu is not None and not (own is not None and own_kind == "weighted"):
+            # the menu's entry "None": the statistics without a weight
+            unweighted.append([text, menu, [str(o) for o in paramDict[menu]["options"] if _isNone(o)]])
     values = list(dict.fromkeys(series.values()))
     # names that an expression can hold: the profile's columns are found by them
     name = re.sub(r"\W", "_", f"{hist['name']}_of_{grid}", flags=re.ASCII)
@@ -1612,7 +1749,8 @@ def _profileOfSeries(cdsDict, paramDict, source, wanted, grid):
     cdsDict[name] = copied
     cdsDict[f"{name}_{projection['axis']}"] = {
         **{k: v for k, v in projection.items() if k not in leave}, "name": f"{name}_{projection['axis']}", "source": name,
-        "weights": parameter, "statistics": statistics, "series_kind": series_kind, "quantile_method": method}
+        "weights": parameter, "statistics": statistics, "series_kind": series_kind, "quantile_method": method,
+        "conditions": conditions, "unweighted_entries": unweighted}
     return f"{name}_{projection['axis']}", {k: str(v) for k, v in series.items()}
 
 
@@ -2028,7 +2166,7 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
       it is named by curve_labels (by default what differs: the Y variable, the selection, the weight) and shown by
       curve_shown; the groups keep the colour, several Y take the line style, several selections or weights the marker.
     Returns the grid (GridBox) and the memoized columns."""
-    from bokeh.models import LegendItem, TeeHead, Whisker
+    from bokeh.models import LegendItem, Whisker
     desc = checkFacetGridEntry(variables, entry, cdsDict, paramDict)
     style, structure = desc["style"], desc["structure"]
     source, x_name, y_name = desc["source"], desc["x"], desc["y"]
@@ -2042,6 +2180,31 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
     name = entry.get("name", f"grid_{source}")
     error = desc["error"]
 
+    profiles = []                            # v0.2: those whose selections are checked in the browser
+
+    def checkInBrowser(of):
+        """The columns that must hold a condition, and the menus' chosen entries, are given to the profile."""
+        nonlocal memoized_columns
+        conditions, unweighted = of.get("conditions") or [], of.get("unweighted_entries") or []
+        profile = getOrMakeCdsOrig(cdsDict, paramDict, of["name"])
+        if not (conditions or unweighted) or profile.conditions or profile.unweighted_entries:
+            return
+        table = cdsDict[of["source"]].get("source")
+        # a parameter alone is no column: 1 * the parameter is one
+        texts = [f"1*({c[1]})" if c[1] in paramDict else c[1] for c in conditions]
+        columns, _, memoized_columns, used = getOrMakeColumns(texts, [table] * len(texts), cdsDict, paramDict, jsFunctionDict,
+                                                              memoized_columns, aliasDict, cdsFullGetter=getOrMakeCdsFull)
+        sources.update(used)
+        profile.conditions = [[c[0], column["name"]] + c[2:] for c, column in zip(conditions, columns or [])]
+        profile.unweighted_entries = unweighted
+        menus = list(dict.fromkeys([c[3] for c in conditions if c[3] is not None] + [u[1] for u in unweighted]))
+        profile.chosen = [[m, str(paramDict[m]["value"])] for m in menus]
+        for m in menus:                      # before the events that calculate the menu's column
+            paramDict[m]["subscribed_events"].insert(0, ["value", CustomJS(args={"profile": profile, "menu": m}, code="""
+                profile.chosen = profile.chosen.map(c => c[0] === menu ? [menu, String(this.value ?? "None")] : c)""")])
+        if conditions:
+            profiles.append(profile)
+
     def prepared(one):
         """The rows of one profile that the grid draws, and the names of its columns: {"rows", "x", "y", "ends" (of the
         error bars, or None), "facets", "groups"}; `one` is the description of a grid with one Y."""
@@ -2054,6 +2217,7 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
                                                         jsFunctionDict, memoized_columns, aliasDict,
                                                         cdsFullGetter=getOrMakeCdsFull)
         sources.update(used)
+        checkInBrowser(cdsDict[source])
         filter_name = None
         # PHASE_5_6 group B: min_entries is a condition on the rows of each bin, joined to the entry's own filter with a
         # logical 'and': the bitwise '&' would lose a filter with an even number (2 & true is 0)
@@ -2168,7 +2332,8 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
         fig = figure(width=width, height=height, tools=entry["tools"], x_axis_type=entry["x_axis_type"],
                      y_axis_type=entry["y_axis_type"], sizing_mode="stretch_width", name=f"{name}[{r},{c}]")
         if structure:                        # the automatic Y range follows the shown groups and curves
-            fig.y_range.only_visible = True
+            # v0.2: without a shown curve the range is that of all curves, so that the axis has numbers
+            fig.y_range.only_visible = bool(desc["shown_groups"]) and bool(desc["shown_curves"])
         cell_bins = [c] if len(facet_axes) == 1 else [r, c] if facet_axes else []
         cell_sources, cell_columns = [], []
         for k, gb in enumerate(group_bins):
@@ -2207,11 +2372,16 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
                         paramDict[size_name]["subscribed_events"].append(["value", drawn[-1].glyph, "size"])
                 if error_ends is not None:
                     # the bar from y - error to y + error at each point of the line, with dfdraw's caps
+                    # v0.2: no cap where the bar ends inside the marker
+                    caps = [MarkerTeeHead(size=cap_px, line_color=colour, line_width=line_px,
+                                          marker_size=size if marked or scatter else 0) for _ in range(2)]
+                    if size_name is not None and (marked or scatter):
+                        for cap in caps:
+                            paramDict[size_name]["subscribed_events"].append(["value", cap, "marker_size"])
                     bars = Whisker(source=line_rows, base=x_name, lower=error_ends[0], upper=error_ends[1],
                                    dimension="height", line_color=colour, line_width=line_px, name=f"{line_name}/errors",
                                    visible=shown,
-                                   lower_head=TeeHead(size=cap_px, line_color=colour, line_width=line_px),
-                                   upper_head=TeeHead(size=cap_px, line_color=colour, line_width=line_px))
+                                   lower_head=caps[0], upper_head=caps[1])
                     fig.add_layout(bars)
                     drawn.append(bars)
                     # group B v0.2 (review summary 3.2): the cell's automatic Y range (DataRange1d) counts glyphs, not
@@ -2226,7 +2396,7 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
                 cell_sources.append(line_rows)
                 cell_columns.append(y_name)
         if structure:
-            _noDataText(fig, cell_sources, cell_columns)
+            _noDataText(fig, cell_sources, cell_columns, profiles)
         figures[(r, c)] = fig
     # the grid's legend: group k by a stand-in line of its colour, then curve v by one of its dash (section 4.4);
     # drawn by renderers without rows, so that it stays the same whatever is shown or selected
@@ -2361,9 +2531,21 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
     for key, part in (("group_shown", "group"), ("curve_shown", "curve")):
         if entry.get(key) is not None:
             paramDict[entry[key]]["subscribed_events"].append(["value", CustomJS(
-                args={"renderers": renderers, "part": part}, code="""
+                args={"renderers": renderers, "part": part, "figures": [figures[c] for c in cells] if structure else []}, code="""
         // PHASE_5_3 stage 2: show the lines of the shown groups and curves; nothing else changes
         const shown = new Set(this.value.map(String))
+        // PHASE_5_6 delivery 2 v0.2: without a shown curve the Y axis keeps its last range: that of the curves that were
+        // shown before; else it follows the shown curves
+        const before = renderers.filter(r => r.visible)
+        const any = renderers.some(r => {
+            const t = Object.assign({}, r.tags[0])
+            t[part + "_on"] = shown.has(t[part])
+            return (t.group_on ?? true) && (t.curve_on ?? true)
+        })
+        for (const range of new Set(figures.map(f => f.y_range))) {
+            if (range.only_visible === undefined || (!any && before.length === 0)) continue
+            range.setv({renderers: any ? [] : before.filter(r => r.glyph != null), only_visible: any}, {silent: true})
+        }
         for (const r of renderers) {
             const t = Object.assign({}, r.tags[0])
             t[part + "_on"] = shown.has(t[part])

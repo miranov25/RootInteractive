@@ -37,18 +37,7 @@ from .test_headless_node_aliases import _build, _complete, _num, _run, _same, re
 
 FEATURE = pytest.mark.feature("DISPLAY.nd_grid_drawing")
 DSL = pytest.mark.feature("DSL.server_client_parity")
-KNOWN_WRONG = {                           # the code commit empties it; the numbers are those of the review summary
-    "test_t4_columns_of_one_and_zero_are_conditions": "columns of 1.0 and 0.0 are refused in 'and', 'or' (6)",
-    "test_t4_in_and_not_in": "refused (7)",
-    "test_t4_what_cannot_be_a_selection_is_named": "refused without the reason, or drawn (5, 7)",
-    "test_t5_each_entry_of_a_menu_is_an_entry_of_the_list": "the menu's entries must be columns (8)",
-    "test_t5_a_menu_of_weights_with_none": "the menu's entries must be columns (8)",
-    "test_t6_a_browser_column_that_is_not_a_condition_is_not_drawn": "drawn as 'not 0' without a message (5)",
-    "test_t6_the_cells_name_what_is_not_a_condition": "drawn as 'not 0' without a message (5)",
-    "test_t7_a_short_error_bar_does_not_change_the_marker": "the caps stick out at the marker's corners (10)",
-    "test_t7_the_axes_stay_when_no_curve_is_shown": "the axis has no range (11)",
-    "test_t7_the_legend_shows_the_dashes": "the line is too short (12)",
-}
+KNOWN_WRONG = {}                          # the code commit empties it
 
 
 def _known(f):

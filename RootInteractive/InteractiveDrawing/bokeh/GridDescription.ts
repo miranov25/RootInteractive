@@ -18,7 +18,14 @@ import * as p from "core/properties"
 const PT = 4 / 3                     // 1 pt = 4/3 CSS px
 const LINE = 1.25                    // the height of a text line in fonts
 const EDGE = 5, BETWEEN_TEXTS = 3, TO_LEGEND = 6, TO_PLOT = 4, BESIDE = 14       // dfdraw's distances in pt
-const SYMBOL = 2, SYMBOL_GAP = 0.5, COLUMN_GAP = 1.5      // a legend entry in fonts: symbol, gap to its text, next column
+const SYMBOL = 2, DASHED_SYMBOL = 4, SYMBOL_GAP = 0.5, COLUMN_GAP = 1.5      // a legend entry in fonts: symbol, gap to its text, next column
+
+// the length of a legend's symbols in px. v0.2: longer where a line is dashed, so that the pattern is seen twice beside the
+// marker (the longest one, dash-dot, has 21 px)
+export function symbolLength(entries: {dash: string | number[]}[], px: number): number {
+  const dashed = entries.some((e) => e.dash as any !== "none" && (Array.isArray(e.dash) ? e.dash.length > 0 : e.dash !== "solid"))
+  return dashed ? Math.max(DASHED_SYMBOL * px, 42) : SYMBOL * px
+}
 const FONT = "Helvetica, Arial, sans-serif"
 
 export type TextSpec = {role: string, text: string, fontsize: number, min_fontsize: number, max_rows: number | null,
@@ -106,7 +113,7 @@ function fitLegends(legends: LegendSpec[], factor: number, width: number, measur
     fits = true
     elements = legends.map((g) => {
       const n = g.entries.length, gap = COLUMN_GAP * px
-      const column = (SYMBOL + SYMBOL_GAP) * px + Math.max(...g.entries.map((e) => measure(e.label, px, false)))
+      const column = symbolLength(g.entries, px) + SYMBOL_GAP * px + Math.max(...g.entries.map((e) => measure(e.label, px, false)))
       let ncol = g.ncol != null ? Math.min(g.ncol, n)
                                 : Math.max(1, Math.min(n, Math.floor((width + gap) / (column + gap) + 1e-9)))
       const rows = Math.ceil(n / ncol)
@@ -319,17 +326,17 @@ export class GridDescriptionView extends DivView {
     const grid = box("ri-entries", {display: "inline-grid", "grid-template-columns": `repeat(${e.ncol}, max-content)`,
                                     "column-gap": `${COLUMN_GAP * px}px`, "text-align": "left", "font-size": `${px}px`,
                                     "vertical-align": "top"})
-    const radius = Math.min(this.model.marker_size, height) / 2
+    const radius = Math.min(this.model.marker_size, height) / 2, length = symbolLength(g.entries, px)
     for (const entry of g.entries) {
       const item = box("ri-entry", {display: "flex", "align-items": "center", height: `${height}px`, "white-space": "nowrap",
                                     "font-size": `${px}px`})
-      const picture = svg("svg", {width: SYMBOL * px, height, viewBox: `${-SYMBOL * px / 2} ${-height / 2} ${SYMBOL * px} ${height}`})
+      const picture = svg("svg", {width: length, height, viewBox: `${-length / 2} ${-height / 2} ${length} ${height}`})
       picture.style.marginRight = `${SYMBOL_GAP * px}px`
       picture.style.flex = "none"
       picture.style.overflow = "visible"
       const dash = Array.isArray(entry.dash) ? entry.dash.join(" ") : DASHES[entry.dash] ?? ""
       if (!(entry.dash as any === "none")) {
-        picture.appendChild(svg("line", {x1: -SYMBOL * px / 2, x2: SYMBOL * px / 2, y1: 0, y2: 0, stroke: entry.color,
+        picture.appendChild(svg("line", {x1: -length / 2, x2: length / 2, y1: 0, y2: 0, stroke: entry.color,
                                          "stroke-width": 2, "stroke-dasharray": dash}))
       }
       if (entry.marker != null) {

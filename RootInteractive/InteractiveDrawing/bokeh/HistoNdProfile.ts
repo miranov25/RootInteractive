@@ -111,6 +111,9 @@ export namespace HistoNdProfile {
     quantile_method: p.Property<string | {[key: string]: string}>
     statistics: p.Property<string>
     series_kind: p.Property<{[key: string]: string} | null>
+    conditions: p.Property<any[]>
+    unweighted_entries: p.Property<any[]>
+    chosen: p.Property<any[]>
   }
 }
 
@@ -129,7 +132,7 @@ export class HistoNdProfile extends ColumnarDataSource {
 
   static {
 
-    this.define<HistoNdProfile.Props>(({Ref, Array, Number, Int, Boolean, String, Nullable, Or, Dict})=>({
+    this.define<HistoNdProfile.Props>(({Any, Ref, Array, Number, Int, Boolean, String, Nullable, Or, Dict})=>({
       source:  [Ref(Model)],
       axis_idx: [Int, 0],
       quantiles: [Array(Number), []], // This is the list of all quantiles to compute, length is NOT equal to CDS length
@@ -146,7 +149,14 @@ export class HistoNdProfile extends ColumnarDataSource {
       statistics: [String, "classic"],
       // the kind of each weight series, {series: "unweighted" | "weighted"}; not listed: "unweighted" without a weight,
       // "weighted" with one
-      series_kind: [Nullable(Dict(String)), null]
+      series_kind: [Nullable(Dict(String)), null],
+      // PHASE_5_6 delivery 2 v0.2, the grid's selections and weights: the columns that must hold a condition, checked at
+      // each calculation, [[series, column, the selection's name, menu or null, entry of the menu or null], ...]; the
+      // entries of a menu of weights that mean "no weight", [[series, menu, [entry, ...]], ...]; and the chosen entry of
+      // each menu, [[menu, entry], ...]
+      conditions: [Array(Any), []],
+      unweighted_entries: [Array(Any), []],
+      chosen: [Array(Any), []]
     }))
   }
 
@@ -171,7 +181,34 @@ export class HistoNdProfile extends ColumnarDataSource {
     })
   }
 
+  // the names of the selections that are not a condition, of the last calculation
+  not_conditions: string[] = []
+
+  private _is_chosen(menu: string, entries: string[]): boolean {
+    return this.chosen.some(([m, entry]: any[]) => m === menu && entries.includes(entry))
+  }
+
+  // PHASE_5_6 delivery 2 v0.2: whether a selection of this series holds something else than true, false, 1, 0 or a missing
+  // value; its curve is then not drawn, and its name is kept for the cells
+  private _is_refused(series: string): boolean {
+    let refused = false
+    for(const [of_series, column, name, menu, entry] of this.conditions){
+      if(of_series !== series || (menu != null && !this._is_chosen(menu, [entry]))) continue
+      const values = this.source.source.get_column(column) as ArrayLike<any>
+      let ok = true
+      for(let i = 0; ok && i < values.length; i++){
+        const v = values[i]
+        ok = v === 1 || v === 0 || v === true || v === false || v == null || v !== v
+      }
+      if(ok) continue
+      refused = true
+      if(!this.not_conditions.includes(name)) this.not_conditions.push(name)
+    }
+    return refused
+  }
+
   update(): void {
+        this.not_conditions = []
         const {source, axis_idx, unbinned, quantiles, sum_range, weights} = this
         // PHASE_5_3 stage 2, focused review C2 (the Architect's decision of 2026-12-06: option a): dfdraw's statistics
         // read the rows of a cell, so they need the unbinned projections; a profile switched to binned by JavaScript
@@ -269,9 +306,14 @@ export class HistoNdProfile extends ColumnarDataSource {
           const sorted_weights = unbinned && current_weights != null? source.sorted_column_orig(current_weights) : null
           // PHASE_5_3 stage 2: this series' kind and median rule
           const series_key = current_weights == null || current_weights === "None" ? "None" : current_weights
-          const kind = dict_get(this.series_kind, series_key) ?? (series_key === "None" ? "unweighted" : "weighted")
+          const no_weight = this.unweighted_entries.some(([s, menu, entries]: any[]) => s === series_key && this._is_chosen(menu, entries))
+          const kind = no_weight ? "unweighted" :
+            dict_get(this.series_kind, series_key) ?? (series_key === "None" ? "unweighted" : "weighted")
           const qm: any = this.quantile_method
-          const given: string = typeof qm === "string" ? qm : (dict_get(qm, series_key) ?? "subbin")
+          const of_series: string = typeof qm === "string" ? qm : (dict_get(qm, series_key) ?? "subbin")
+          const given: string = no_weight && of_series === "inverted_cdf" ? "linear" : of_series
+          const refused = this._is_refused(series_key)
+          if(refused && sorted_weights != null) sorted_weights.fill(0)
           // with dfdraw's statistics the median is exact (review R3: Python refuses "subbin" with dfdraw; a model made
           // without Python, whose default is "subbin", gets the kind's rule: numpy's "linear" or "inverted_cdf")
           const rule: string = dfdraw && given === "subbin" ? (kind === "unweighted" ? "linear" : "inverted_cdf") : given
@@ -279,7 +321,7 @@ export class HistoNdProfile extends ColumnarDataSource {
           let entries_total = 0
           const offset: number = cdf_column.length
 
-          const bin_count = source.histogram(current_weights) as number[]
+          const bin_count = refused ? Array(nbins_total).fill(0) : source.histogram(current_weights) as number[]
   
           for(let x = 0; x < nbins_total; x += stride_high){
             for(let z = 0; z < stride_low; z ++){
@@ -595,7 +637,8 @@ export class HistoNdProfile extends ColumnarDataSource {
     const weights_array = Array.isArray(weights) ? weights : [weights]
     for(const current_weights of weights_array){
       // the rows of a cell are the rows of its bins, binned or unbinned: one pass over the selected rows
-      const [count, w2] = source.histogram_count_w2(current_weights === "None" ? null : current_weights)
+      const [count, w2] = this._is_refused(current_weights ?? "None") ? [Array(nbins_total).fill(0), Array(nbins_total).fill(0)] :
+        source.histogram_count_w2(current_weights === "None" ? null : current_weights)
       for(let x = 0; x < nbins_total; x += stride_high){
         for(let z = 0; z < stride_low; z++){
           let rows = 0
