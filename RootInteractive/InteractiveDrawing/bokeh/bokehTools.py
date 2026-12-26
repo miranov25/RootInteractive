@@ -8,7 +8,7 @@ from bokeh.models.widgets.markups import Div
 from bokeh.models.plots import Plot
 from bokeh.transform import factor_mark, factor_cmap
 from RootInteractive.InteractiveDrawing.bokeh.ConcatenatedString import ConcatenatedString
-from RootInteractive.InteractiveDrawing.bokeh.compileVarName import getOrMakeColumns
+from RootInteractive.InteractiveDrawing.bokeh.compileVarName import getOrMakeColumns, math_functions
 from RootInteractive.Tools.pandaTools import initMetadata
 from bokeh.models.layouts import TabPanel, GridBox
 from bokeh.models import Legend
@@ -60,6 +60,10 @@ import re
 import math
 import numbers
 import ast
+import io
+import itertools
+import tokenize
+import bokeh.colors.named
 from RootInteractive.InteractiveDrawing.bokeh.compileVarName import ColumnEvaluator
 from bokeh.palettes import all_palettes
 from RootInteractive.InteractiveDrawing.bokeh.palette import kBird256
@@ -660,8 +664,9 @@ def _legendInside(fig, legend, options, plot_height):
     """PHASE_5_6 group C: a legend inside a cell by dfdraw's rule for legends inside (specification v0.8, section 2): one
     column first, more only when there are more entries than max_rows (or ncol, when given); not higher than
     max_height_fraction of the plot area, its heading included, else the font gets smaller, 1 pt at a time down to
-    min_fontsize, the heading's by the same factor; there it stays complete, with a warning. On a page fitted to the
-    window FitGrid calculates it again, there with the width of the plots too."""
+    min_fontsize, the heading's by the same factor; there it stays complete and inside, with a Python warning. Only on a page
+    fitted to the window (page_layout) FitGrid calculates it again, with the width of the plots too, and one legend stands
+    above the cells where it does not fit."""
     ncol, rows = _insideRows(len(legend.items), options)
     n = len(legend.items)
     title = None if options["title"] is NOT_GIVEN else options["title"]
@@ -1076,8 +1081,11 @@ GRID_ENTRY_KEYS = FACET_ENTRY_KEYS + ("source", "name", "filter", "facetGrid", "
                                       "title", "selection", "auto_title", "legend",
                                       # dfdraw's distances between the plots and margins around them
                                       "subplot_spacing", "figure_margins")
-# PHASE_5_6 delivery 2, several Y: the names of the curves, and what tells them apart (dfdraw's parameter vector_style)
+# PHASE_5_6 delivery 2, several curves in one plot: their names, and what tells them apart (dfdraw's vector_style)
 SEVERAL_Y_KEYS = ("curve_labels", "vector_style")
+# several selections and several weights, with dfdraw's parameter names
+VECTOR_KEYS = ("selection_vector", "weights_vector", "vector_compose", "selection_labels", "weights_labels")
+VECTOR_COMPOSE = ("inner", "outer")
 # any of these builds the grid by dfdraw's common rule (room only for what is present); without them it is built as before
 GRID_STRUCTURE_KEYS = GRID_ENTRY_KEYS[GRID_ENTRY_KEYS.index("ncols"):]
 # PHASE_5_6 group B: "scatter+line", dfdraw's profile: per group a marker joined by a line (and error bars when asked)
@@ -1248,7 +1256,7 @@ def _gridTexts(entry, style, facets, groups, old):
                          for k in ("min_fontsize", "max_rows", "max_chars")}})
     given = entry.get("legend")
     if given is not None and not groups:
-        raise ValueError("facet_by / group_by: legend is used with group_by or several Y; without them there is one curve per cell")
+        raise ValueError("facet_by / group_by: legend is used with group_by or several curves; here is one curve per cell")
     if given is not None and not isinstance(given, dict) and (isinstance(given, (int, float)) and not isinstance(given, bool)
                                                               or not isinstance(given, (str, bool))
                                                               or given not in LEGEND_SHORTCUTS):
@@ -1316,9 +1324,9 @@ def _gridStructure(entry, facets, style=None):
     style = style or {}
     given = [k for k in GRID_STRUCTURE_KEYS if entry.get(k) is not None] + [k for k in LAYOUT_KEYS if k in style]
     # a page fitted to the window (page_layout) builds every grid by the common rule
-    # and so does every grid with several Y (PHASE_5_6 delivery 2)
+    # and so does every grid with several Y, selections or weights (PHASE_5_6 delivery 2)
     if not given and facets and entry.get("group_by") is not None and entry.get("page_layout") is None \
-            and not entry.get("curve_labels"):
+            and not entry.get("_curves"):
         return {}
     old = entry.get("facetGrid") or {}
     out = {"compact": True, **_gridTexts(entry, style, facets, entry.get("group_by") or entry.get("curve_labels"), old)}
@@ -1392,7 +1400,7 @@ def curvesLabel(names):
     names = list(dict.fromkeys(names))
     if len(names) == 1:
         return names[0]
-    prefix = os.path.commonprefix(names)
+    prefix = os.path.commonprefix(names).split("\n")[0]       # names of several lines: what their first lines share
     if len(prefix) >= 2:
         return f"{prefix}*"
     joined = ", ".join(names)
@@ -1401,58 +1409,225 @@ def curvesLabel(names):
     return f"[{joined}]"
 
 
-def _curveLook(entry, own, style, n, groups, vtype):
-    """PHASE_5_6 delivery 2: what tells n curves (several Y) apart: {"style", "colors", "markers", "dashes"}, each a list
-    of n or None. The groups keep the colour (the Architect, 2026-12-26); dfdraw's rule: without groups the curves take
-    the colour, with groups the line style. RootInteractive's default with groups is the marker and the line style
-    together, as dfdraw draws a second grouping variable, so the curves differ also where lines are short or hidden.
-    vector_style (in the call) before channels.default.vector (in the style) before the rule."""
-    look = entry.get("vector_style")
-    name = "vector_style"
+def _curveLook(entry, own, style, curves, labels, groups, vtype):
+    """PHASE_5_6 delivery 2: what tells the curves of one plot apart: {"colors", "markers", "dashes"}, each a list with
+    one value per curve, or None. `curves`: per curve its numbers (Y, selection, weight), 0 for the first different one.
+    - With groups the colour is the groups' (the Architect, 2026-12-26: the convention of the proposal
+      "Ranges&Facetting", chapter 5): several Y are told apart by the line style, several selections or weights by the
+      marker, one for each different pair (selection, weight). Where only lines, or only markers, are drawn, that one
+      tells all curves apart.
+    - Without groups each curve has its own colour (dfdraw's rule). When two or more of Y, selection and weight differ,
+      the line style also shows the first of them and the marker the others, as far as the cycles reach.
+    - vector_style (in the call), else channels.default.vector (in the style), names what tells all curves apart instead.
+    Two curves that would look alike are refused by name: the looks are compared, not only the lengths of the cycles."""
+    look, name = entry.get("vector_style"), "vector_style"
     if look is None:
         look, name = styleValue("channels.default.vector", NOT_GIVEN, style), "channels.default.vector"
     possible = {"line": ("color", "linestyle"), "scatter": ("color", "marker")}.get(vtype or "line", VECTOR_STYLES)
-    if look is None:
-        look = "color" if not groups else possible[-1]
-    if look not in VECTOR_STYLES:
+    if look is not None and look not in VECTOR_STYLES:
         raise ValueError(f"facet_by / group_by: {name} {look!r}; one of {list(VECTOR_STYLES)}")
-    if look not in possible:
+    if look is not None and look not in possible:
         raise ValueError(f"facet_by / group_by: {name} {look!r} is not visible with visualization_type {vtype or 'line'!r}; "
                          f"one of {list(possible)}")
     if look == "color" and groups:
         raise ValueError(f"facet_by / group_by: {name} 'color': the colour belongs to the groups (group_by); one of "
                          f"{[v for v in possible if v != 'color']}")
-    out = {"style": look, "colors": None, "markers": None, "dashes": None}
-    room = {}
-    if look == "color":
-        out["colors"] = paletteColors(style["colors.palette"] if "colors.palette" in style else
-                                      styleValue("colors.palette"))
-        room["colours"] = len(out["colors"])
-    if "marker" in look:
-        if own.get("group_markers") is not None:
-            raise ValueError(f"facet_by / group_by: group_markers and {name} {look!r}: the marker tells the several Y apart; "
-                             f"with vector_style 'linestyle' it belongs to the groups")
-        out["markers"] = [bokehMarker(m) for m in styleValue("channels.cycles.marker", NOT_GIVEN, style)]
-        room["markers"] = len(out["markers"])
-    if "linestyle" in look:
-        out["dashes"] = [lineDash(code, styleValue("lines.linewidth", NOT_GIVEN, style))
-                         for code in styleValue("channels.cycles.linestyle", NOT_GIVEN, style)]
-        room["line styles"] = len(out["dashes"])
-    if n > max(room.values()):
-        raise ValueError(f"facet_by / group_by: {n} Y in one grid; {name} {look!r} has {room}, and no two of them may look "
-                         f"alike")
-    for key in ("colors", "markers", "dashes"):
-        if out[key] is not None:
-            out[key] = [out[key][v % len(out[key])] for v in range(n)]
+    n = len(curves)
+    each = list(range(n))
+    cycles = {"colors": lambda: paletteColors(style["colors.palette"] if "colors.palette" in style else
+                                              styleValue("colors.palette")),
+              "markers": lambda: [bokehMarker(m) for m in styleValue("channels.cycles.marker", NOT_GIVEN, style)],
+              "dashes": lambda: [lineDash(code, styleValue("lines.linewidth", NOT_GIVEN, style))
+                                 for code in styleValue("channels.cycles.linestyle", NOT_GIVEN, style)]}
+    differ = [i for i in range(3) if len({c[i] for c in curves}) > 1]            # which of Y, selection, weight
+
+    def number(parts):
+        """Per curve the number of its different combination of these parts, in the order of the curves."""
+        keys = [tuple(c[i] for i in parts) for c in curves]
+        return [list(dict.fromkeys(keys)).index(k) for k in keys]
+
+    use, spare = {}, {}                      # the look -> each curve's place in its cycle; spare: shown once more
+    if look is not None:
+        use = {part: each for part, word in (("colors", "color"), ("markers", "marker"), ("dashes", "linestyle"))
+               if word in look}
+    elif not groups:
+        use = {"colors": each}
+        if len(differ) > 1:
+            spare = {part: number(parts) for part, parts in (("dashes", differ[:1]), ("markers", differ[1:]))
+                     if {"dashes": "linestyle", "markers": "marker"}[part] in possible}
+    elif vtype == "scatter+line":
+        use = {**({"dashes": number([0])} if 0 in differ else {}),
+               **({"markers": number([1, 2])} if {1, 2} & set(differ) else {})}
+    elif n > 1:
+        use = {"markers" if vtype == "scatter" else "dashes": each}
+    if "markers" in use and own.get("group_markers") is not None:
+        raise ValueError("facet_by / group_by: group_markers: the marker tells the curves apart here; with vector_style "
+                         "'linestyle' it belongs to the groups")
+    out = {"colors": None, "markers": None, "dashes": None}
+    words = {"colors": "colours", "markers": "markers", "dashes": "line styles"}
+    # with marker and line style together, one of them may repeat as long as no pair does
+    together = look == "marker+linestyle"
+    for part, places in use.items():
+        cycle = cycles[part]()
+        if max(places) >= len(cycle) and not together:
+            raise ValueError(f"facet_by / group_by: {n} curves in one plot need {max(places) + 1} {words[part]}; the style "
+                             f"has {len(cycle)}, and no two curves may look alike. vector_style names another look: "
+                             f"{[v for v in possible if v != 'color' or not groups]}. The curves: {labels}")
+        out[part] = [cycle[p % len(cycle)] for p in places]
+    for part, places in spare.items():
+        cycle = cycles[part]()
+        if max(places) < len(cycle):
+            out[part] = [cycle[p] for p in places]
+    def seen(part, value):
+        """What the eye sees of a value: two names of one colour are the same."""
+        named = getattr(bokeh.colors.named, value.lower(), None) if part == "colors" else None
+        return str(value).lower() if named is None else named.to_hex().lower()
+
+    looks = {}
+    for v in range(n):
+        this = tuple(seen(part, out[part][v]) if out[part] else None for part in out)
+        if this in looks:
+            raise ValueError(f"facet_by / group_by: the curves {labels[looks[this]]!r} and {labels[v]!r} would look alike ("
+                             + ", ".join(f"{words[p]}: {out[p][v]}" for p in out if out[p])
+                             + "); give the style different values")
+        looks[this] = v
     return out
 
 
-def _checkSeveralY(variables, entry, cdsDict, paramDict):
-    """PHASE_5_6 delivery 2: a grid entry with several Y. `source` and Y are lists of one length, or one of them is a
-    single value used for all: curve v is the column Y[v] of the profile source[v] (dfdraw's pairs in the order of the
-    list). Each Y has its own histogram, so a row that misses one Y still counts for the others. Each profile is checked as
-    a grid of its own; then X, the facets and the groups must be the same. Returns the grid's description, as
-    checkFacetGridEntry, with "curves": one description per Y."""
+def _rowExpression(text, key):
+    """PHASE_5_6 delivery 2: a selection or a weight as dfdraw writes it (pandas' query: "a > 1 and b < 2", "a > 1 & b < 2",
+    "not a", "0 < a < 1") as the expression RootInteractive calculates for each row, in Python or in the browser: "&",
+    "and", "|", "or" join conditions with pandas' order (after the comparisons)."""
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError(f"facet_by / group_by: {key}: {text!r}; each value is a column, an alias or an expression, or None")
+    try:
+        words = [(tokenize.NAME, {"&": "and", "|": "or"}[t.string]) if t.string in ("&", "|") else (t.type, t.string)
+                 for t in tokenize.generate_tokens(io.StringIO(text.strip()).readline)]
+        tree = ast.parse(tokenize.untokenize(words).strip(), mode="eval")
+    except (SyntaxError, tokenize.TokenError) as err:
+        raise ValueError(f"facet_by / group_by: {key}: {text!r} is not an expression ({err})") from None
+
+    class Conditions(ast.NodeTransformer):
+        def visit_BoolOp(self, node):
+            values = [self.visit(v) for v in node.values]
+            out = values[0]
+            for v in values[1:]:
+                out = ast.BinOp(left=out, op=ast.BitAnd() if isinstance(node.op, ast.And) else ast.BitOr(), right=v)
+            return out
+
+        def visit_UnaryOp(self, node):
+            if isinstance(node.op, (ast.Not, ast.Invert)):        # 1 - condition: the same in Python and in the browser
+                return ast.BinOp(left=ast.Constant(1), op=ast.Sub(), right=self.visit(node.operand))
+            return self.generic_visit(node)
+
+        def visit_Compare(self, node):
+            parts = [self.visit(v) for v in [node.left] + node.comparators]
+            pairs = [ast.Compare(left=a, ops=[op], comparators=[b]) for a, op, b in zip(parts, node.ops, parts[1:])]
+            out = pairs[0]
+            for p in pairs[1:]:
+                out = ast.BinOp(left=out, op=ast.BitAnd(), right=p)
+            return out
+
+    return ast.unparse(Conditions().visit(tree))
+
+
+def _vectorOf(entry, key):
+    """selection_vector or weights_vector as a list of texts or None (all rows, no weight); not given: [None]."""
+    value = entry.get(key)
+    if value is None:
+        return [None]
+    value = list(value) if isinstance(value, (list, tuple)) else [value]
+    if not value:
+        raise ValueError(f"facet_by / group_by: {key} is an empty list")
+    return [None if v is None or (isinstance(v, str) and v.strip().lower() == "none") else v for v in value]
+
+
+def _checkRows(cdsDict, table, text, key, median):
+    """What can be checked in Python: a selection holds only true and false (or 1 and 0), and a weight is not negative when
+    a median is asked for. A column that only the browser calculates (an alias, a slider in the expression) is not checked."""
+    data = (cdsDict.get(table) or {}).get("data")
+    names = {node.id for node in ast.walk(ast.parse(text, mode="eval")) if isinstance(node, ast.Name)}
+    if data is None or not all(v in data or v in math_functions for v in names):
+        return
+    try:
+        values = np.asarray(eval(compile(text, text, "eval"), {"__builtins__": {}},
+                                 {**math_functions, **{v: data[v] for v in names if v in data}}))
+    except Exception as err:
+        raise ValueError(f"facet_by / group_by: {key}: {text!r} cannot be calculated from the table's columns "
+                         f"({type(err).__name__}: {err})") from None
+    if values.dtype.kind == "b":
+        return
+    if values.dtype.kind not in "iuf":
+        raise ValueError(f"facet_by / group_by: {key}: {text!r} is not a number or a condition ({values.dtype})")
+    values = values[~np.isnan(values)] if values.dtype.kind == "f" else values
+    if key == "selection_vector" and not np.isin(values, (0, 1)).all():
+        raise ValueError(f"facet_by / group_by: selection_vector: {text!r} has values other than true and false (1 and 0); a "
+                         f"selection is a condition, for example \"{text} > 0\"")
+    if key == "weights_vector" and median and (values < 0).any():
+        raise ValueError(f"facet_by / group_by: weights_vector: {text!r} has negative values; a weighted median needs "
+                         f"weights >= 0")
+
+
+def _profileOfSeries(cdsDict, paramDict, source, wanted, grid):
+    """The profile `source` for several selections and weights: a second histogram with the same axes and options, whose
+    weight is a list with one series per wanted (selection, weight). The series share the bins of the rows, which are
+    calculated once. Returns (the name of its profile, {(selection, weight): series})."""
+    projection = cdsDict[source]
+    hist = cdsDict[projection["source"]]
+    own = hist.get("weights")
+    if own in paramDict:
+        raise ValueError(f"facet_by / group_by: the histogram {hist['name']!r} takes its weight from the parameter {own!r}; "
+                         f"with selection_vector or weights_vector write the weights into weights_vector")
+    own_kind = (hist.get("series_kind") or {}).get(str(own), "weighted")
+    median = bool(hist.get("quantiles"))
+    series, kinds = {}, {}
+    for selection, weight in wanted:
+        factors = []
+        for text, key in ((selection, "selection_vector"), (weight, "weights_vector")):
+            if text is not None:
+                factors.append(_rowExpression(text, key))
+                _checkRows(cdsDict, hist.get("source"), factors[-1], key, median)
+        if not factors:
+            series[(selection, weight)] = own
+        else:
+            # a number first: the browser's product of a condition and a number is false, not 0, where the condition fails;
+            # 1 or 1.0, so that one column as a selection and as a weight are two series, each with its own statistics
+            series[(selection, weight)] = "*".join(["1" if weight is None else "1.0"] +
+                                                   [f"({f})" for f in factors + ([own] if own is not None else [])])
+        kinds[str(series[(selection, weight)])] = "weighted" if weight is not None or (
+            own is not None and own_kind == "weighted") else "unweighted"
+    values = list(dict.fromkeys(series.values()))
+    # names that an expression can hold: the profile's columns are found by them
+    name = re.sub(r"\W", "_", f"{hist['name']}_of_{grid}", flags=re.ASCII)
+    while name in cdsDict or f"{name}_weights" in paramDict:
+        name += "_"
+    parameter = f"{name}_weights"
+    leave = ("cdsOrig", "cdsFull", "cdsSel", "filters", "sources", "legend_field", "marker", "colorZvar")
+    copied = {k: v for k, v in hist.items() if k not in leave}
+    if isinstance(copied.get("quantile_method"), dict):
+        copied.pop("quantile_method")        # one rule per series: of the histogram's own series
+    copied.update({"name": name, "weights": parameter, "series_kind": kinds})
+    paramDict[parameter] = {"name": parameter, "value": values, "options": values, "subscribed_events": []}
+    statistics, series_kind, method = checkProfileStatistics(copied, paramDict, cdsDict)
+    cdsDict[name] = copied
+    cdsDict[f"{name}_{projection['axis']}"] = {
+        **{k: v for k, v in projection.items() if k not in leave}, "name": f"{name}_{projection['axis']}", "source": name,
+        "weights": parameter, "statistics": statistics, "series_kind": series_kind, "quantile_method": method}
+    return f"{name}_{projection['axis']}", {k: str(v) for k, v in series.items()}
+
+
+def _checkSeveralCurves(variables, entry, cdsDict, paramDict):
+    """PHASE_5_6 delivery 2: a grid entry with several curves in each plot, from three lists:
+    - several Y: `source` and Y are lists of one length, or one of them is a single value used for all: Y number i is the
+      column Y[i] of the profile source[i]. Each Y has its own histogram, so a row that misses one Y still counts for the
+      others;
+    - selection_vector: conditions on the rows (columns, aliases or expressions; None: all rows);
+    - weights_vector: weights of the rows (None: no weight).
+    vector_compose "inner" (the default): curve i takes the i-th Y, selection and weight; a list of one value counts for
+    all curves. "outer": every combination, Y outermost, then the selection, then the weight. A selection is joined to the
+    page's cuts, a weight multiplied with the histogram's own.
+    Each profile is checked as a grid of its own; then X, the facets and the groups must be the same. Returns the grid's
+    description, as checkFacetGridEntry, with "curves": one description per curve."""
     own = variables[-1] if isinstance(variables[-1], dict) else {}
     sources = entry["source"] if isinstance(entry.get("source"), list) else [entry.get("source")]
     ys = variables[1] if isinstance(variables[1], list) else [variables[1]]
@@ -1462,20 +1637,59 @@ def _checkSeveralY(variables, entry, cdsDict, paramDict):
     if len(sources) not in (1, n) or len(ys) not in (1, n):
         raise ValueError(f"facet_by / group_by: several Y are pairs in the order of the lists: {len(sources)} sources "
                          f"{sources} and {len(ys)} Y columns {ys}; give lists of one length, or one value for all")
-    sources, ys = sources * n if len(sources) == 1 else sources, ys * n if len(ys) == 1 else ys
-    curves = []
-    single = {k: v for k, v in own.items() if k not in SEVERAL_Y_KEYS + ("curve_shown",)}
-    for v in range(n):
+    pairs = list(zip(sources * n if len(sources) == 1 else sources, ys * n if len(ys) == 1 else ys))
+    selections, weights = _vectorOf(entry, "selection_vector"), _vectorOf(entry, "weights_vector")
+    compose = entry.get("vector_compose") or "inner"
+    if compose not in VECTOR_COMPOSE:
+        raise ValueError(f"facet_by / group_by: vector_compose {compose!r}; one of {list(VECTOR_COMPOSE)}")
+    names = {}
+    for key, of, values, nothing in (("selection_labels", "selection_vector", selections, "all rows"),
+                                     ("weights_labels", "weights_vector", weights, "no weight")):
+        given = entry.get(key)
+        if given is not None and (entry.get(of) is None or not isinstance(given, (list, tuple)) or len(given) != len(values)):
+            raise ValueError(f"{key} must be a list with one name per value of {of} ({len(values)}); got {given!r}")
+        names[of] = [str(w) for w in given] if given is not None else [nothing if v is None else str(v) for v in values]
+    lengths = [len(pairs), len(selections), len(weights)]
+    if compose == "outer":
+        order = list(itertools.product(*[range(k) for k in lengths]))
+    else:
+        n = max(lengths)
+        if any(k not in (1, n) for k in lengths):
+            raise ValueError(f"facet_by / group_by: {lengths[0]} Y, {lengths[1]} selections and {lengths[2]} weights: they are "
+                             f"combined in the order of the lists, so give lists of one length or one value for all; "
+                             f"vector_compose 'outer' draws all combinations")
+        order = [tuple(0 if k == 1 else i for k in lengths) for i in range(n)]
+    n = len(order)
+    # each profile with the selections and weights it needs, as series of one second histogram
+    vectors = entry.get("selection_vector") is not None or entry.get("weights_vector") is not None
+    profiles, checked = {}, {}
+    single = {k: v for k, v in own.items() if k not in SEVERAL_Y_KEYS + VECTOR_KEYS + ("curve_shown",)}
+
+    def described(source, y):
+        """The profile's description, checked as a grid of its own."""
         # the labels are put into the entry so that the layout knows of several curves (a legend without groups)
-        one = {**{k: w for k, w in entry.items() if k != "curve_shown"}, "source": sources[v],
-               "curve_labels": entry.get("curve_labels") or ["several"]}
-        curves.append(checkFacetGridEntry([variables[0], [ys[v]], {**single, "source": sources[v]}], one, cdsDict,
-                                          paramDict, several=True))
-        if len(curves[-1]["series"]) > 1:
-            raise ValueError(f"facet_by / group_by: the profile {sources[v]!r} has several weights {curves[-1]['series']}; "
-                             f"several weights together with several Y come with the next part of PHASE_5_6")
+        one = {**{k: w for k, w in entry.items() if k not in VECTOR_KEYS + ("curve_shown",)}, "source": source,
+               "curve_labels": (entry.get("curve_labels") or ["several"]) if n > 1 else None, "_curves": n}
+        return checkFacetGridEntry([variables[0], [y], {**single, "source": source}], one, cdsDict, paramDict, several=True)
+
+    curves = []
+    for i, j, k in order:
+        source, y = pairs[i]
+        if (source, y) not in checked:
+            checked[(source, y)] = described(source, y)
+            if len(checked[(source, y)]["series"]) > 1:
+                raise ValueError(f"facet_by / group_by: the profile {source!r} has several weights "
+                                 f"{checked[(source, y)]['series']} of its own; write them into weights_vector instead")
+        one = checked[(source, y)]
+        if vectors:
+            if source not in profiles:
+                wanted = list(dict.fromkeys((selections[b], weights[c]) for a, b, c in order if pairs[a][0] == source))
+                profiles[source] = _profileOfSeries(cdsDict, paramDict, source, wanted, entry.get("name", f"grid_{source}"))
+            of_series, series = profiles[source]
+            one = {**one, "source": of_series, "weight": series[(selections[j], weights[k])]}
+        curves.append(one)
     first = curves[0]
-    for v, other in enumerate(curves[1:], 1):
+    for (i, _, _), other in list(zip(order, curves))[1:]:
         for what, a, b in [("X", first["x_label"], other["x_label"])] + [
                 (f"the {name}", [(x["name"], x["nbins"], list(x["edges"])) for x in first[key]],
                  [(x["name"], x["nbins"], list(x["edges"])) for x in other[key]]) for key, name in
@@ -1483,23 +1697,47 @@ def _checkSeveralY(variables, entry, cdsDict, paramDict):
                 ("the X axis", first["x_bins"], other["x_bins"])]:
             if a != b:
                 raise ValueError(f"facet_by / group_by: several Y need one X, one set of facets and one of groups; {what} of "
-                                 f"{sources[0]!r}: {a}, of {sources[v]!r}: {b}")
-    names = [c["y_name"] for c in curves]
+                                 f"{pairs[0][0]!r}: {a}, of {pairs[i][0]!r}: {b}")
+
+    def number(values):
+        """Each value's number among the different ones."""
+        return [list(dict.fromkeys(values)).index(v) for v in values]
+
+    # the different Y, selections and weights; the names of the curves say only what differs. (A curve written twice is
+    # drawn twice: then each place in the list of Y counts as one more Y)
+    parts = list(zip(number([pairs[i] for i, _, _ in order]), number([selections[j] for _, j, _ in order]),
+                     number([weights[k] for _, _, k in order])))
+    if len(set(parts)) != n:
+        parts = [(v, p[1], p[2]) for v, p in enumerate(parts)]
+    differ = [len({p[i] for p in parts}) > 1 for i in range(3)]
+    n_y = len({p[0] for p in parts})
+    y_names = [c["y_name"] for c in curves]
+    if len(set(y_names)) != n_y:
+        y_names = [c["y_label"] for c in curves]
     labels = entry.get("curve_labels")
     if labels is None:
-        labels = names if len(set(names)) == n else [c["y_label"] for c in curves]
+        labels = [", ".join(t for t, use in zip((y_names[v], names["selection_vector"][j], names["weights_vector"][k]), differ)
+                            if use) or y_names[v] for v, (_, j, k) in enumerate(order)]
         if len(set(labels)) != n:
-            raise ValueError(f"facet_by / group_by: the several Y have the names {labels}; give curve_labels, a list of "
+            raise ValueError(f"facet_by / group_by: the curves have the names {labels}; give curve_labels, a list of "
                              f"different names")
     elif not isinstance(labels, list) or len(labels) != n or len(set(map(str, labels))) != n:
-        raise ValueError(f"curve_labels must be a list of {n} different names, one per Y; got {labels!r}")
+        raise ValueError(f"curve_labels must be a list of {n} different names, one per curve; got {labels!r}")
     labels = [str(w) for w in labels]
-    look = _curveLook(entry, own, first["style"], n, first["groups"], entry.get("visualization_type"))
+    look = _curveLook(entry, own, first["style"], parts, labels, first["groups"], entry.get("visualization_type"))
     shown = set(labels) if entry.get("curve_shown") is None else \
         _shownValues(paramDict, "curve_shown", entry["curve_shown"], labels, "curves")
-    texts = [c["y_label"] for c in curves]
+    # the Y title (dfdraw's rule, curvesLabel): one Y by its own title; several Y by the names given, if nothing else differs,
+    # else by the variables of one statistic; else by the titles of the Y
+    titles = [c["y_label"] for c in curves]
+    if n_y > 1 and not vectors and entry.get("curve_labels") is not None:
+        titles = labels
+    elif n_y > 1 and len({y for _, y in pairs}) == 1:
+        titles = y_names
+    heading = [w for w, use in zip(("variable", "selection", "weight"), differ) if use]
     return {**first, "series": labels, "shown_curves": shown, "curves": curves, "look": look,
-            "y_label": curvesLabel(labels if len(set(ys)) == 1 or entry.get("curve_labels") is not None else texts)}
+            "curves_title": ", ".join(heading).capitalize(),
+            "y_label": curvesLabel(titles)}
 
 
 def checkFacetGridEntry(variables, entry, cdsDict, paramDict, several=False):
@@ -1510,16 +1748,19 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict, several=False):
     # finding C5: an option of the entry's own description that the grid does not use is refused by name; the
     # options of a group of figures (a dict alone in the figure array) are not checked, they serve other figures too
     own = variables[-1] if isinstance(variables[-1], dict) else {}
-    # PHASE_5_6 delivery 2: lists of sources or of Y columns are several Y, checked one by one (several=True)
-    if not several and any(isinstance(v, list) and len(v) > 1 for v in (entry.get("source"), variables[1])):
-        return _checkSeveralY(variables, entry, cdsDict, paramDict)
+    # PHASE_5_6 delivery 2: lists of sources or of Y columns, selections and weights are several curves, each checked as
+    # a grid of its own (several=True)
+    if not several and (any(isinstance(v, list) and len(v) > 1 for v in (entry.get("source"), variables[1]))
+                        or any(entry.get(k) is not None for k in ("selection_vector", "weights_vector"))):
+        return _checkSeveralCurves(variables, entry, cdsDict, paramDict)
     if not several:
         if isinstance(entry.get("source"), list) and len(entry["source"]) == 1:
             entry = {**entry, "source": entry["source"][0]}
-        alone = [k for k in SEVERAL_Y_KEYS if own.get(k) is not None]
+        alone = [k for k in SEVERAL_Y_KEYS + VECTOR_KEYS if own.get(k) is not None]
         if alone:
-            raise ValueError(f"facet_by / group_by: {alone} are used with several Y (a list of sources or of Y columns)")
-    unused = [k for k in own if k not in GRID_ENTRY_KEYS and k not in SEVERAL_Y_KEYS]
+            raise ValueError(f"facet_by / group_by: {alone} are used with several curves (a list of sources or of Y columns, "
+                             f"selection_vector or weights_vector)")
+    unused = [k for k in own if k not in GRID_ENTRY_KEYS and k not in SEVERAL_Y_KEYS + VECTOR_KEYS]
     if unused:
         raise ValueError(f"facet_by / group_by: the grid does not use the option(s) {unused}; a grid entry accepts "
                          f"{list(GRID_ENTRY_KEYS)}")
@@ -1782,17 +2023,18 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
       - a style key that changes nothing in this grid is refused by name (v0.2);
       - the values come from the entry's style, then the defaults of the style table (styleTable.py); the markers,
         lines and error bars of group k are shown and hidden together.
-    - PHASE_5_6 delivery 2, several Y (_checkSeveralY, _curveLook): curve v is its own profile, or another column of the
-      same one, with its own rows, minimum of entries and error bars; it is named by curve_labels (by default the Y
-      variable) and shown by curve_shown; the groups keep the colour, the curves take the marker and the line style.
+    - PHASE_5_6 delivery 2, several Y, selections and weights (_checkSeveralCurves, _curveLook): curve v is its own
+      profile, another column of the same one, or one of its series, with its own rows, minimum of entries and error bars;
+      it is named by curve_labels (by default what differs: the Y variable, the selection, the weight) and shown by
+      curve_shown; the groups keep the colour, several Y take the line style, several selections or weights the marker.
     Returns the grid (GridBox) and the memoized columns."""
     from bokeh.models import LegendItem, TeeHead, Whisker
     desc = checkFacetGridEntry(variables, entry, cdsDict, paramDict)
     style, structure = desc["style"], desc["structure"]
     source, x_name, y_name = desc["source"], desc["x"], desc["y"]
     facet_axes, group_axes, series = desc["facets"], desc["groups"], desc["series"]
-    # PHASE_5_6 delivery 2: with several Y, each curve is one profile of its own (several); with several weights, all
-    # curves are rows of one profile (with_weights), told apart by its column "weights"
+    # PHASE_5_6 delivery 2: with several Y, selections or weights, each curve is a profile, or one series of it, with its
+    # own look (several); a profile with a list of weights of its own draws all its series, as before (with_weights)
     several = desc.get("curves")
     look = desc["look"] if several else None
     with_curves = len(series) > 1
@@ -1806,7 +2048,7 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
         nonlocal memoized_columns
         source = one["source"]
         columns = [one["x"], one["y"]] + [f"bin_index_{a['axis']}" for a in one["facets"] + one["groups"]]
-        if with_weights:
+        if with_weights or one.get("weight") is not None:
             columns.append("weights")
         _, _, memoized_columns, used = getOrMakeColumns(columns, [source] * len(columns), cdsDict, paramDict,
                                                         jsFunctionDict, memoized_columns, aliasDict,
@@ -1850,7 +2092,23 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
         return {"rows": makeCdsSel(cdsDict, paramDict, source, filter_name), "x": one["x"], "y": one["y"], "ends": ends,
                 "facets": one["facets"], "groups": one["groups"]}
 
-    drawn_from = [prepared(one) for one in several] if several else [prepared(desc)] * len(series)
+    if several:
+        rows_of = {}
+        for one in several:                  # curves of one profile and one Y column share their rows
+            key = (one["source"], one["y"])
+            if key not in rows_of:
+                if one.get("weight") is not None:            # a menu of columns in a selection writes into the table's model
+                    getOrMakeCdsFull(cdsDict, paramDict, cdsDict[cdsDict[one["source"]]["source"]].get("source"))
+                try:
+                    rows_of[key] = prepared(one)
+                except KeyError as err:
+                    if one.get("weight") is None:
+                        raise
+                    raise ValueError(f"facet_by / group_by: selection_vector {entry.get('selection_vector')!r}, weights_vector "
+                                     f"{entry.get('weights_vector')!r}: {err.args[0]}") from err
+        drawn_from = [rows_of[(one["source"], one["y"])] for one in several]
+    else:
+        drawn_from = [prepared(desc)] * len(series)
     error_ends = drawn_from[0]["ends"]
     profile = getOrMakeCdsOrig(cdsDict, paramDict, source)
     labels = {} if several else getattr(profile, "weights_labels", None) or {}
@@ -1903,12 +2161,14 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
     # group C: the entry's own options (merged with those given once for the page), then the page's arguments
     width, height = entry.get("plot_width", 600), (entry.get("facetGrid") or {}).get("plot_height") or 200
     figures, renderers = {}, []
-    # what tells the curves apart: several Y by dfdraw's rule (_curveLook), several weights as before
+    # what tells the curves apart: several Y, selections and weights by _curveLook, a profile's own list as before
     curve_markers = look["markers"] or [("circle", 0.0)] * len(series) if several else [(m, 0.0) for m in CURVE_MARKERS]
     curve_dashes = look["dashes"] or ["solid"] * len(series) if several else CURVE_DASHES
     for (r, c) in cells:
         fig = figure(width=width, height=height, tools=entry["tools"], x_axis_type=entry["x_axis_type"],
                      y_axis_type=entry["y_axis_type"], sizing_mode="stretch_width", name=f"{name}[{r},{c}]")
+        if structure:                        # the automatic Y range follows the shown groups and curves
+            fig.y_range.only_visible = True
         cell_bins = [c] if len(facet_axes) == 1 else [r, c] if facet_axes else []
         cell_sources, cell_columns = [], []
         for k, gb in enumerate(group_bins):
@@ -1923,7 +2183,8 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
                 for a, b in zip(one["groups"], gb):
                     rows = narrow(rows, f"bin_index_{a['axis']}", b, f"{name}[{r},{c}]:{k} rows" + of_curve)
                 line_name = f"{name}[{r},{c}]:{k}" + (f":{v}" if with_curves else "")
-                line_rows = narrow(rows, "weights", w, f"{line_name} rows") if with_weights else rows
+                weight = w if with_weights else several[v].get("weight") if several else None
+                line_rows = rows if weight is None else narrow(rows, "weights", weight, f"{line_name} rows")
                 shown = str(k) in desc["shown_groups"] and w in desc["shown_curves"]
                 colour = palette[k % len(palette)] if not (look and look["colors"]) else look["colors"][v]
                 drawn = []
@@ -1984,6 +2245,7 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
         def entry_of(label, color, dash, marker):
             return {"label": str(label), "color": color, "dash": "none" if scatter else dash,
                     "marker": marker[0] if marker else None, "angle": marker[1] if marker else 0.0}
+        # legend symbol "line" leaves the markers out, but not where the marker tells the curves apart
         symbols = scatter or (marked and structure["legend"]["symbol"] == "line+marker")
         if group_axes:
             own_marker = None if not symbols else ("circle", 0.0) if scatter else None if look["markers"] else "group"
@@ -1992,8 +2254,8 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
                              for k, label in enumerate(group_labels)]
         curve_entries = [entry_of(
             w, look["colors"][v] if look["colors"] else "black", curve_dashes[v],
-            None if not symbols else look["markers"][v] if look["markers"] else
-            None if group_axes else group_markers[0] if marked else ("circle", 0.0)) for v, w in enumerate(series)]
+            look["markers"][v] if look["markers"] else None if group_axes or not symbols else
+            group_markers[0] if marked else ("circle", 0.0)) for v, w in enumerate(series)] if with_curves else []
 
     def legendOfEntries(fig, entries):
         """A legend inside a cell with these entries, drawn by Bokeh's legend, which draws a marker without its angle."""
@@ -2069,8 +2331,8 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
                      if (marked and with_marker) or scatter else None,
                      "angle": group_markers[k % len(group_markers)][1] if marked and with_marker else 0.0}
                     for k, label in enumerate(group_labels)]})
-            if several:                      # dfdraw's heading; without groups its legend of the curves has none
-                heading = "Variable" if group_axes else None if options_of["title"] is NOT_GIVEN else options_of["title"]
+            if curve_entries:                # dfdraw's heading; without groups its legend of the curves has none
+                heading = desc["curves_title"] if group_axes else None if options_of["title"] is NOT_GIVEN else options_of["title"]
                 legends.append({"title": heading, **common, "entries": curve_entries})
             elif with_curves:
                 legends.append({"title": "Curves", **common, "entries": [

@@ -36,25 +36,7 @@ from .test_headless_facet_grid_native_several_y import (CIRCLE, DIAMOND, GRIDS, 
                                                         _data, _drawn, _several, _texts)
 
 FEATURE = pytest.mark.feature("DISPLAY.nd_grid_drawing")
-KNOWN_WRONG = {name: "several selections and weights in one plot" for name in (       # the code commit empties it
-    "test_s1_each_curve_draws_the_result_of_its_own_rows",
-    "test_s1_in_every_kind_of_grid",
-    "test_s1_rows_are_sorted_into_bins_once",
-    "test_s2_a_selection_is_not_a_weight",
-    "test_s2_min_entries_and_the_control",
-    "test_s2_the_histograms_own_weight_stays",
-    "test_s2_one_column_as_selection_and_as_weight_and_live_bins",
-    "test_s3_a_selection_as_dfdraw_writes_it",
-    "test_s3_aliases_and_a_slider",
-    "test_s3_a_menu_of_selections_and_missing_values",
-    "test_s4_the_marker_shows_the_selection_and_the_line_style_the_y",
-    "test_s4_without_groups_the_colour",
-    "test_s5_names_legends_and_the_y_title",
-    "test_s6_wrong_descriptions_are_refused_by_name",
-    "test_s6_a_list_of_weights_in_the_histogram_is_not_combined",
-    "test_s6_what_dfdraw_refuses_without_need_is_drawn",
-    "test_s7_the_points_are_dfdraws",
-    "test_s8_the_page_with_several_selections")}
+KNOWN_WRONG = {}                          # the code commit empties it
 SIDE0, SIDE1 = "side == 0", "side == 1"
 
 

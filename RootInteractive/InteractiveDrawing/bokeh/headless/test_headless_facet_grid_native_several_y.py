@@ -37,11 +37,7 @@ from .test_headless_facet_grid_native_drawing import (DRAWN_JS, GRID, KnownDefec
                                                       _python)
 
 SEVERAL = pytest.mark.feature("DISPLAY.nd_grid_drawing")
-KNOWN_WRONG = {                           # the code commit empties it
-    "test_y9_several_y_differ_by_the_line_style": "several Y differ by marker and line style, not by the line style alone",
-    "test_y10_the_y_axis_follows_what_is_shown": "the Y axis keeps the range of a hidden Y or group",
-    "test_y12_the_legend_and_the_style_keep_the_curves_apart": "a legend or a style can make two curves look alike",
-    "test_y13_the_y_title_of_names_with_several_lines": "the common beginning of the names goes over a line break"}
+KNOWN_WRONG = {}                          # the code commit empties it
 Y1, Y2, Y3 = F.Y_AXIS[0], "yTwo", "yThree"
 GRIDS = {"4x5": F.GRIDS["4x5"], "4x3x5": F.GRIDS["4x3x5"], "facets only": ONE_SIDE.GRIDS["4 facets only"],
          "groups only": ONE_SIDE.GRIDS["5 groups only"]}
