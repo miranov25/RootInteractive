@@ -15,8 +15,6 @@ In plain words.
   - Y, X: 2 Y + 1 gives 2 mean + 1 and doubled errors; two fine X bins together are one coarse bin;
   - R3, data: another order of the rows; every row twice;
   - S6, controls: moved in any order and moved back, the page is as before.
-- One test stays an expected failure: the page's own range slider on a column of 32-bit numbers (registered as P13; not
-  corrected without the Architect's decision).
 - Before the code, the tests in KNOWN_WRONG fail with KnownDefect: a column of 32-bit numbers compared in the browser.
 Author: Claude10.RI, 2026-12-26; idea and priorities: Marian Ivanov.
 """
@@ -37,7 +35,11 @@ from .test_headless_facet_grid_native_several_y import GRIDS, Y1, Y2, Y3, _sever
 from .test_headless_node_aliases import _build, _complete, _num, _run, read
 
 FEATURE = pytest.mark.feature("DISPLAY.nd_grid_drawing")
-KNOWN_WRONG = {}                          # the code commit empties it
+KNOWN_WRONG = {                           # the code commit empties it
+    "test_s_bits_of_a_number": "refused (review C2)",
+    "test_a_a_missing_value_may_be_null_or_nan": "null counts as 0 (review C1)",
+    "test_s8_the_pages_range_control_on_a_column_of_32_bits": "rows at the limit of a slider are dropped",
+}
 COLUMNS = ("count", "entries", "sum_w2", "mean", "std", "sem", "quantile_0")
 READ = """([name, columns]) => { const out = {}
   for (const m of window.__riH.models()) {
@@ -237,6 +239,81 @@ def test_s_where_python_calculates_with_64_bits(node_session, tmp_path, a):
 @_node()
 @FEATURE
 @_known
+def test_s_bits_of_a_number(node_session, tmp_path):
+    """"&" and "|" of whole numbers inside a comparison calculate with bits (review C2), in Python, in the browser and with
+    the bits given by a slider; the rows with and without a bit are all rows."""
+    df = _rows()
+    df["sec"] = (np.arange(len(df)) * 7 % 36).astype(np.uint8)
+    sec = df["sec"].to_numpy(int)
+    want = [(sec & 4) > 0, (sec & 12) == 4, (sec | 1) == 5, ((sec & 4) > 0) & df["pion"].to_numpy()]
+    texts = ["(sec & 4) > 0", "(sec & 12) == 4", "(sec | 1) == 5", "(sec & 4) > 0 & pion"]
+    arrays = _with(_curves(texts[:3] + ["(sec & four) > 0", "not ((sec & four) > 0)", f"{texts[3]} and cut > 0", texts[3], None]),
+                   ("cut", 1.0, (.5, 2.)))
+    arrays["parameters"].append({"name": "four", "value": 4, "range": [0, 8]})
+    err = F.build_error(df, arrays)
+    if err is not None:
+        raise KnownDefect(f"refused: {err[1][:150]}")
+    _open(node_session, df, arrays, tmp_path)
+    c = _read(node_session)
+    assert [int(c[i]["count"].sum()) for i in (0, 1, 2, 6)] == [int(w.sum()) for w in want]
+    _same(c[0], c[3], "the number 4 = a slider at 4")
+    _same(c[5], c[6], "Python = browser")
+    _add_up([c[3], c[4]], c[7], "with the bit + without it = all rows")
+
+
+@_node()
+@FEATURE
+@_known
+def test_a_a_missing_value_may_be_null_or_nan(node_session, tmp_path):
+    """An alias that returns null, NaN or nothing for a missing value (review C1): the same rows in every selection, weight and
+    range; flag + not flag + missing = all rows."""
+    df = _rows()
+    body = "return w > 1.2 ? {} : (w > 0.6 ? 1 : 0)"
+    names = {"withNaN": "NaN", "withNull": "null", "withNothing": "undefined"}
+    aliases = [{"name": k, "variables": ["w"], "func": body.format(v)} for k, v in names.items()]
+    aliases.append({"name": "asVector", "variables": ["w"], "v_func": "return Array.from(w, v => v > 1.2 ? null : (v > 0.6 ? 1 : 0))"})
+    forms = ["{}", "not {}", "not ({} and pion)", "not ({} or pion)", "{} < 1", "{} * 2 + 1 <= 1", "{} == 0 or pion"]
+    kinds = list(names) + ["asVector"]
+    wrong = []
+
+    def compare(c, what):
+        for i, k in enumerate(kinds[1:], 1):
+            try:
+                _same(c[i], c[0], f"{k}: {what}")
+            except AssertionError as err:
+                wrong.append(str(err)[:90])
+    for form in forms:
+        arrays = _curves([form.format(k) for k in kinds] + [None])
+        arrays["aliases"] = aliases
+        _open(node_session, df, arrays, tmp_path)
+        c = _read(node_session)
+        compare(c, form)
+        if form == "{}":
+            flag = c
+        elif form == "not {}":
+            both = int(flag[0]["count"].sum() + c[0]["count"].sum())
+            assert both == int((df["w"] <= 1.2).sum()) < len(df)
+    arrays = _curves(None, [f"{k} + 0.5" for k in kinds])
+    arrays["aliases"] = aliases
+    _open(node_session, df, arrays, tmp_path)
+    compare(_read(node_session), "as a weight")
+    seen = []
+    for k in kinds:
+        arrays = _curves([None, "pion"])
+        arrays["aliases"] = aliases
+        arrays["widgets"].append(["range", [k], {"missing": "reject"}])
+        arrays["widgetLayout"] = [list(range(len(arrays["widgets"])))]
+        _open(node_session, df, arrays, tmp_path)
+        seen.append(int(_read(node_session)[0]["count"].sum()))
+    wrong += [f"{k}: {n} rows with a value, not {seen[0]}" for k, n in zip(kinds, seen) if n != seen[0]]
+    assert seen[0] == int((df["w"] <= 1.2).sum())
+    if wrong:
+        raise KnownDefect(f"{len(wrong)} differences: {wrong[:3]}")
+
+
+@_node()
+@FEATURE
+@_known
 def test_a_an_alias_is_its_expression(node_session, tmp_path):
     """An alias of the page, used in a selection, selects the rows that its expression selects."""
     df = _rows()
@@ -358,22 +435,29 @@ def test_s8_a_slider_on_a_column_of_32_bits(node_session, tmp_path):
 
 @_node()
 @FEATURE
-@pytest.mark.xfail(strict=True, raises=KnownDefect, reason="P13, registered: the page's range slider compares 32-bit columns "
-                                                           "with 64-bit limits")
-def test_s8_the_pages_range_slider_on_a_column_of_32_bits(node_session, tmp_path):
-    """The range slider of r32 at 0 ... 0.3 keeps the rows that the selection r32 <= 0.3 keeps."""
+@_known
+@pytest.mark.parametrize("control", ["range", "spinnerRange"])
+def test_s8_the_pages_range_control_on_a_column_of_32_bits(node_session, tmp_path, control):
+    """The range of r32 keeps the rows that the selection with the same limits keeps, also for an alias of the column; the
+    limits stand at values of the rounded column."""
     df = _rows()
-    arrays = _curves(["r32 <= 0.3", None])
-    arrays["widgets"].append(["range", ["r32"]])
-    arrays["widgetLayout"] = [list(range(len(arrays["widgets"])))]
-    _open(node_session, df, arrays, tmp_path)
-    want = _read(node_session)[0]
-    _cut(node_session, 0.0, 0.3, "r32")
-    got = _read(node_session)[1]
-    value = df["r32"].to_numpy(np.float64)
-    if got["count"].sum() == (value <= 0.3).sum() < want["count"].sum():
-        raise KnownDefect(f"{int(got['count'].sum())} rows, the selection has {int(want['count'].sum())}")
-    _same(got, want, "range slider = selection")
+    for column, at in (("r32", lambda v: v), ("twice", lambda v: 2 * v), ("more", lambda v: round(v + .1, 1))):
+        for low, high in ((.1, .3), (.3, .6), (.7, .9)):
+            low, high = at(low), at(high)
+            arrays = _curves([f"{low} <= {column} <= {high}", None])
+            arrays["aliases"] = [("twice", "r32 * 2"), ("more", "r32 + 0.1")]
+            arrays["widgets"].append([control, [column]])
+            arrays["widgetLayout"] = [list(range(len(arrays["widgets"])))]
+            _open(node_session, df, arrays, tmp_path)
+            want = _read(node_session)[0]
+            F.node_eval(node_session, """([field, a, b]) => { const f = window.__riH.models().find(m => m.type === 'RangeFilter'
+              && m.field === field); f.range = [a, b]; return 1 }""", [column, low, high])
+            got = _read(node_session)[1]
+            assert 0 < want["count"].sum() < len(df)
+            if got["count"].sum() < want["count"].sum():
+                raise KnownDefect(f"{column} from {low} to {high}: {int(got['count'].sum())} rows, the selection has "
+                                  f"{int(want['count'].sum())}")
+            _same(got, want, f"range = selection: {column}, {low} to {high}")
 
 
 def _all(c):
