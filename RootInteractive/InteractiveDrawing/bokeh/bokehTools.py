@@ -739,6 +739,25 @@ def _noDataText(fig, sources, y_names, profiles=()):
     fig.js_on_change("inner_width", check)
 
 
+def _countedText(fig, sources, columns, profiles):
+    """PHASE_5_6, the memory work: the first cell of a grid says it when its quantiles are counted in steps, with the largest
+    possible difference to the exact number, for example "counted, exact to 0.0025". The text goes when they are exact."""
+    from bokeh.models import CustomJS, Label
+    label = Label(x=4, y=4, x_units="screen", y_units="screen", text="", text_color="gray", text_font_size="8pt",
+                  text_baseline="bottom", visible=False, name="facet_counted_text")
+    fig.add_layout(label)
+    check = CustomJS(args={"label": label, "sources": list(sources), "columns": columns, "profiles": profiles}, code="""
+        for (const [i, s] of sources.entries()) s.get_column(columns[i])
+        const step = Math.max(...profiles.map(p => p.quantile_step ?? 0))
+        const text = step > 0 ? `counted, exact to ${Number(step.toPrecision(2))}` : ""
+        if (label.text !== text) label.text = text
+        if (label.visible !== (step > 0)) label.visible = step > 0
+    """)
+    for s in sources:
+        s.js_on_change("change", check)
+    fig.js_on_change("inner_width", check)
+
+
 def _replaceRange(fig, old, new):
     """Stage 7: a cell's range shared with the grid. The models of the cell that read its range (stage 4's quantile
     lines, stage 7's curve labels: the shown range decides what they draw) read the shared one too; else they would
@@ -1720,6 +1739,22 @@ def _readSelection(cdsDict, paramDict, table, text, key, median):
     return expression, check, menus[0] if expression in second.values() else None
 
 
+def _smallest(column):
+    """A calculated selection or weight in the smallest size that holds exactly the same numbers: 1 byte per row for a
+    selection, 4 for one multiplied with a weight of 32 bits; before, 4 and 8 bytes."""
+    values = np.asarray(column)
+    if values.dtype.kind not in "iuf" or values.dtype.itemsize < 4:
+        return column
+    for size in (np.uint8, np.float32):
+        if values.dtype == size:
+            break
+        with np.errstate(invalid="ignore", over="ignore"):
+            smaller = values.astype(size)
+        if np.array_equal(smaller, values, equal_nan=values.dtype.kind == "f") and not (size == np.uint8 and np.signbit(values).any()):
+            return smaller
+    return column
+
+
 def _isNone(value):
     """An entry that means all rows, or no weight."""
     return value is None or (isinstance(value, str) and value.strip().lower() == "none")
@@ -1771,7 +1806,7 @@ def _profileOfSeries(cdsDict, paramDict, source, wanted, grid):
     copied = {k: v for k, v in hist.items() if k not in leave}
     if isinstance(copied.get("quantile_method"), dict):
         copied.pop("quantile_method")        # one rule per series: of the histogram's own series
-    copied.update({"name": name, "weights": parameter, "series_kind": kinds})
+    copied.update({"name": name, "weights": parameter, "series_kind": kinds, "series_of_grid": True})
     paramDict[parameter] = {"name": parameter, "value": values, "options": values, "subscribed_events": []}
     statistics, series_kind, method = checkProfileStatistics(copied, paramDict, cdsDict)
     cdsDict[name] = copied
@@ -2425,6 +2460,15 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
                 cell_columns.append(y_name)
         if structure:
             _noDataText(fig, cell_sources, cell_columns, profiles)
+        if not figures:                      # the first cell; only where the quantiles may be counted
+            counted = {}
+            for one in several or [desc]:
+                algorithm = cdsDict[one["source"]].get("quantile_algorithm")
+                options_of = paramDict[algorithm].get("options") if algorithm in paramDict else [algorithm]
+                if one["y"].startswith("quantile_") and "counted" in (options_of or []):
+                    counted[one["source"]] = getOrMakeCdsOrig(cdsDict, paramDict, one["source"])
+            if counted:
+                _countedText(fig, cell_sources, cell_columns, list(counted.values()))
         figures[(r, c)] = fig
     # the grid's legend: group k by a stand-in line of its colour, then curve v by one of its dash (section 4.4);
     # drawn by renderers without rows, so that it stays the same whatever is shown or selected
@@ -3940,6 +3984,8 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
         if iName in cdsDict and any("filter" in w for w in widgets.get("widgetList", [])):
             getOrMakeCdsFull(cdsDict, paramDict, iName)
     histoList = []
+    # PHASE_5_6, the memory work: the columns that hold a grid's selections and weights
+    seriesOfGrids = {i for h in cdsDict.values() if h.get("series_of_grid") for i in paramDict[h["weights"]]["options"]}
     for cdsKey, cdsValue in cdsDict.items():
         # Ignore unused data sources
         if cdsKey not in memoized_columns or "cdsOrig" not in cdsValue:
@@ -3950,7 +3996,7 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
             for key, value in memoized_columns[cdsKey].items():
                 if (cdsKey, value["name"]) in sources:
                     if value["type"] == "server_derived_column":
-                        sent_data[value["name"]] = value["value"]
+                        sent_data[value["name"]] = _smallest(value["value"]) if value["name"] in seriesOfGrids else value["value"]
                     elif value["type"] == "column":
                         sent_data[value["name"]] = cdsValue["data"][value["name"]]
             cdsOrig = cdsValue["cdsOrig"]
@@ -5249,7 +5295,8 @@ def makeCDSDict(sourceArray, paramDict, options={}):
                         profile_options = checkProfileStatistics(iSource, paramDict, cdsDict)
                     statistics, series_kind, method = profile_options
                     cdsDict[f"{cds_name}_{str(j)}"].update({"statistics": statistics, "series_kind": series_kind,
-                                                            "quantile_method": method})
+                                                            "quantile_method": method,
+                                                            **checkQuantileAlgorithm(iSource, paramDict)})
 
     for cds_name, iSource in cdsDict.items():
         if iSource["type"] == "source":
@@ -5296,7 +5343,10 @@ def getOrMakeCdsOrig(cdsDict: dict, paramDict: dict, key: str):
             unbinned = iCds.get("unbinned", False)
             quantile_method = iCds.get("quantile_method", "subbin")
             # PHASE_5_3 stage 2: the statistics of the profile and the kind of each weight series
-            profile_statistics = {"statistics": iCds.get("statistics", "classic"), "series_kind": iCds.get("series_kind", None)}
+            algorithm = iCds.get("quantile_algorithm", "automatic")
+            profile_statistics = {"statistics": iCds.get("statistics", "classic"), "series_kind": iCds.get("series_kind", None),
+                                  "quantile_algorithm": paramDict[algorithm]["value"] if algorithm in paramDict else algorithm,
+                                  "quantile_steps": iCds.get("quantile_steps", 1000)}
             quantiles = iCds.get("quantiles", [])
             sum_range = iCds.get("sum_range", [])
             axis_idx = iCds.get("axis", iCds.get("axis_idx", 0))
@@ -5344,6 +5394,10 @@ def getOrMakeCdsOrig(cdsDict: dict, paramDict: dict, key: str):
                 if weightsNew in paramDict:
                     paramDict[weightsNew]["subscribed_events"].append(("value", cdsProfile, "weights"))
                 iCds["cdsOrig"] = cdsProfile
+            if algorithm in paramDict:           # the menu on the page
+                made = iCds["cdsOrig"]
+                for profile in made.sources if isinstance(made, CDSStack) else [made]:
+                    paramDict[algorithm]["subscribed_events"].append(["value", profile, "quantile_algorithm"])
         elif cdsType in ["histo2d", "histoNd"]:
             multi_axis = None
             weights = iCds.get("weights", None)
@@ -5753,6 +5807,40 @@ def checkQuantileMethod(histogram):
             raise ValueError(f"histogram {name!r}: quantile_method {m!r} reads the rows of a cell, so it needs "
                              f"\"unbinned_projections\": True")
     return dict(method) if isinstance(method, dict) else method
+
+
+QUANTILE_ALGORITHMS = ("automatic", "exact", "counted")
+
+
+def checkQuantileAlgorithm(histogram, paramDict):
+    """PHASE_5_6, the memory work: how the browser finds the median and the quantiles of dfdraw's statistics.
+    - "quantile_algorithm": one of
+      - "automatic" (the default): always the exact numbers of dfdraw, with the smaller memory: whole numbers are counted,
+        other values are put into a temporary buffer (8 bytes per row, 16 with a weight), given back after each calculation;
+      - "exact": always the temporary buffer;
+      - "counted": the rows are counted in "quantile_steps" steps of the range of Y (1000), without the buffer; a quantile is
+        less than one step away from the exact one. Exact numbers where counting needs more memory than the buffer;
+      or the name of a parameter whose options are among these, for a menu on the page.
+    Without a quantile that is drawn nothing of this is calculated or stored. Returns the two options."""
+    name = histogram.get("name", "?")
+    given = {k: histogram[k] for k in ("quantile_algorithm", "quantile_steps") if histogram.get(k) is not None}
+    if given and histogram.get("statistics", "classic") != "dfdraw":
+        raise ValueError(f"histogram {name!r}: {' and '.join(given)} belong to the statistics 'dfdraw'; the classic statistics "
+                         f"find a median in the bins of Y (quantile_method 'subbin')")
+    algorithm = given.get("quantile_algorithm", "automatic")
+    if isinstance(algorithm, str) and algorithm in paramDict:
+        values = list(paramDict[algorithm].get("options") or []) + [paramDict[algorithm]["value"]]
+        where = f" of the parameter {algorithm!r}"
+    else:
+        values, where = [algorithm], ""
+    for value in values:
+        if value not in QUANTILE_ALGORITHMS:
+            raise ValueError(f"histogram {name!r}: unknown quantile_algorithm {value!r}{where}; the accepted values are "
+                             + ", ".join(repr(x) for x in QUANTILE_ALGORITHMS))
+    steps = given.get("quantile_steps", 1000)
+    if isinstance(steps, bool) or not isinstance(steps, (int, np.integer)) or not 2 <= steps <= 1000000:
+        raise ValueError(f"histogram {name!r}: quantile_steps {steps!r} is not a whole number from 2 to 1000000")
+    return {"quantile_algorithm": algorithm, "quantile_steps": int(steps)}
 
 
 PROFILE_STATISTICS = ("classic", "dfdraw")

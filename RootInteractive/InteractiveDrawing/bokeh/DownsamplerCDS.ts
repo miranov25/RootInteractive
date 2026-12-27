@@ -119,6 +119,13 @@ export class DownsamplerCDS extends ColumnDataSource {
     return this._is_trivial && !this.watched && this._needs_update && this._served_length != null
   }
 
+  // PHASE_5_6, the memory work: a selection of rows (not a table passed through) whose tab was not opened yet. Bokeh reads the
+  // data of every plot when the page opens, also of plots in closed tabs. Such a plot has no rows until its tab is opened
+  // (toggle_watched and on_visible_change emit then); its source is not asked either, so that nothing is calculated for it.
+  private _not_opened(): boolean {
+    return !this._is_trivial && !this.watched && this._needs_update && this._downsampled_indices.length === 0
+  }
+
   private _stale_column(columnName: string){
     const n = this._served_length!
     const served = this._served.get(columnName)
@@ -270,6 +277,9 @@ export class DownsamplerCDS extends ColumnDataSource {
   get_column(columnName: string){
     if(this.watched && this._needs_update){
       this.update()
+    }
+    if(this._not_opened()){
+      return []
     }
     const {data, source, _downsampled_indices, _is_trivial, _cached_columns} = this
     if(_is_trivial){

@@ -50,3 +50,6 @@ class HistoNdProfile(ColumnarDataSource):
     conditions = List(Any, help="[series, column that must hold a condition, the selection's name, menu, entry of the menu]")
     unweighted_entries = List(Any, help="[series, menu of weights, [the entries that mean no weight]]")
     chosen = List(Any, help="[menu, its chosen entry]")
+    # PHASE_5_6, the memory work: how the quantiles of dfdraw's statistics are found; see checkQuantileAlgorithm
+    quantile_algorithm = Enum("automatic", "exact", "counted", default="automatic")
+    quantile_steps = Int(default=1000, help="the number of steps of the range of Y for \"counted\"")

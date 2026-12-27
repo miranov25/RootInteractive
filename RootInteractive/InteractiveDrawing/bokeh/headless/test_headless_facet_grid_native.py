@@ -628,9 +628,14 @@ def test_n6_today_the_old_way_median_against_the_oracle(node_session, tmp_path):
 
 
 # ====================================================================================== N7: the models and arrays
+# PHASE_5_6, the memory work: a grid's histogram keeps the cell of each row (RowCells.ts; a new array at each calculation)
+# instead of its own bins, row order and copies; CELLS_JS gives it, or null
+CELLS_JS = "(h => { for (const c of (h._row_cells ?? new Map()).values()) return c.cells.cells; return null })"
 ARRAYS_JS = r"""() => {
   const h = window.__riH.models().filter(m => m.type === 'HistoNdCDS');
+  const cells = """ + CELLS_JS + r""";
   return window.__riH.encode(h.map(m => ({name: m.name,
+    cells: cells(m) == null ? null : cells(m).byteLength,
     bins: m._bin_indices == null ? null : m._bin_indices.length,
     sorted: m._sorted_indices == null ? null : m._sorted_indices.length,
     pool: m._sorted_column_pool == null ? null : m._sorted_column_pool.length}))); }"""
@@ -652,17 +657,16 @@ def test_n7_today_one_histogram_per_cell(node_session, tmp_path):
 @_node()
 @pytest.mark.parametrize("grid", ["4x5", "4x3x5", "16x5"])
 def test_n7_one_histogram_and_one_set_of_arrays(node_session, tmp_path, grid):
-    """N7: whatever the number of cells (4, 12, 16): exactly one HistoNdCDS and one HistoNdProfile; one bin array
-    of all rows, one list of the selected rows in bin order, at most one pooled copy of Y. The dense bin count is
-    printed (it does not depend on the rows)."""
+    """N7: whatever the number of cells (4, 12, 16): exactly one HistoNdCDS and one HistoNdProfile; one array with the cell of
+    each row, 2 bytes per row, and no other array per row (PHASE_5_6, the memory work; before: the bins, the row order and
+    a copy of Y). The dense bin count is printed (it does not depend on the rows)."""
     df, g = _table(ROWS_SMALL), F.GRIDS[grid]
     F.node_open(node_session, _native(tmp_path, df, g))
     _read_projection(node_session, g)
     counts = F.node_eval(node_session, F.COUNT_JS)
     assert counts.get("HistoNdCDS") == 1 and counts.get("HistoNdProfile") == 1, counts
     (a,) = F.node_eval(node_session, ARRAYS_JS)
-    inside = int(np.asarray(F.oracle(df, g)["entries"]).sum())
-    assert a["bins"] == len(df) and a["sorted"] == inside and (a["pool"] or 0) <= 1, (a, len(df), inside)
+    assert a["cells"] == 2 * len(df) and a["bins"] is None and a["sorted"] is None and not a["pool"], (a, len(df))
     print(f"N7 {grid}: dense bins {int(np.prod([x[1] for x in F.axes(g)]))}")
 
 
@@ -767,13 +771,15 @@ def test_n11_the_new_grid_adds_up_to_the_plain_profile(node_session, tmp_path):
 
 
 # ====================================================================================== N12: the group control
+# the arrays per row: the bins and the row order, or the cells of the rows (a grid)
+ROW_ARRAYS_JS = "(h => h._bin_indices != null ? [h._bin_indices, h._sorted_indices] : [" + CELLS_JS + "(h), null])"
 SAVE_ARRAYS_JS = r"""() => { const h = window.__riH.models().filter(m => m.type === 'HistoNdCDS')[0];
-  const a = [h._bin_indices, h._sorted_indices];
+  const a = """ + ROW_ARRAYS_JS + r"""(h);
   window.__riArrays = a; window.__riCopies = a.map(x => x == null ? null : Array.from(x));
-  return a[0] != null && a[1] != null; }"""          # review R1 B: both arrays exist when saved
+  return a[0] != null && (a[1] != null || h._bin_indices == null); }"""      # review R1 B: the arrays exist when saved
 # review C3: the same arrays (identity) with the same contents (no change in place)
 SAME_ARRAYS_JS = r"""() => { const h = window.__riH.models().filter(m => m.type === 'HistoNdCDS')[0];
-  const a = [h._bin_indices, h._sorted_indices];
+  const a = """ + ROW_ARRAYS_JS + r"""(h);
   const same = (x, c) => (x == null && c == null) || (x != null && c != null && x.length === c.length &&
                                                        Array.prototype.every.call(x, (v, i) => v === c[i]));
   return a[0] === window.__riArrays[0] && a[1] === window.__riArrays[1] &&
@@ -870,9 +876,9 @@ def _plain_check(session, df, mask, y_range=F.Y_RANGE):
 
 
 KEEP_BINS_JS = r"""() => { const h = window.__riH.models().filter(m => m.type === 'HistoNdCDS');
-  window.__riBins = h.map(m => m._bin_indices); return h.length; }"""
+  window.__riBins = h.map(m => """ + ROW_ARRAYS_JS + r"""(m)[0]); return h.length; }"""
 SAME_BINS_JS = r"""() => window.__riH.models().filter(m => m.type === 'HistoNdCDS')
-  .every((m, i) => m._bin_indices != null && m._bin_indices === window.__riBins[i])"""
+  .every((m, i) => { const a = """ + ROW_ARRAYS_JS + r"""(m)[0]; return a != null && a === window.__riBins[i] })"""
 
 
 def _bins_recomputed(session):

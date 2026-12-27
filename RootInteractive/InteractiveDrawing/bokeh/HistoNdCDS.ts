@@ -3,6 +3,7 @@ import {Model} from "model"
 import * as p from "core/properties"
 import {uniformBinEdges, uniformInRangeBin, numpyRange, binCentres} from "./HistogramBinEdges"
 import {ri_debug} from "./RIDebug"
+import {CellAxis, RowCells, cells_of_table, compute_cells} from "./RowCells"
 
 export namespace HistoNdCDS {
   export type Attrs = p.AttrsOf<Props>
@@ -57,7 +58,6 @@ export class HistoNdCDS extends ColumnarDataSource {
     this.view = null
     this._bin_indices = null
     this._bin_indices_dirty = true
-    this.invalidate_cached_bins()
     this.update_nbins()
     this._stale_range = true
     this.changed_histogram = false
@@ -68,8 +68,10 @@ export class HistoNdCDS extends ColumnarDataSource {
   connect_signals(): void {
     super.connect_signals()
 
+    // PHASE_5_6, the memory work: before this histogram listens to the table, so that the shared cells know of a change first
+    cells_of_table(this.source)
     this.connect(this.source.change, () => {
-      this.invalidate_cached_bins()
+      this._bin_indices_dirty = true
       this.change_selection()
     })
     this.connect(this.properties.weights.change, () => {
@@ -421,6 +423,46 @@ export class HistoNdCDS extends ColumnarDataSource {
       bincount[i] = acc
     }
     return bincount
+  }
+
+  // PHASE_5_6, the memory work: the cell of each row for the projection onto all axes but axis_idx, shared with every other
+  // histogram of the table that has the same axes (RowCells.ts). The profile with dfdraw's statistics uses these instead of
+  // the bins, the row order and the sorted copies above.
+  private _row_cells: Map<number, {key: string, cells: RowCells}> = new Map()
+
+  public row_cells(axis_idx: number): RowCells {
+    if(this._stale_range){
+      this.update_range()
+    }
+    const axes: CellAxis[] = []
+    for(let i = 0; i < this.dim; i++){
+      if(i === axis_idx) continue
+      axes.push({variable: this.sample_variables[i], nbins: this._nbins[i], range_min: this._range_min[i],
+                 range_max: this._range_max[i], scale: this._transform_scale[i], origin: this._transform_origin[i],
+                 edges: this._bin_edges[i]})
+    }
+    const key = JSON.stringify(axes.map(a => [a.variable, a.nbins, a.range_min, a.range_max]))
+    const table = cells_of_table(this.source)
+    const before = this._row_cells.get(axis_idx)
+    if(before != null && before.key !== key){
+      this._row_cells.delete(axis_idx)
+      if(![...this._row_cells.values()].some(c => c.key === before.key)) table.release(this, before.key)
+    }
+    const n_rows = this.source.get_length()!
+    const cells = table.get(this, key, n_rows, (version: number) => {
+      const columns = axes.map(a => this.source.get_column(a.variable) as ArrayLike<number>)
+      return compute_cells(columns, axes, n_rows, version)
+    })
+    this._row_cells.set(axis_idx, {key, cells})
+    return cells
+  }
+
+  // the range of one axis, as the bins use it
+  public axis_range(axis_idx: number): [number, number] {
+    if(this._stale_range){
+      this.update_range()
+    }
+    return [this._range_min[axis_idx], this._range_max[axis_idx]]
   }
 
   getbin(idx: number, _sample: ArrayLike<number>[]): number{

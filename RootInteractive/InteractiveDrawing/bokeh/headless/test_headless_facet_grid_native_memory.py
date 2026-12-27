@@ -33,14 +33,7 @@ from .test_headless_facet_grid_native_drawing import KnownDefect, _node, _python
 GRID = pytest.mark.feature("DISPLAY.nd_grid_drawing")
 _OPTION = "the option quantile_algorithm does not exist yet"
 _ARRAYS = "each histogram keeps its own arrays"
-KNOWN_WRONG = {
-    "test_m1_automatic_and_exact_are_the_same_numbers": _OPTION, "test_m2_counted_is_less_than_a_step_away": _OPTION,
-    "test_m2_counted_is_exact_where_it_can_be": _OPTION, "test_m2_the_menu_on_the_page": _OPTION,
-    "test_m3_all_histograms_share_one_array": _ARRAYS, "test_m3_other_x_bins_make_one_new_array": _ARRAYS,
-    "test_m5_wrong_options_are_refused_by_name": _OPTION, "test_m6_memory_per_row": _ARRAYS,
-    "test_m6_a_closed_tab_calculates_nothing": "closed tabs are calculated when the page opens",
-    "test_m9_selections_and_weights_are_sent_small": "the series are sent with 4 and 8 bytes per row",
-    "test_m7_the_page_says_when_a_median_is_counted": _OPTION}
+KNOWN_WRONG = {}                          # the code commit empties it
 LEVELS = [.1, .5, .75]
 COLUMNS = ["count", "entries", "sum_w2", "mean", "std", "sem"]
 LIMIT = 12.0                              # bytes per row that the histograms may keep
