@@ -1,5 +1,6 @@
 from bokeh.models import *
 from RootInteractive.InteractiveDrawing.bokeh.bokehTools import *
+from RootInteractive.InteractiveDrawing.bokeh.PageStates import PageStates, addSnapshotsTab, fillPageStates, pageOption
 import logging
 
 
@@ -130,6 +131,9 @@ class bokehDrawSA(object):
                 >>> xxx = bokehDrawSA.fromArray(df, "A>0", figureArray, widgetParams, layout=figureLayoutDesc, tooltips=tooltips,
                 >>>                        widgetLayout=widgetLayoutDesc, sizing_mode="scale_width", histogramArray=histoArray)
 
+        The page option snapshots (PHASE_5_6_1): True adds the tab "Snapshots", where the state of all controls is saved under a
+        name and restored; a path or a dictionary gives saved states to the page. See PageStates.py.
+
         :return:
         """
         options={
@@ -139,6 +143,8 @@ class bokehDrawSA(object):
             "sourceArray": []
         }
         options.update(kwargs)
+        snapshots = pageOption(options.pop("snapshots", None))
+        options["page_controls"] = pageControls = []          # filled by the page builder: every control with its name
         kwargs=options
         tmp=""
         optionList=[]
@@ -182,11 +188,19 @@ class bokehDrawSA(object):
         if isinstance(self.widgetLayout, list) or isinstance(self.widgetLayout, dict):
             widgetList=processBokehLayoutArray(self.widgetLayout, self.plotArray[nFigures:], self.plotDict)
             widgetList = _withLegendLine(widgetList, [v for k, v in self.plotDict.items() if k.startswith("ri_table_line:")])
+        pageStates = PageStates()
+        if snapshots is not None and snapshots.get("tab", True):
+            widgetList = addSnapshotsTab(widgetList, pageStates)
         page_fit = pageFit(options)
         if page_fit is not None:                    # PHASE_5_6 group C: figures and controls on one screen
             self.pAll = fitPage(self.figure, widgetList, page_fit)
         else:
             self.pAll=gridplotRow([self.figure, widgetList], sizing_mode=self.options.get('sizing_mode', 'scale_width'))
+        # PHASE_5_6_1: on every page, so that the tests and a monitor restore a state as the user does
+        self.pAll.tags = list(self.pAll.tags) + [pageStates]
+        fillPageStates(pageStates, snapshots, pageControls, self.pAll, self.paramDict, options.get("parameterArray"),
+                       self.dataSource, options.get("sourceArray"))
+        self.pageStates = pageStates
         self.widgetList=widgetList
         #self.pAll=column([self.figure,widgetList],sizing_mode=self.options['sizing_mode'])
         self.handle=show(self.pAll,notebook_handle=self.isNotebook)

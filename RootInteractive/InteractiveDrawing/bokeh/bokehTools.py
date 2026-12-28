@@ -52,6 +52,7 @@ from RootInteractive.InteractiveDrawing.bokeh.GridLabels import GridLabels
 from RootInteractive.InteractiveDrawing.bokeh.FitGrid import FitGrid
 from RootInteractive.InteractiveDrawing.bokeh.PageFit import PageFit
 from RootInteractive.InteractiveDrawing.bokeh.QuantileCurveLabels import QuantileCurveLabels
+from RootInteractive.InteractiveDrawing.bokeh.PageStates import registerControl  # PHASE_5_6_1: the snapshots
 from bokeh.models import LabelSet
 from RootInteractive.InteractiveDrawing.bokeh.LazyIntersectionFilter import LazyIntersectionFilter
 from RootInteractive.InteractiveDrawing.bokeh.ClientLinearFitter import ClientLinearFitter
@@ -3494,6 +3495,7 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                         sources.update(used_names_local)
             rangeKind = variables[0] in ("slider", "range", "spinnerRange")
             popupState = None
+            widgetToggle = None
             popup = statsText = controlName = None        # PHASE_5_4 stage 3: kept with the control for the statistics
             if rangeKind and optionWidget["callback"] == "parameter":
                 bad = [k for k in ("missing", "outside") if k in optionWidget]
@@ -3673,6 +3675,14 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                     filter.change.emit()
                     """))
                 widgetFull = row([widgetFull, widgetToggle], sizing_mode=optionLocal.get("sizing_mode", "inherit"))
+            # PHASE_5_6_1: the control's fixed name: the parameter it moves, or its own name, or its column as written
+            ofParameter = optionWidget["callback"] == "parameter"
+            if not (ofParameter and variables[0] == "spinnerRange"):          # that pair moves nothing
+                registerControl(options, variables[1][0] if ofParameter else optionWidget.get("name", variables[1][0]), variables[0],
+                                [localWidgetMin, localWidgetMax] if variables[0] == "spinnerRange" else [localWidget],
+                                popup=popup, toggle=widgetToggle, widgetFilter=widgetFilter,
+                                integer=ofParameter and _isNumberOfBins(cdsDict, variables[1][0]),
+                                table=None if ofParameter else cds_names[0], column=variables[1][0], isParameter=ofParameter)
             plotArray.append(widgetFull)
             if "name" in optionWidget:
                 plotDict[optionWidget["name"]] = widgetFull
@@ -3740,6 +3750,9 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
             popup = _makeControlPopup(label, ("include", outside, off, label, True), widgetFilter, [localWidget],
                                       widgetName, texts=_QUERY_TEXTS)
             statsText = _statsText(widgetName) if controlCounts else None
+            # PHASE_5_6_1: a query without a name is called by its table, never by its place on the page
+            registerControl(options, optionWidget.get("name", "textQuery" if cds_used is None else f"{cds_used}.textQuery"), "textQuery",
+                            [localWidget], popup=popup, table=cds_used)
             localWidget = _listTitleRow(localWidget, popup, statsText)
             plotArray.append(localWidget)
             plotDict[widgetName] = localWidget
@@ -3757,6 +3770,7 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
             # PHASE_5 Group 6c (TQ-D3): the state of the functions built from this text, if any
             if paramDict[variables[1][0]].get("text_function_transforms"):
                 markTextFunctionField(localWidget, paramDict[variables[1][0]]["text_function_transforms"])
+            registerControl(options, variables[1][0], "text", [localWidget], column=variables[1][0], isParameter=True)
             plotArray.append(localWidget)
             if "name" in optionWidget:
                 plotDict[optionWidget["name"]] = localWidget
