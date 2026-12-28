@@ -3,7 +3,11 @@ import * as p from "core/properties"
 
 export namespace KeptDataRange1d {
   export type Attrs = p.AttrsOf<Props>
-  export type Props = DataRange1d.Props
+  export type Props = DataRange1d.Props & {
+    counts: p.Property<boolean>
+    from_zero: p.Property<boolean>
+    keep: p.Property<boolean>
+  }
 }
 
 export interface KeptDataRange1d extends KeptDataRange1d.Attrs {}
@@ -17,11 +21,30 @@ export class KeptDataRange1d extends DataRange1d {
 
   static __name__ = "KeptDataRange1d"
 
+  static {
+    this.define<KeptDataRange1d.Props>(({Boolean}) => ({
+      counts: [Boolean, false],
+      from_zero: [Boolean, false],
+      keep: [Boolean, true],
+    }))
+  }
+
   // Several plots can share the range, and each of them reports its curves when it is painted. So the question is not what
   // the painted plot shows, but whether a curve of any plot has a point now.
   override update(...args: Parameters<DataRange1d["update"]>): void {
-    if (Number.isFinite(this.start) && Number.isFinite(this.end) && !this._has_points()) return
+    if (this.keep && Number.isFinite(this.start) && Number.isFinite(this.end) && !this._has_points()) return
     super.update(...args)
+  }
+
+  override _compute_range(min: number, max: number): [number, number] {
+    const log = this.scale_hint === "log"
+    // nothing was drawn yet, for example in a tab that was never opened: an axis with numbers, because Bokeh does not paint
+    // an axis without them, and a page with a formula on such an axis never says that it is ready
+    if (!(Number.isFinite(min) && Number.isFinite(max)) && !(Number.isFinite(this.start) && Number.isFinite(this.end))) {
+      return log ? [1, 10] : [0, 1]
+    }
+    const [start, end] = super._compute_range(min, max)
+    return this.from_zero && min >= 0 && !log ? [0, end] : [start, end]
   }
 
   private _has_points(): boolean {
@@ -29,7 +52,7 @@ export class KeptDataRange1d extends DataRange1d {
       if (this.only_visible && !r.visible) continue
       const field = r.glyph?.y?.field
       if (field == null) continue                          // the ends of the error bars go with their curve
-      for (const v of r.data_source.get_column(field) ?? []) if (Number.isFinite(v)) return true
+      for (const v of r.data_source.get_column(field) ?? []) if (Number.isFinite(v) && !(this.counts && v === 0)) return true
     }
     return false
   }

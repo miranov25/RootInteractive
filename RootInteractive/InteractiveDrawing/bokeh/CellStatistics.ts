@@ -6,8 +6,8 @@ import {lerp, quantile_of_sorted} from "./MathUtils"
 // buffer that the whole page shares and that is given back when the calculation has ended.
 
 // What is read: y, the averaged column, only rows with range_min <= y <= range_max; cells, the cell of each row (`none`:
-// no cell); view, the selected rows (null: all); weights (null: no weight).
-export type CellRows = {y: ArrayLike<number>, range_min: number, range_max: number, cells: ArrayLike<number>, none: number,
+// no cell); view, the selected rows (null: all); weights (null: no weight). y null: a count without an averaged column.
+export type CellRows = {y: ArrayLike<number> | null, range_min: number, range_max: number, cells: ArrayLike<number>, none: number,
                         n_cells: number, n_rows: number, view: ArrayLike<any> | null, weights: ArrayLike<number> | null}
 
 export type CellMoments = {entries: Float64Array, count: Float64Array, sum_w2: Float64Array, mean: Float64Array,
@@ -19,6 +19,7 @@ export type CellMoments = {entries: Float64Array, count: Float64Array, sum_w2: F
 // - Weighted: entries = W = sum w; mean = sum w v / W; std = sqrt(sum w (v - mean)^2 / W); sem = std / sqrt(n_eff),
 //   n_eff = W^2 / sum w^2; signed weights accepted (F5 a). In this order (review C7): W <= 0 gives NaN mean, std and sem,
 //   even for one row; one row with W > 0 gives 0; a negative variance gives NaN, not 0.
+// Without y (a histogram's counts) the mean, std and sem are missing values.
 // Two passes (the mean, then the squares), as numpy and dfdraw compute them. "w - w === 0" is isFinite(w).
 export function cell_moments(rows: CellRows, weighted: boolean): CellMoments {
   const {y, range_min, range_max, cells, none, n_cells, n_rows, view, weights} = rows
@@ -29,8 +30,8 @@ export function cell_moments(rows: CellRows, weighted: boolean): CellMoments {
   for (let i = 0; i < n_rows; i++) {
     const c = cells[i]
     if (c === none || (view !== null && !view[i])) continue
-    const v = y[i]
-    if (!(v >= range_min && v <= range_max)) continue
+    const v = y === null ? 0 : y[i]
+    if (y !== null && !(v >= range_min && v <= range_max)) continue
     if (weights === null) {
       count[c]++
       S[c] += v
@@ -46,6 +47,11 @@ export function cell_moments(rows: CellRows, weighted: boolean): CellMoments {
     } else S[c] += v
   }
   const norm = weighted ? W : count
+  if (y === null) {
+    const nothing = new Float64Array(n_cells).fill(NaN)
+    return {entries: norm, count, sum_w2: weights === null ? count : W2, mean: nothing, std: nothing, sem: nothing,
+            ok: Array.from(count, (n) => n > 0)}
+  }
   const mean = new Float64Array(n_cells)
   for (let c = 0; c < n_cells; c++) mean[c] = count[c] > 0 && norm[c] > 0 ? S[c] / norm[c] : NaN
   const squares = new Float64Array(n_cells)
@@ -188,7 +194,8 @@ const is_valid_level = (q: number): boolean => q >= 0 && q <= 1
 // the needed places of the order are found; with a weight each cell is sorted. A cell with a negative weight has NaN.
 function exact_quantiles(rows: CellRows, count: ArrayLike<number>, weighted: boolean, levels: number[], rule: string): Float64Array[] {
   // a cell with count 0 is left out, also where it has rows
-  const {y, range_min, range_max, cells, none, n_cells, n_rows, view, weights} = rows
+  const {range_min, range_max, cells, none, n_cells, n_rows, view, weights} = rows
+  const y = rows.y!
   const out = levels.map(() => new Float64Array(n_cells).fill(NaN))
   const first = new Float64Array(n_cells + 1)
   for (let c = 0; c < n_cells; c++) first[c + 1] = first[c] + count[c]
@@ -269,7 +276,8 @@ function steps_of(rows: CellRows, n_steps: number): Steps | null {
 //   step equals the level within this rounding, the step is not certain, and the cell is calculated exactly (reviews of
 //   GPT43.RI and GPT44.RI). Sums of whole numbers have no rounding.
 function counted_quantiles(rows: CellRows, count: ArrayLike<number>, steps: Steps, weighted: boolean, levels: number[], rule: string): Float64Array[] {
-  const {y, range_min, range_max, cells, none, n_cells, n_rows, view, weights} = rows
+  const {range_min, range_max, cells, none, n_cells, n_rows, view, weights} = rows
+  const y = rows.y!
   const {first, width, n: n_steps} = steps
   const out = levels.map(() => new Float64Array(n_cells).fill(NaN))
   const table = weighted ? new Float64Array(n_cells * n_steps) : new Uint32Array(n_cells * n_steps)

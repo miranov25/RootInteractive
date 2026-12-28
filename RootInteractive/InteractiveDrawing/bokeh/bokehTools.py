@@ -17,7 +17,7 @@ import logging
 import os.path
 from IPython import get_ipython
 from bokeh.models.widgets import Select, Slider, RangeSlider, MultiSelect, TableColumn, TextAreaInput, Toggle, Spinner, Dropdown
-from bokeh.models import CustomJS, ColumnDataSource, InlineStyleSheet, CategoricalColorMapper
+from bokeh.models import CustomJS, ColumnDataSource, DataRange1d, InlineStyleSheet, CategoricalColorMapper
 from RootInteractive.InteractiveDrawing.bokeh.bokehVisJS3DGraph import BokehVisJSGraph3D
 from RootInteractive.InteractiveDrawing.bokeh.HistogramCDS import HistogramCDS
 from RootInteractive.InteractiveDrawing.bokeh.MarkerTeeHead import MarkerTeeHead
@@ -41,6 +41,7 @@ from RootInteractive.InteractiveDrawing.bokeh.BandPolygons import BandPolygons
 from RootInteractive.InteractiveDrawing.bokeh.HistogramQuantiles import HistogramQuantiles
 from RootInteractive.InteractiveDrawing.bokeh.LegendRows import LegendRows
 from RootInteractive.InteractiveDrawing.bokeh.KeptDataRange1d import KeptDataRange1d
+from RootInteractive.InteractiveDrawing.bokeh.HistogramOutline import HistogramOutline
 from RootInteractive.InteractiveDrawing.bokeh.styleTable import (AXES_TITLESIZE, LAYOUT_KEYS, MANY_GROUPS, NOT_GIVEN,
                                                                    bokehMarker, checkLayoutValue, checkStyle, fontSize,
                                                                    groupColors, lineDash, paletteColors, ptToPx,
@@ -289,6 +290,18 @@ def fitPage(figures, controls, tabs):
                    sizing_mode="stretch_width", name="ri_page")
 
 
+def _tablesOfTab(plots):
+    """The tables that LazyTabs watches: a plot of a closed tab calculates nothing."""
+    out = []
+    for renderer in (r for p in plots for r in p.renderers):
+        table = renderer.data_source
+        if isinstance(table, HistogramOutline):              # the bins from which a histogram's line is made
+            table = table.source
+        if isinstance(table, DownsamplerCDS):
+            out.append(table)
+    return out
+
+
 def processBokehLayoutArrayRenderers(widgetLayoutDesc, widgetArray: list, widgetDict: dict={}, isHorizontal: bool=False, options: dict=None):
     if options is None:
         options = {
@@ -300,7 +313,7 @@ def processBokehLayoutArrayRenderers(widgetLayoutDesc, widgetArray: list, widget
     if isinstance(widgetLayoutDesc, dict) and "facetGrid" in widgetLayoutDesc:
         # PHASE_5_2 stage 5 (FR-RI-5): a facet grid with its titles, headings, one legend and a footer
         grid, cells = buildFacetGrid(widgetLayoutDesc, widgetArray, widgetDict)
-        return grid, [i.data_source for f in cells for i in f.renderers if isinstance(i.data_source, DownsamplerCDS)]
+        return grid, _tablesOfTab(cells)
     if isinstance(widgetLayoutDesc, dict):
         tabsModel = LazyTabs(sizing_mode=options.get("sizing_mode", "scale_width"))
         tabs = []
@@ -365,11 +378,10 @@ def processBokehLayoutArrayRenderers(widgetLayoutDesc, widgetArray: list, widget
         if "plot_height" in optionLocal and not isinstance(figure, FitGrid):
             figure.height = optionLocal["plot_height"]
         if isinstance(figure, Plot):
-            renderers += [i.data_source for i in figure.renderers if isinstance(i.data_source, DownsamplerCDS)]
+            renderers += _tablesOfTab([figure])
         elif isinstance(figure, GridBox):
             # PHASE_5_3 stage 2: a facet grid drawn from one histogram takes the place of its figure entry
-            renderers += [i.data_source for c in figure.children if isinstance(c[0], Plot) for i in c[0].renderers
-                          if isinstance(i.data_source, DownsamplerCDS)]
+            renderers += _tablesOfTab([c[0] for c in figure.children if isinstance(c[0], Plot)])
 
     if isHorizontal:
         return row(widgetRows, sizing_mode=options['sizing_mode']), renderers
@@ -707,24 +719,25 @@ def _legendInside(fig, legend, options, plot_height):
     fig.add_layout(legend)
 
 
-def _noDataText(fig, sources, y_names, profiles=(), curves=()):
+def _noDataText(fig, sources, y_names, profiles=(), curves=(), counts=False):
     """PHASE_5_6 group C (the Architect's decision of 2026-12-23): a cell that a cut empties stays in its place and says
     "(no data)", as dfdraw does. The text is shown while none of the cell's curves has a point; it is checked when their
     rows change and when the cell gets its size. y_names: the Y column of each source.
     Delivery 2 v0.2: where the browser finds a selection that is not a condition (profiles), its curve is not drawn, and
     every cell names the selection.
-    The review of Claude20.RI: only the shown curves count (curves: one renderer for each source); all, if none is shown."""
+    The review of Claude20.RI: only the shown curves count (curves: one renderer for each source); all, if none is shown.
+    counts: a bin without rows has the count 0, which is no point."""
     from bokeh.models import CustomJS
     label = _cellText(fig, "(no data)")
     label.visible = False
     check = CustomJS(args={"label": label, "sources": sources, "columns": y_names, "profiles": list(profiles),
-                           "curves": list(curves)}, code="""
+                           "curves": list(curves), "counts": counts}, code="""
         // whether any curve of the cell has a point: the first finite Y ends the search
         let empty = true
         const all = curves.every(c => !c.visible)
         for (const [i, s] of sources.entries()) {
             if (!all && !curves[i].visible) continue
-            for (const v of (s.get_column(columns[i]) ?? [])) if (Number.isFinite(v)) { empty = false; break }
+            for (const v of (s.get_column(columns[i]) ?? [])) if (Number.isFinite(v) && !(counts && v === 0)) { empty = false; break }
             if (!empty) break
         }
         const wrong = []
@@ -1117,6 +1130,8 @@ GRID_ENTRY_KEYS = FACET_ENTRY_KEYS + ("source", "name", "filter", "facetGrid", "
                                       "plot_width", "tools", "x_axis_type", "y_axis_type",
                                       # PHASE_5_6 group B: error bars, minimum entries, group markers, the entry's style
                                       "error", "min_entries", "group_markers", "style",
+                                      # PHASE_5_6 delivery 2: a histogram's counts, with dfdraw's parameter names
+                                      "histtype", "hist_errors",
                                       # PHASE_5_6 group C: the grid's structure, with dfdraw's parameter names
                                       "ncols", "sharex", "sharey", "share_x", "share_y", "shared_xlabel",
                                       "shared_ylabel", "xlabel", "ylabel", "facet_label_format",
@@ -1142,6 +1157,31 @@ CURVE_MARKERS = ["circle", "square", "triangle", "diamond", "inverted_triangle",
 # variable (marker and line style together)
 VECTOR_STYLES = ("color", "linestyle", "marker", "marker+linestyle")
 MAX_DENSE_BINS = 10 ** 6
+# PHASE_5_6 delivery 2, counts: the Y columns that an entry may name (bin_count is the histogram's own name for the sum of
+# the weights, the number of rows without a weight), and dfdraw's kinds of a histogram
+COUNT_COLUMNS = {"bin_count": "entries", "entries": "entries", "count": "count"}
+HIST_TYPES = ("step", "stepfilled", "bar")
+
+
+def _countsOf(cdsDict, paramDict, source):
+    """PHASE_5_6 delivery 2 (requirement R2): the counts of a histogram without a Y axis. The source of a grid entry is
+    usually a profile; where it is a histogram, its axes are X, the facets and the groups, and this makes the "profile" with
+    no averaged axis that counts the rows of its bins, by the same code: selections, weights, cuts and shared memory work as
+    for a profile. Returns its name; any other source is returned as it is."""
+    hist = cdsDict.get(source) if isinstance(source, str) else None
+    if (hist or {}).get("type") not in ("histo2d", "histoNd"):
+        return source
+    name = f"{source}_counts"
+    if name not in cdsDict:
+        like = {k: v for k, v in hist.items() if not k.startswith("quantile")}
+        _, series_kind, method = checkProfileStatistics({**like, "statistics": "dfdraw", "unbinned_projections": True},
+                                                        paramDict, cdsDict)
+        leave = ("cdsOrig", "cdsFull", "cdsSel", "filters", "legend_field", "marker", "colorZvar", "quantile_algorithm",
+                 "quantile_steps")
+        cdsDict[name] = {**{k: v for k, v in cdsDict[f"{source}_0"].items() if k not in leave}, "name": name, "axis": -1,
+                         "quantiles": [], "sum_range": [], "unbinned": True, "statistics": "dfdraw", "series_kind": series_kind,
+                         "quantile_method": method, "counts": True}
+    return name
 
 
 def _facetNames(entry, key):
@@ -1367,7 +1407,8 @@ def _gridStructure(entry, facets, style=None):
     style = style or {}
     given = [k for k in GRID_STRUCTURE_KEYS if entry.get(k) is not None] + [k for k in LAYOUT_KEYS if k in style]
     # a page fitted to the window (page_layout) builds every grid by the common rule
-    # and so does every grid with several Y, selections or weights (PHASE_5_6 delivery 2)
+    # and so does every grid with several Y, selections or weights, two group variables in the new look, or counts
+    # (PHASE_5_6 delivery 2)
     if not given and facets and entry.get("group_by") is not None and entry.get("page_layout") is None \
             and not entry.get("_curves"):
         return {}
@@ -1785,7 +1826,8 @@ def _profileOfSeries(cdsDict, paramDict, source, wanted, grid):
         raise ValueError(f"facet_by / group_by: the histogram {hist['name']!r} takes its weight from the parameter {own!r}; "
                          f"with selection_vector or weights_vector write the weights into weights_vector")
     own_kind = (hist.get("series_kind") or {}).get(str(own), "weighted")
-    median = bool(hist.get("quantiles"))
+    counts = bool(projection.get("counts"))
+    median = bool(hist.get("quantiles")) and not counts
     series, kinds, conditions, unweighted, read = {}, {}, [], [], {}
 
     for selection, weight in wanted:
@@ -1820,15 +1862,19 @@ def _profileOfSeries(cdsDict, paramDict, source, wanted, grid):
     copied = {k: v for k, v in hist.items() if k not in leave}
     if isinstance(copied.get("quantile_method"), dict):
         copied.pop("quantile_method")        # one rule per series: of the histogram's own series
+    if counts:                               # rows are counted; nothing is averaged
+        copied = {k: v for k, v in copied.items() if not k.startswith("quantile")}
+        copied.update({"statistics": "dfdraw", "unbinned_projections": True})
+    axis = "counts" if counts else projection["axis"]
     copied.update({"name": name, "weights": parameter, "series_kind": kinds, "series_of_grid": True})
     paramDict[parameter] = {"name": parameter, "value": values, "options": values, "subscribed_events": []}
     statistics, series_kind, method = checkProfileStatistics(copied, paramDict, cdsDict)
     cdsDict[name] = copied
-    cdsDict[f"{name}_{projection['axis']}"] = {
-        **{k: v for k, v in projection.items() if k not in leave}, "name": f"{name}_{projection['axis']}", "source": name,
+    cdsDict[f"{name}_{axis}"] = {
+        **{k: v for k, v in projection.items() if k not in leave}, "name": f"{name}_{axis}", "source": name,
         "weights": parameter, "statistics": statistics, "series_kind": series_kind, "quantile_method": method,
         "conditions": conditions, "unweighted_entries": unweighted}
-    return f"{name}_{projection['axis']}", {k: str(v) for k, v in series.items()}
+    return f"{name}_{axis}", {k: str(v) for k, v in series.items()}
 
 
 def _checkSeveralCurves(variables, entry, cdsDict, paramDict):
@@ -1845,6 +1891,7 @@ def _checkSeveralCurves(variables, entry, cdsDict, paramDict):
     description, as checkFacetGridEntry, with "curves": one description per curve."""
     own = variables[-1] if isinstance(variables[-1], dict) else {}
     sources = entry["source"] if isinstance(entry.get("source"), list) else [entry.get("source")]
+    sources = [_countsOf(cdsDict, paramDict, s) for s in sources]
     ys = variables[1] if isinstance(variables[1], list) else [variables[1]]
     if not sources or not ys:
         raise ValueError(f"facet_by / group_by: an empty list; got source {entry.get('source')!r}, Y {variables[1]!r}")
@@ -1939,7 +1986,12 @@ def _checkSeveralCurves(variables, entry, cdsDict, paramDict):
     elif not isinstance(labels, list) or len(labels) != n or len(set(map(str, labels))) != n:
         raise ValueError(f"curve_labels must be a list of {n} different names, one per curve; got {labels!r}")
     labels = [str(w) for w in labels]
-    look = _curveLook(entry, own, first["style"], parts, labels, first["groups"], entry.get("visualization_type"))
+    vtype = "line" if first["histtype"] else entry.get("visualization_type")          # a histogram's outline is a line
+    look = _curveLook(entry, own, first["style"], parts, labels, first["groups"], vtype)
+    if first["histtype"] and look["colors"]:
+        look["dashes"] = None                # the colour is enough, as in dfdraw; dashes make short steps hard to see
+    two = first["two"] and _twoGroupsLook(entry, first["style"], first["groups"], vtype,
+                                          [part for part in ("markers", "dashes") if look[part]], first["histtype"])
     shown = set(labels) if entry.get("curve_shown") is None else \
         _shownValues(paramDict, "curve_shown", entry["curve_shown"], labels, "curves")
     # the Y title (dfdraw's rule, curvesLabel): one Y by its own title; several Y by the names given, if nothing else differs,
@@ -1950,9 +2002,106 @@ def _checkSeveralCurves(variables, entry, cdsDict, paramDict):
     elif n_y > 1 and len({y for _, y in pairs}) == 1:
         titles = y_names
     heading = [w for w, use in zip(("variable", "selection", "weight"), differ) if use]
-    return {**first, "series": labels, "shown_curves": shown, "curves": curves, "look": look,
+    return {**first, "series": labels, "shown_curves": shown, "curves": curves, "look": look, "two": two,
             "curves_title": ", ".join(heading).capitalize(),
             "y_label": curvesLabel(titles)}
+
+
+def _histogramType(own, entry, counts, vtype, style):
+    """PHASE_5_6 delivery 2 (requirement R17): how the counts are drawn: one of HIST_TYPES, or None for lines or markers
+    through the counts (visualization_type). Left out both: dfdraw's hist.histtype."""
+    for key in ("histtype", "hist_errors"):
+        if not counts and own.get(key):
+            raise ValueError(f"facet_by / group_by: {key} is used with the counts of a histogram; the source "
+                             f"{own.get('source')!r} is a profile")
+    if own.get("hist_errors") not in (None, True, False):
+        raise ValueError(f"facet_by / group_by: hist_errors must be True or False; got {own['hist_errors']!r}")
+    if not counts:
+        return None
+    given = entry.get("histtype")
+    if given is not None and vtype is not None:
+        raise ValueError(f"facet_by / group_by: histtype {given!r} and visualization_type {vtype!r} are two ways to draw the "
+                         f"counts; give one of them")
+    if vtype is not None:
+        return None
+    kind = given if given is not None else styleValue("hist.histtype", NOT_GIVEN, style)
+    if kind not in HIST_TYPES:
+        raise ValueError(f"facet_by / group_by: histtype {kind!r}; one of {list(HIST_TYPES)}")
+    return kind
+
+
+def _pairsOf(hist, hvars, groups):
+    """The number of combinations of two group variables; 0 where the numbers of bins are not known yet."""
+    nbins = hist.get("nbins")
+    try:
+        n = [int(nbins[hvars.index(v)] if isinstance(nbins, list) else nbins) for v in groups]
+    except (TypeError, ValueError, IndexError):
+        return 0
+    return n[0] * n[1]
+
+
+def _twoGroupsLook(entry, style, group_axes, vtype, used, histtype=None):
+    """PHASE_5_6 delivery 2 (requirement R14, dfdraw's PHASE_13_120, sections 6 and 7): two group variables. All combinations
+    are drawn: the first variable gives the colour, the second one the marker and the line style together. With several Y the
+    line style is theirs, with several selections or weights the marker (`used`): the second variable then has the other one.
+    Two legends name the two variables. Options for two variables: group_labels [[names of the first], [names of the second]]
+    (one of them may be None), group_colors one per bin of the first, group_markers one per bin of the second.
+    No colour, marker or line style has two meanings: more bins than the style has are refused by name."""
+    first, second = group_axes
+    n0, n1 = first["nbins"], second["nbins"]
+    names = [first["name"], second["name"]]
+    possible = {"line": ["dashes"], "scatter": ["markers"]}.get(vtype or "line", ["markers", "dashes"])
+    free = [part for part in possible if part not in used]
+    words = {"markers": "marker", "dashes": "line style"}
+    if not free:
+        raise ValueError(f"facet_by / group_by: two group variables {names} together with several curves: the "
+                         f"{' and the '.join(words[p] for p in used if p in possible)} tell the curves apart, so nothing is left "
+                         f"for {names[1]!r}. Use it as a facet variable, or draw fewer lists")
+    labels = entry.get("group_labels")
+    if labels is None:
+        labels = [None, None]
+    if len(labels) != 2 or not all(v is None or (isinstance(v, (list, tuple)) and len(v) == n) for v, n in zip(labels, (n0, n1))):
+        raise ValueError(f"group_labels: with two group variables a list of two lists, {n0} names for {names[0]!r} and {n1} for "
+                         f"{names[1]!r} (None: the bins), or one name for each of the {n0 * n1} pairs; got {labels!r}")
+    given = [v is not None for v in labels]
+    labels = [[str(t) for t in v] if v is not None else [_intervalLabel(a["texts"], b) for b in range(a["nbins"])]
+              for v, a in zip(labels, group_axes)]
+    colors, markers = entry.get("group_colors"), entry.get("group_markers")
+    if colors is None:
+        many = styleValue("colors.many_groups", NOT_GIVEN, style)
+        colors = paletteColors(style["colors.palette"]) if "colors.palette" in style else \
+            groupColors(styleValue("colors.palette"), n0, "tab20" if many is None else many)
+        colors = list(dict.fromkeys(colors))
+        if n0 > len(colors):
+            raise ValueError(f"facet_by / group_by: {names[0]!r} has {n0} bins, the style has {len(colors)} colours; no colour is "
+                             f"used twice. Give group_colors, or a longer colors.palette")
+    elif len(colors) != n0:
+        raise ValueError(f"group_colors has {len(colors)} entries; with two group variables one for each of the {n0} bins of "
+                         f"{names[0]!r}, or one for each of the {n0 * n1} pairs")
+    width = styleValue("hist.linewidth" if histtype else "lines.linewidth", NOT_GIVEN, style)
+    dashes = [lineDash(code, width) for code in dict.fromkeys(styleValue("channels.cycles.linestyle", NOT_GIVEN, style))]
+    if markers is not None:
+        if "markers" not in free:
+            raise ValueError(f"facet_by / group_by: group_markers: the marker tells the curves apart here; {names[1]!r} has the "
+                             f"line style")
+        if len(markers) != n1:
+            raise ValueError(f"group_markers has {len(markers)} entries; with two group variables one for each of the {n1} bins of "
+                             f"{names[1]!r}, or one for each of the {n0 * n1} pairs")
+        markers = [bokehMarker(m) for m in markers]
+    else:
+        markers = list(dict.fromkeys(bokehMarker(m) for m in styleValue("channels.cycles.marker", NOT_GIVEN, style)))
+    room = len(markers) if "markers" in free else len(dashes)
+    if n1 > room:
+        raise ValueError(f"facet_by / group_by: {names[1]!r} has {n1} bins, the style has {room} "
+                         f"{words[free[0]]}s; none is used twice. Exchange the two variables, or give the style more "
+                         f"(channels.cycles.{'marker' if 'markers' in free else 'linestyle'})")
+
+    def bins(axis, named):
+        return "" if named else f" ({axis['nbins']} bin{'' if axis['nbins'] == 1 else 's'})"
+    word = {("markers", "dashes"): "Markers and line styles", ("markers",): "Markers", ("dashes",): "Line styles"}[tuple(free)]
+    return {"colors": list(colors[:n0]), "markers": markers[:n1] if "markers" in free else None,
+            "dashes": [dashes[k % len(dashes)] for k in range(n1)] if "dashes" in free else None, "labels": labels,
+            "titles": [f"Colors: {names[0]}{bins(first, given[0])}", f"{word}: {names[1]}{bins(second, given[1])}"]}
 
 
 def checkFacetGridEntry(variables, entry, cdsDict, paramDict, several=False):
@@ -1975,6 +2124,9 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict, several=False):
         if alone:
             raise ValueError(f"facet_by / group_by: {alone} are used with several curves (a list of sources or of Y columns, "
                              f"selection_vector or weights_vector)")
+    if not several:
+        entry = {**entry, "source": _countsOf(cdsDict, paramDict, entry.get("source"))}
+    counts = isinstance(entry["source"], str) and bool((cdsDict.get(entry["source"]) or {}).get("counts"))
     unused = [k for k in own if k not in GRID_ENTRY_KEYS and k not in SEVERAL_Y_KEYS + VECTOR_KEYS]
     if unused:
         raise ValueError(f"facet_by / group_by: the grid does not use the option(s) {unused}; a grid entry accepts "
@@ -1989,7 +2141,13 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict, several=False):
             raise ValueError(f"{key} must be a list, one per group; got {entry[key]!r}")
     # PHASE_5_6 group B: the entry's style (dfdraw's key names), its error bars and markers, each refused by name
     style = checkStyle(entry.get("style"))
+    histtype = _histogramType(own, entry, counts, vtype, style)
     error = entry.get("error", "none")
+    if counts:
+        if own.get("error") not in (None, "none"):
+            raise ValueError(f"facet_by / group_by: error {own['error']!r} is the error of a mean; for the counts of a histogram "
+                             f"give hist_errors=True (the square root of the sum of the squared weights)")
+        error = "none"
     if error not in GRID_ERRORS:
         raise ValueError(f"facet_by / group_by: error {error!r}; the error bars are one of {list(GRID_ERRORS)} "
                          f"(none when not given)")
@@ -2012,6 +2170,13 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict, several=False):
         used_keys.add("profile.capsize")
     if marked:
         used_keys |= {"profile.markersize", "markers.cycle"}
+    if histtype:
+        used_keys |= {"hist.histtype", "hist.alpha", "hist.linewidth"} | ({"hist.edgecolor"} if histtype != "step" else set())
+    if counts and entry.get("hist_errors"):
+        used_keys |= {"hist.error_capsize", "hist.error_elinewidth"}
+    if isinstance(entry.get("group_by"), list) and len(entry["group_by"]) == 2:
+        used_keys |= {"channels.cycles.marker"} if marked or vtype == "scatter" else set()
+        used_keys |= {"channels.cycles.linestyle"} if vtype != "scatter" else set()
     if several:                                          # what tells several Y apart (_curveLook)
         used_keys.add("channels.default.vector")
         if vtype in ("scatter", "scatter+line"):
@@ -2067,6 +2232,9 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict, several=False):
     if len(x_names) != 1 or len(y_names) != 1 or not isinstance(x_names[0], str) or not isinstance(y_names[0], str):
         raise ValueError(f"facet_by / group_by: the grid draws one X and one Y column of the profile; got X {x_names!r}, "
                          f"Y {y_names!r}")
+    if histtype and min_entries is not None and min_entries != 0:
+        raise ValueError(f"facet_by / group_by: min_entries {min_entries!r}: a histogram draws every bin, also with few rows; "
+                         f"with visualization_type 'line', 'scatter' or 'scatter+line' the bins with fewer rows are left out")
     m = re.fullmatch(r"bin_center_(\d+)", x_names[0])
     if m is None or int(m.group(1)) == y_axis or int(m.group(1)) >= len(hvars):
         raise ValueError(f"facet_by / group_by: X must be bin_center_j of an axis of {hist_name!r} other than the "
@@ -2082,6 +2250,14 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict, several=False):
                       if own.get(k) is not None] if not groups else []
     if without_groups:
         raise ValueError(f"facet_by / group_by: {without_groups} are used only with group_by")
+    # PHASE_5_6 delivery 2, two group variables: colour for the first, marker and line style for the second one, in the new
+    # drawing; the older line and marker grids keep a colour for each pair, and so does a grid that gives a look for each pair
+    per_pair = [k for k in ("group_labels", "group_colors", "group_markers") if isinstance(entry.get(k), list)
+                and len(groups) == 2 and len(entry[k]) == _pairsOf(hist, hvars, groups)
+                and not any(isinstance(v, (list, tuple)) for v in entry[k])]
+    two = len(groups) == 2 and bool(marked or error != "none" or several or counts) and not per_pair
+    if (two or counts) and not entry.get("_curves"):
+        entry = {**entry, "_curves": 1}
     # the page's own default ncols is -1 (not given); only the entry, or options given once for the page, set it
     structure = _gridStructure({**entry, "ncols": own.get("ncols", None if entry.get("ncols") == -1 else entry.get("ncols"))},
                                facets, style)
@@ -2100,6 +2276,13 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict, several=False):
         raise ValueError(f"group_by: {both} also in facet_by; a variable is a facet or a group, not both")
     used = {y_axis, x_axis} | {hvars.index(v) for v in facets + groups}
     left = [hvars[j] for j in range(len(hvars)) if j not in used]
+    if counts:
+        if y_names[0] not in COUNT_COLUMNS:
+            raise ValueError(f"facet_by / group_by: the source {hist_name!r} is a histogram, so Y is one of "
+                             f"{list(COUNT_COLUMNS)}; got {y_names[0]!r}. A mean or median needs a profile, for example "
+                             f"{hist_name + '_0'!r}")
+        y_names = [COUNT_COLUMNS[y_names[0]]]
+        error = f"{y_names[0]}_error" if entry.get("hist_errors") else "none"
     if left:
         raise ValueError(f"facet_by / group_by: the histogram's axis {left} is neither X nor a facet nor a group; its "
                          f"bins would be drawn on one line. Give it to facet_by or group_by, or leave it out of the "
@@ -2166,10 +2349,15 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict, several=False):
         raise ValueError(f"facet_by / group_by: the grid has {n_cells} cells; at most "
                          f"{styleValue('grid.max_cells', NOT_GIVEN, style)} are drawn (the style's grid.max_cells)")
     n_groups = int(np.prod([a["nbins"] for a in group_axes])) if group_axes else 1
-    for key in ("group_labels", "group_colors") + (("group_markers",) if marked else ()):
+    weights = projection.get("weights")
+    if isinstance(weights, str) and weights in paramDict and isinstance(paramDict[weights]["value"], list) \
+            and len(paramDict[weights]["value"]) > 1:
+        two = False                          # the profile's own list of weights takes marker and line style
+    if two:
+        two = _twoGroupsLook(entry, style, group_axes, "line" if histtype else vtype, [], histtype)
+    for key in () if two else ("group_labels", "group_colors") + (("group_markers",) if marked else ()):
         if entry.get(key) is not None and len(entry[key]) != n_groups:
             raise ValueError(f"{key} has {len(entry[key])} entries; the grid has {n_groups} groups")
-    weights = projection.get("weights")
     if isinstance(weights, str) and weights in paramDict and isinstance(paramDict[weights]["value"], list):
         series = [str(w) for w in paramDict[weights]["value"]]
     else:
@@ -2194,12 +2382,14 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict, several=False):
             "facets": facet_axes, "groups": group_axes, "n_groups": n_groups, "series": series,
             "shown_groups": shown_groups, "shown_curves": shown_curves,
             # PHASE_5_6 group C
-            "structure": structure, "x_label": hvars[x_axis], "y_name": hvars[y_axis],
+            "structure": structure, "x_label": hvars[x_axis], "y_name": "Count" if counts else hvars[y_axis],
+            # PHASE_5_6 delivery 2
+            "two": two, "counts": counts, "histtype": histtype,
             "x_bins": (nbins[x_axis] if isinstance(nbins, list) else nbins, list(ranges[x_axis])),
-            "y_label": f"<{hvars[y_axis]}>" if y_names[0] == "mean" else f"{y_names[0]}({hvars[y_axis]})",
+            "y_label": "Count" if counts else f"<{hvars[y_axis]}>" if y_names[0] == "mean" else f"{y_names[0]}({hvars[y_axis]})",
             # PHASE_5_6 group B
             "style": style, "error": error, "markers": markers, "min_entries": min_entries,
-            "count_column": "count" if dfdraw else "entries"}
+            "count_column": "count" if dfdraw or counts else "entries"}
 
 
 def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunctionDict, memoized_columns, aliasDict,
@@ -2242,6 +2432,12 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
       profile, another column of the same one, or one of its series, with its own rows, minimum of entries and error bars;
       it is named by curve_labels (by default what differs: the Y variable, the selection, the weight) and shown by
       curve_shown; the groups keep the colour, several Y take the line style, several selections or weights the marker.
+    - PHASE_5_6 delivery 2, two group variables (_twoGroupsLook): colour for the first, marker and line style for the second;
+      group k is k1 * n2 + k2 as before.
+    - PHASE_5_6 delivery 2, counts: the source is a histogram with the axes X, facets and groups, Y is bin_count (the sum of
+      the weights) or count (the rows). histtype "step", "stepfilled" or "bar" draws it as dfdraw does (hist.histtype when
+      left out), visualization_type as lines or markers; hist_errors=True adds the square root of the sum of the squared
+      weights.
     Returns the grid (GridBox) and the memoized columns."""
     from bokeh.models import LegendItem, Whisker
     desc = checkFacetGridEntry(variables, entry, cdsDict, paramDict)
@@ -2254,7 +2450,8 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
     look = desc["look"] if several else None
     with_curves = len(series) > 1
     with_weights = with_curves and not several
-    name = entry.get("name", f"grid_{source}")
+    two, counts, histtype = desc["two"], desc["counts"], desc["histtype"]
+    name = entry.get("name", f"grid_{desc['hist'] if counts else source}")
     error = desc["error"]
 
     profiles = []                            # v0.2: those whose selections are checked in the browser
@@ -2287,7 +2484,8 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
         error bars, or None), "facets", "groups"}; `one` is the description of a grid with one Y."""
         nonlocal memoized_columns
         source = one["source"]
-        columns = [one["x"], one["y"]] + [f"bin_index_{a['axis']}" for a in one["facets"] + one["groups"]]
+        columns = [one["x"], one["y"]] + ([f"bin_{end}_{one['x_axis']}" for end in ("bottom", "top")] if histtype else [])
+        columns += [f"bin_index_{a['axis']}" for a in one["facets"] + one["groups"]]
         if with_weights or one.get("weight") is not None:
             columns.append("weights")
         _, _, memoized_columns, used = getOrMakeColumns(columns, [source] * len(columns), cdsDict, paramDict,
@@ -2323,7 +2521,8 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
             # group B v0.2 (review summary 3.3): one row has no spread, so no bar, as in dfdraw (the profile's std and
             # sem are 0 there; 0 / 0 is NaN in the browser, and a Whisker leaves out a NaN end). The classic statistics
             # have no count of rows (entries is the sum of the weights), so their bars stay as before
-            size_of = f"({error} if {one['count_column']} > 1 else 0 / 0)" if one["count_column"] == "count" else error
+            # (a count of one row has its error)
+            size_of = f"({error} if {one['count_column']} > {0 if counts else 1} else 0 / 0)" if one["count_column"] == "count" else error
             made, _, memoized_columns, used = getOrMakeColumns([f"{one['y']} - {size_of}", f"{one['y']} + {size_of}"],
                                                                [source] * 2, cdsDict, paramDict, jsFunctionDict,
                                                                memoized_columns, aliasDict, cdsFullGetter=getOrMakeCdsFull)
@@ -2331,7 +2530,7 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
             ends = (made[0]["name"], made[1]["name"])
         # the profile's rows that pass the entry's filter
         return {"rows": makeCdsSel(cdsDict, paramDict, source, filter_name), "x": one["x"], "y": one["y"], "ends": ends,
-                "facets": one["facets"], "groups": one["groups"]}
+                "facets": one["facets"], "groups": one["groups"], "x_axis": one["x_axis"]}
 
     if several:
         rows_of = {}
@@ -2374,10 +2573,10 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
     # palette written in the style is used as it is (group B v0.2, review summary 3.5)
     many = styleValue("colors.many_groups", NOT_GIVEN, style)
     if many is None:
-        many = "tab20" if entry.get("visualization_type") == "scatter+line" or desc["error"] != "none" else "repeat"
+        many = "tab20" if entry.get("visualization_type") == "scatter+line" or desc["error"] != "none" or counts else "repeat"
     palette = entry.get("group_colors") or (paletteColors(style["colors.palette"]) if "colors.palette" in style
                                             else groupColors(styleValue("colors.palette"), desc["n_groups"], many))
-    group_labels = entry.get("group_labels") or [
+    group_labels = (None if two else entry.get("group_labels")) or [
         ", ".join(_intervalLabel(a["texts"], b) for a, b in zip(group_axes, gb)) or y_name for gb in group_bins]
     # finding C5: a scatter grid draws markers, the marker telling the curves apart (section 4.4); else lines
     scatter = entry.get("visualization_type") == "scatter"
@@ -2399,6 +2598,23 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
             size_name, size = size, paramDict[size]["value"]
     line_px = ptToPx(styleValue("lines.linewidth", NOT_GIVEN, style)) if marked or error_ends else 2
     cap_px = 2 * ptToPx(styleValue("profile.capsize", NOT_GIVEN, style))
+    error_px = line_px
+    if counts:                               # dfdraw's error bars of a histogram
+        error_px = ptToPx(styleValue("hist.error_elinewidth", NOT_GIVEN, style))
+        cap_px = 2 * ptToPx(styleValue("hist.error_capsize", NOT_GIVEN, style))
+    if histtype:
+        line_px = ptToPx(styleValue("hist.linewidth", NOT_GIVEN, style))
+        hist_alpha = styleValue("hist.alpha", NOT_GIVEN, style)
+        hist_edge = styleValue("hist.edgecolor", NOT_GIVEN, style)
+        size, size_name = 10, None           # the coloured square in the legend
+    group_dashes = None
+    if two:                                  # group k = k1 * n2 + k2: colour k1, marker and line style k2
+        n2 = group_axes[1]["nbins"]
+        palette = [two["colors"][k // n2] for k in range(len(group_bins))]
+        if two["markers"]:
+            group_markers = [two["markers"][k % n2] for k in range(len(group_bins))]
+        if two["dashes"]:
+            group_dashes = [two["dashes"][k % n2] for k in range(len(group_bins))]
     # group C: the entry's own options (merged with those given once for the page), then the page's arguments
     width, height = entry.get("plot_width", 600), (entry.get("facetGrid") or {}).get("plot_height") or 200
     figures, renderers = {}, []
@@ -2411,8 +2627,8 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
         if structure:                        # the automatic Y range follows the shown groups and curves
             # v0.2: without a shown curve the range is that of all curves, so that the axis has numbers
             # the review of Claude20.RI: while nothing is drawn, the axes keep their last numbers
-            fig.x_range = KeptDataRange1d()
-            fig.y_range = KeptDataRange1d(only_visible=bool(desc["shown_groups"]) and bool(desc["shown_curves"]))
+            fig.x_range = KeptDataRange1d(counts=counts)
+            fig.y_range = KeptDataRange1d(counts=counts, from_zero=counts, only_visible=bool(desc["shown_groups"]) and bool(desc["shown_curves"]))
         cell_bins = [c] if len(facet_axes) == 1 else [r, c] if facet_axes else []
         cell_sources, cell_columns, cell_curves = [], [], []
         for k, gb in enumerate(group_bins):
@@ -2431,16 +2647,29 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
                 line_rows = rows if weight is None else narrow(rows, "weights", weight, f"{line_name} rows")
                 shown = str(k) in desc["shown_groups"] and w in desc["shown_curves"]
                 colour = palette[k % len(palette)] if not (look and look["colors"]) else look["colors"][v]
+                dash = group_dashes[k] if group_dashes else curve_dashes[v]
                 drawn = []
-                if scatter:
-                    drawn.append(fig.scatter(x=x_name, y=y_name, source=line_rows, marker=curve_markers[v][0],
-                                             angle=curve_markers[v][1], size=size,
+                if histtype:
+                    steps = HistogramOutline(source=line_rows, left=f"bin_bottom_{one['x_axis']}", height=y_name,
+                                             right=f"bin_top_{one['x_axis']}", bars=histtype == "bar",
+                                             log=entry["y_axis_type"] == "log", name=f"{line_name} steps")
+                    filled = histtype != "step"
+                    drawn.append(fig.line(x="x", y="y", source=steps, line_color=hist_edge if filled else colour, line_dash=dash,
+                                          line_alpha=hist_alpha, line_width=line_px, name=line_name, visible=shown))
+                    if filled:               # under its line: matplotlib draws the filled shape and its edge together
+                        drawn.append(fig.varea(x="x", y1="base", y2="y", source=steps, fill_color=colour, fill_alpha=hist_alpha,
+                                               name=f"{line_name}/area", visible=shown))
+                        i = fig.renderers.index(drawn[0])
+                        fig.renderers[i:] = [drawn[1], drawn[0]]
+                elif scatter:
+                    marker, angle = group_markers[k] if two and two["markers"] else curve_markers[v]
+                    drawn.append(fig.scatter(x=x_name, y=y_name, source=line_rows, marker=marker, angle=angle, size=size,
                                              fill_color=colour, line_color=colour, name=line_name, visible=shown))
                     if size_name is not None:
                         paramDict[size_name]["subscribed_events"].append(["value", drawn[-1].glyph, "size"])
                 else:
                     drawn.append(fig.line(x=x_name, y=y_name, source=line_rows, line_color=colour,
-                                          line_dash=curve_dashes[v], line_width=line_px if marked else 2,
+                                          line_dash=dash, line_width=line_px if marked else 2,
                                           name=line_name, visible=shown))
                 if marked:
                     marker, angle = look["markers"][v] if look and look["markers"] else group_markers[k % len(group_markers)]
@@ -2452,13 +2681,13 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
                 if error_ends is not None:
                     # the bar from y - error to y + error at each point of the line, with dfdraw's caps
                     # v0.2: no cap where the bar ends inside the marker
-                    caps = [MarkerTeeHead(size=cap_px, line_color=colour, line_width=line_px,
+                    caps = [MarkerTeeHead(size=cap_px, line_color=colour, line_width=error_px,
                                           marker_size=size if marked or scatter else 0) for _ in range(2)]
                     if size_name is not None and (marked or scatter):
                         for cap in caps:
                             paramDict[size_name]["subscribed_events"].append(["value", cap, "marker_size"])
                     bars = Whisker(source=line_rows, base=x_name, lower=error_ends[0], upper=error_ends[1],
-                                   dimension="height", line_color=colour, line_width=line_px, name=f"{line_name}/errors",
+                                   dimension="height", line_color=colour, line_width=error_px, name=f"{line_name}/errors",
                                    visible=shown,
                                    lower_head=caps[0], upper_head=caps[1])
                     fig.add_layout(bars)
@@ -2476,7 +2705,7 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
                 cell_columns.append(y_name)
                 cell_curves.append(drawn[0])
         if structure:
-            _noDataText(fig, cell_sources, cell_columns, profiles, cell_curves)
+            _noDataText(fig, cell_sources, cell_columns, profiles, cell_curves, counts)
         if not figures:                      # the first cell; only where the quantiles may be counted
             counted = {}
             for one in several or [desc]:
@@ -2499,22 +2728,34 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
     # PHASE_5_6 delivery 2, several Y: the entries of the legend(s), {"label", "color", "dash", "marker", "angle"}: the
     # groups by colour (and by marker, where it is theirs), then the curves by what tells them apart, in black, as in dfdraw;
     # without groups the curves alone, in their colours
-    group_entries, curve_entries = [], []
-    if several:
+    group_entries, second_entries, curve_entries = [], [], []
+    use_entries = bool(several or two or histtype)
+    if use_entries:
         def entry_of(label, color, dash, marker):
+            if histtype in ("stepfilled", "bar") and dash == "solid":        # the colour of an area, as matplotlib's legend
+                return {"label": str(label), "color": color, "dash": "none", "marker": "square", "angle": 0.0}
             return {"label": str(label), "color": color, "dash": "none" if scatter else dash,
                     "marker": marker[0] if marker else None, "angle": marker[1] if marker else 0.0}
         # legend symbol "line" leaves the markers out, but not where the marker tells the curves apart
         symbols = scatter or (marked and structure["legend"]["symbol"] == "line+marker")
-        if group_axes:
-            own_marker = None if not symbols else ("circle", 0.0) if scatter else None if look["markers"] else "group"
+        if two:                              # PHASE_5_6 delivery 2: one legend for each variable, none for the pairs
+            group_entries = [entry_of(label, color, "solid", ("circle", 0.0) if scatter else None)
+                             for label, color in zip(two["labels"][0], two["colors"])]
+            second_entries = [entry_of(label, "black", two["dashes"][j] if two["dashes"] else "solid",
+                                       two["markers"][j] if two["markers"] else None) if not histtype else
+                              {"label": label, "color": "black", "dash": two["dashes"][j], "marker": None, "angle": 0.0}
+                              for j, label in enumerate(two["labels"][1])]
+        elif group_axes:
+            own_marker = None if not symbols else ("circle", 0.0) if scatter else None if look and look["markers"] else "group"
             group_entries = [entry_of(label, palette[k % len(palette)], "solid",
                                       group_markers[k % len(group_markers)] if own_marker == "group" else own_marker)
                              for k, label in enumerate(group_labels)]
-        curve_entries = [entry_of(
+        curve_entries = [] if not with_curves else [
+            {"label": str(labels.get(w, w)), "color": "gray", "dash": curve_dashes[v], "marker": None, "angle": 0.0}
+            for v, w in enumerate(series)] if not several else [entry_of(
             w, look["colors"][v] if look["colors"] else "black", curve_dashes[v],
             look["markers"][v] if look["markers"] else None if group_axes or not symbols else
-            group_markers[0] if marked else ("circle", 0.0)) for v, w in enumerate(series)] if with_curves else []
+            group_markers[0] if marked else ("circle", 0.0)) for v, w in enumerate(series)]
 
     def legendOfEntries(fig, entries):
         """A legend inside a cell with these entries, drawn by Bokeh's legend, which draws a marker without its angle."""
@@ -2569,7 +2810,8 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
         fit = entry.get("page_layout") is not None
         if options_of["mode"] in ("all", "first"):
             for key in cells if options_of["mode"] == "all" else cells[:1]:
-                _legendInside(figures[key], legendOfEntries(figures[key], group_entries + curve_entries) if several else
+                _legendInside(figures[key], legendOfEntries(figures[key], group_entries + second_entries + curve_entries)
+                              if use_entries else
                               standInLegend(figures[key], turned=False,
                                             with_marker=options_of["symbol"] == "line+marker"), options_of,
                               (entry.get("facetGrid") or {}).get("plot_height") or 200)
@@ -2579,18 +2821,22 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
             common = {k: options_of[k] for k in ("title_fontsize", "fontsize", "min_fontsize", "max_rows", "ncol")}
             if group_axes:
                 heading = options_of["title"]
-                if heading is NOT_GIVEN:                       # dfdraw's: the variables, and the bins of the ranges
+                if heading is NOT_GIVEN and two:
+                    heading = two["titles"][0]
+                elif heading is NOT_GIVEN:                     # dfdraw's: the variables, and the bins of the ranges
                     heading = "Colors: " + ", ".join(a["name"] for a in group_axes) + (
                         "" if entry.get("group_labels") else
                         f" ({' x '.join(str(a['nbins']) for a in group_axes)} global bins)")
                 with_marker = options_of["symbol"] == "line+marker"
-                legends.append({"title": heading, **common, "entries": group_entries if several else [
+                legends.append({"title": heading, **common, "entries": group_entries if use_entries else [
                     {"label": str(label), "color": palette[k % len(palette)], "dash": "none" if scatter else "solid",
                      "marker": (group_markers[k % len(group_markers)][0] if marked else CURVE_MARKERS[0])
                      if (marked and with_marker) or scatter else None,
                      "angle": group_markers[k % len(group_markers)][1] if marked and with_marker else 0.0}
                     for k, label in enumerate(group_labels)]})
-            if curve_entries:                # dfdraw's heading; without groups its legend of the curves has none
+                if two:
+                    legends.append({"title": two["titles"][1], **common, "entries": second_entries})
+            if curve_entries and several:    # dfdraw's heading; without groups its legend of the curves has none
                 heading = desc["curves_title"] if group_axes else None if options_of["title"] is NOT_GIVEN else options_of["title"]
                 legends.append({"title": heading, **common, "entries": curve_entries})
             elif with_curves:
@@ -2600,7 +2846,7 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
         if fit and options_of["mode"] in ("all", "first"):
             # the page calculates the font of the legends inside from the height of the plots; where they do not fit at
             # the smallest font, one legend stands above the cells instead (dfdraw's rule for low plots)
-            texts = [e["label"] for e in group_entries + curve_entries] if several else \
+            texts = [e["label"] for e in group_entries + second_entries + curve_entries] if use_entries else \
                 [str(t) for t in group_labels] + ([str(labels.get(w, w)) for w in series] if with_curves else [])
             ncol, nlines = _insideRows(len(texts), options_of)
             inside = {"legends": [m for f in figures.values() for m in f.legend], "above": legends,
@@ -3581,6 +3827,10 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                 tools=options['tools'], x_axis_type=options['x_axis_type'],
                             y_axis_type=options['y_axis_type'], sizing_mode=options.get("sizing_mode", "stretch_width"),
                             title=r"\[x\pi\]")
+        # PHASE_5_6 delivery 2: a figure in a tab that was not opened yet calculates nothing and has no points
+        for axis in ("x_range", "y_range"):
+            if type(getattr(figureI, axis)) is DataRange1d:
+                setattr(figureI, axis, KeptDataRange1d(keep=False))
         figureI.xaxis.axis_label_text_font_size = options["axis_label_text_font_size"]
         figureI.xaxis.major_label_text_font_size = options["major_label_text_font_size"]
         figureI.yaxis.axis_label_text_font_size = options["axis_label_text_font_size"]

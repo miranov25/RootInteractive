@@ -24,9 +24,7 @@ from .dashboards import page_memory as P
 from .test_headless_facet_grid_native_drawing import KnownDefect
 
 LAZY = pytest.mark.feature("DISPLAY.lazy_tabs")
-KNOWN_WRONG = {"test_c1_only_the_open_tab_is_calculated": "ordinary figures in closed tabs are calculated when the page opens",
-               "test_c3_tabs_inside_a_tab": "ordinary figures in closed tabs are calculated when the page opens",
-               "bars": "the grid does not draw a histogram yet"}
+KNOWN_WRONG = {}                          # the code commit empties it
 
 
 def _known(f):

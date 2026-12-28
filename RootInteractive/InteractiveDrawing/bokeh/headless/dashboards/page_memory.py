@@ -135,9 +135,10 @@ def table(rows) -> pd.DataFrame:
     return df
 
 
-def arrays(ys=1, median=False, drawings=1, closed=False, slider=False, histogram=None, entry=None) -> dict:
+def arrays(ys=1, median=False, drawings=1, closed=False, slider=False, histogram=None, entry=None, counts=False) -> dict:
     """The arguments of a page: per drawing one grid of 2 cells and 3 groups with `ys` curves; each drawing in its tab;
-    closed: a small figure in the first tab, so that the grids start in closed tabs; slider: a limit in the histogram's weight."""
+    closed: a small figure in the first tab, so that the grids start in closed tabs; slider: a limit in the histogram's weight;
+    counts: histograms of X with the same facets and groups, without Y."""
     names = [f"y{i}" for i in range(ys)]
     figures, histograms, layout = [], [], {}
     if closed:
@@ -154,6 +155,15 @@ def arrays(ys=1, median=False, drawings=1, closed=False, slider=False, histogram
             "source": sources if ys > 1 else sources[0], "name": f"G{d}", "facet_by": "f", "group_by": "g",
             "visualization_type": "scatter+line", "error": "sem", "ncols": 2,
             **({"vector_style": "marker+linestyle"} if ys > 4 else {}), **(entry or {})}])
+    if counts:                               # PHASE_5_6 delivery 2: a histogram drawn by its counts
+        for h in histograms:
+            for k in ("variables", "nbins", "range"):
+                h[k] = h[k][1:]
+            for k in ("axis", "unbinned_projections", "statistics", "quantiles"):
+                h.pop(k, None)
+        for f in figures[-drawings:]:
+            f[0], f[1], f[2]["source"] = ["bin_center_0"], ["bin_count"], f[2]["source"][:-2]
+            del f[2]["visualization_type"], f[2]["error"]
     return {"figures": figures, "histograms": histograms, "layout": layout,
             "widgets": [["range", ["z"]]] + ([["slider", ["cut"], {"name": "cut"}]] if slider else []),
             "widgetLayout": [[0, 1] if slider else [0]],
@@ -166,7 +176,11 @@ STANDARD = {"1 Y, mean": {}, "4 Y, mean": {"ys": 4}, "8 Y, mean": {"ys": 8}, "1 
             "8 Y, median": {"ys": 8, "median": True}, "8 Y, two drawings": {"ys": 8, "drawings": 2},
             "8 Y, two drawings in closed tabs": {"ys": 8, "drawings": 2, "closed": True},
             "8 Y, two drawings, a limit with a slider": {"ys": 8, "drawings": 2, "slider": True},
-            "1 Y, 4 selections x 2 weights": {"entry": SELECTIONS}}
+            "1 Y, 4 selections x 2 weights": {"entry": SELECTIONS},
+            # PHASE_5_6 delivery 2: two group variables, and histograms
+            "1 Y, two group variables": {"entry": {"facet_by": None, "ncols": None, "group_by": ["g", "f"]}},
+            "histogram, two drawings": {"counts": True, "drawings": 2},
+            "histogram, 4 selections": {"counts": True, "entry": {"selection_vector": SELECTIONS["selection_vector"], "histtype": "step"}}}
 
 
 def build(path, rows, **kw) -> Path:

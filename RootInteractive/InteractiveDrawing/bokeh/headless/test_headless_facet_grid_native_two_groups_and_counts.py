@@ -34,18 +34,7 @@ from .test_headless_invariance_facet_grid import _cut, _limits, _read, _same
 
 FEATURE = pytest.mark.feature("DISPLAY.nd_grid_drawing")
 _ALL = "NOT YET DRAWN (PHASE_5_6 delivery 2)"
-KNOWN_WRONG = {**dict.fromkeys(["test_g1_every_pair_has_its_own_numbers",
-                                "test_g2_colour_for_the_first_marker_and_line_for_the_second",
-                                "test_g2_with_several_curves_the_second_variable_takes_what_is_left",
-                                "test_g3_refused_by_name", "test_g4_the_points_and_looks_are_dfdraws"],
-                                "two group variables have one colour for each pair"),
-               **dict.fromkeys(["test_h4_the_histogram_is_dfdraws", "test_h1_counts_are_numpys",
-                                "test_h1_selections_and_weights", "test_h1_what_is_no_condition_is_not_counted",
-                                "test_h2_parts_add_up", "test_h2_drawings_with_the_same_axes_share_one_array",
-                                "test_h3_the_line_is_matplotlibs", "test_h3_empty_bins_and_a_logarithmic_axis",
-                                "test_h5_refused_by_name", "test_h5_options_of_a_histogram_do_not_fit_a_profile",
-                                "test_h6_the_pages_open"],
-                               "a histogram cannot be drawn on the grid")}
+KNOWN_WRONG = {}                          # the code commit empties it
 
 Y, Y_2 = ("qMaxExpR0", 8, [.5, 1.5]), ("yThree", 8, [.5, 1.5])
 X = ("fFt0Occ", 10, [0, 200000])

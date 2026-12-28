@@ -60,7 +60,7 @@ export class HistoNdProfile extends ColumnarDataSource {
 
     this.define<HistoNdProfile.Props>(({Any, Ref, Array, Number, Int, Boolean, String, Nullable, Or, Dict})=>({
       source:  [Ref(Model)],
-      axis_idx: [Int, 0],
+      axis_idx: [Int, 0], // the averaged axis; -1: none, the counts of the histogram's own bins (dfdraw's statistics only)
       quantiles: [Array(Number), []], // This is the list of all quantiles to compute, length is NOT equal to CDS length
       sum_range: [Array(Array(Number)), []],
       unbinned: [Boolean, false],
@@ -511,6 +511,8 @@ export class HistoNdProfile extends ColumnarDataSource {
     const first_bins = this._first_bins()
     const columns: Record<string, any[]> = {}
     for(const name of ["mean", "std", "sem", "entries", "count", "sum_w2", "isOK"]) columns[name] = []
+    // PHASE_5_6 delivery 2, counts: dfdraw's error of a histogram's bin, the square root of the sum of the squared weights
+    if(axis_idx < 0) for(const name of ["entries_error", "count_error"]) columns[name] = []
     for(let i = 0; i < source.dim; i++){
       if(i === axis_idx) continue
       for(const name of ["bin_bottom_", "bin_center_", "bin_top_", "bin_index_"]){
@@ -524,7 +526,12 @@ export class HistoNdProfile extends ColumnarDataSource {
       const m = cell_moments(this._rows(refused ? null : weights, refused), kind === "weighted")
       for(const [name, values] of [["mean", m.mean], ["std", m.std], ["sem", m.sem], ["entries", m.entries],
                                    ["count", m.count], ["sum_w2", m.sum_w2], ["isOK", m.ok]] as [string, ArrayLike<any>][]){
-        for(let c = 0; c < values.length; c++) columns[name].push(values[c])
+        // a count of a selection that is no condition is not 0 rows: nothing is drawn
+        for(let c = 0; c < values.length; c++) columns[name].push(axis_idx < 0 && refused ? NaN : values[c])
+      }
+      if(axis_idx < 0) for(let c = 0; c < m.count.length; c++){
+        columns["entries_error"].push(Math.sqrt(m.sum_w2[c]))
+        columns["count_error"].push(Math.sqrt(m.count[c]))
       }
     }
     for(const name of Object.keys(this.data)) delete this.data[name]
@@ -537,6 +544,7 @@ export class HistoNdProfile extends ColumnarDataSource {
   // the histogram's bin number of each cell's first bin along the averaged axis
   private _first_bins(): number[] {
     const {source, axis_idx} = this
+    if(axis_idx < 0) return Array.from({length: source.length}, (_v: undefined, bin: number) => bin)
     const stride_low = source.get_stride(axis_idx)
     const stride_high = source.get_stride(axis_idx+1)
     const out: number[] = []
@@ -551,12 +559,12 @@ export class HistoNdProfile extends ColumnarDataSource {
     const {source, axis_idx} = this
     const table = source.source
     const {cells, none, n_cells} = source.row_cells(axis_idx)
-    const [range_min, range_max] = source.axis_range(axis_idx)
+    const [range_min, range_max] = axis_idx < 0 ? [NaN, NaN] : source.axis_range(axis_idx)
     const of_weights = weights == null ? null : table.get_column(weights)
     if(weights != null && of_weights == null){
       throw ReferenceError("Column " + weights + " not found in " + table.name)
     }
-    return {y: table.get_column(source.sample_variables[axis_idx]), range_min, range_max, cells, none, n_cells,
+    return {y: axis_idx < 0 ? null : table.get_column(source.sample_variables[axis_idx]), range_min, range_max, cells, none, n_cells,
             n_rows: without_rows ? 0 : cells.length, view: source.view, weights: of_weights}
   }
 
@@ -697,7 +705,7 @@ export class HistoNdProfile extends ColumnarDataSource {
   }
 
   get_weights_label(){
-    const l = this.source.get_length() / this.source.nbins[this.axis_idx]
+    const l = this.source.get_length() / (this.source.nbins[this.axis_idx] ?? 1)
     if(Array.isArray(this.weights)){
       return this.weights.flatMap((w: string | null) => Array(l).fill(w ?? "None"))
     } else if(this.weights != null){
@@ -708,9 +716,9 @@ export class HistoNdProfile extends ColumnarDataSource {
 
   get_length(){
     if(Array.isArray(this.weights)){
-      return this.source.get_length() * this.weights.length / this.source.nbins[this.axis_idx]
+      return this.source.get_length() * this.weights.length / (this.source.nbins[this.axis_idx] ?? 1)
     }
-    return this.source.get_length() / this.source.nbins[this.axis_idx]
+    return this.source.get_length() / (this.source.nbins[this.axis_idx] ?? 1)
   }
 
 }

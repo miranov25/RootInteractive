@@ -47,6 +47,13 @@ DFDRAW_DEFAULTS = {
     "legend.fontsize": 10,
     "legend.facet_figure_fontsize": 9,
     "hist.bins": 50,
+    # PHASE_5_6 delivery 2: a histogram's counts on the grid
+    "hist.histtype": "stepfilled",
+    "hist.alpha": 0.7,
+    "hist.edgecolor": "black",
+    "hist.linewidth": 1.0,
+    "hist.error_capsize": 2,
+    "hist.error_elinewidth": 1.0,
 }
 
 # the new names of dfdraw's common rule for titles, legends and facets, with the values of its specification v0.8
