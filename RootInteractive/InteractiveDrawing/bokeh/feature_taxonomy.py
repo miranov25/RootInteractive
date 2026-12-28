@@ -621,6 +621,16 @@ FEATURE_TAXONOMY = {
         "layer": "integration",
         "proof": "headless/test_headless_page_layout.py",
     },
+    # PHASE_5_6_1: snapshots (tests first)
+    "DISPLAY.page_states": {
+        "name": "the state of a page saved, restored and continued (the option snapshots, the tab Snapshots)",
+        "description": "the values of all controls and parameters under a name, in the browser, in a JSON file or in a new "
+                       "page; restored whatever was on the page before; what does not fit is reported (PHASE_5_6_1)",
+        "priority": "P1",
+        "backends": ["python", "browser"],
+        "layer": "integration",
+        "proof": "headless/test_headless_snapshots.py",
+    },
     "DISPLAY.axis_label": {
         "name": "Parametric axis label (ConcatenatedString)",
         "description": "Axis title from a template with a parameter, option metadata (AxisTitle) and None; follows "
