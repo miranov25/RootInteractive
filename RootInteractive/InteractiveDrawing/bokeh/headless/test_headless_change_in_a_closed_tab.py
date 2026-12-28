@@ -21,8 +21,7 @@ import pytest
 from .test_headless_facet_grid_native_drawing import KnownDefect
 
 FEATURE = pytest.mark.feature("DISPLAY.downsampler")
-KNOWN_WRONG = {"test_n1_number_of_points": "the plot is not told", "test_n2_number_of_bins": "0 bins are an error",
-               "test_n3_colour_scale_without_rows": "Bokeh's colour scale uses the rows of the last drawing"}
+KNOWN_WRONG = {}                          # the code commit empties it
 ROWS = 2000
 
 

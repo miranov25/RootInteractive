@@ -41,6 +41,7 @@ from RootInteractive.InteractiveDrawing.bokeh.BandPolygons import BandPolygons
 from RootInteractive.InteractiveDrawing.bokeh.HistogramQuantiles import HistogramQuantiles
 from RootInteractive.InteractiveDrawing.bokeh.LegendRows import LegendRows
 from RootInteractive.InteractiveDrawing.bokeh.KeptDataRange1d import KeptDataRange1d
+from RootInteractive.InteractiveDrawing.bokeh.RowsColorMapper import RowsColorMapper
 from RootInteractive.InteractiveDrawing.bokeh.HistogramOutline import HistogramOutline
 from RootInteractive.InteractiveDrawing.bokeh.styleTable import (AXES_TITLESIZE, LAYOUT_KEYS, MANY_GROUPS, NOT_GIVEN,
                                                                    bokehMarker, checkLayoutValue, checkStyle, fontSize,
@@ -1162,6 +1163,11 @@ MAX_DENSE_BINS = 10 ** 6
 # the weights, the number of rows without a weight), and dfdraw's kinds of a histogram
 COUNT_COLUMNS = {"bin_count": "entries", "entries": "entries", "count": "count"}
 HIST_TYPES = ("step", "stepfilled", "bar")
+
+
+def _isNumberOfBins(cdsDict, parameter):
+    """Whether a histogram of the page takes its number of bins, of any axis, from this parameter."""
+    return any(parameter in (n if isinstance(n, (list, tuple)) else [n]) for n in (c.get("nbins") for c in cdsDict.values()))
 
 
 def _countsOf(cdsDict, paramDict, source):
@@ -3584,7 +3590,9 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                 if optionWidget["callback"] == "parameter":
                     value = paramDict[variables[1][0]]["value"]
                 formatter = optionWidget.get("format", "0.[0000]")
-                localWidget = Spinner(title=label, value=value, format=formatter, sizing_mode="stretch_width")
+                # a number of bins is at least 1 (PHASE_5_6_1, chapter 3): the field does not take less
+                low = {"low": 1} if optionWidget["callback"] == "parameter" and _isNumberOfBins(cdsDict, variables[1][0]) else {}
+                localWidget = Spinner(title=label, value=value, format=formatter, sizing_mode="stretch_width", **low)
                 widgetFull = localWidget
             if variables[0] == 'spinnerRange':
                 label = variables[1][0]
@@ -3878,12 +3886,12 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                     if not rescaleColorMapper and cdsDict[cds_name]["type"] == "source":
                         low = np.nanmin(cdsDict[cds_name]["data"][varColor["name"]])
                         high= np.nanmax(cdsDict[cds_name]["data"][varColor["name"]])
-                        mapperC = {"field": varColor["name"], "transform": LinearColorMapper(palette=palette, low=low, high=high)}
+                        mapperC = {"field": varColor["name"], "transform": RowsColorMapper(palette=palette, low=low, high=high)}
                     else:
                         if varColor["name"] in colorMapperDict:
                             mapperC = colorMapperDict[varColor["name"]]
                         else:
-                            mapperC = {"field": varColor["name"], "transform": LinearColorMapper(palette=palette)}
+                            mapperC = {"field": varColor["name"], "transform": RowsColorMapper(palette=palette)}
                             colorMapperDict[varColor["name"]] = mapperC
                     # HACK for projections - should probably just remove the rows as there's no issue with joins at all
                     if cdsDict[cds_name]["type"] == "projection" and not rescaleColorMapper and varColor["name"].split('_')[0] == 'bin':
@@ -5723,6 +5731,7 @@ def getOrMakeCdsOrig(cdsDict: dict, paramDict: dict, key: str):
                 if isinstance(iBins, str) and iBins in paramDict:
                     paramDict[iBins]["subscribed_events"].append(["value", CustomJS(args={"histograms":histogramsLocal, "i": binsIdx}, code="""
                     for (const histogram of histograms){
+                        if((this.value | 0) < 1) return          // no number of bins: the histogram keeps its own
                         histogram.nbins[i] = this.value | 0;
                         histogram.update_nbins();
                         histogram.invalidate_cached_bins();
@@ -5830,7 +5839,7 @@ def getOrMakeCdsOrig(cdsDict: dict, paramDict: dict, key: str):
             if nbins in paramDict:
                 paramDict[nbins]["subscribed_events"].append(["value", CustomJS(args={"histograms":histogramsLocal}, code="""
                         for (const histogram of histograms){
-                            histogram.nbins = this.value | 0;
+                            if((this.value | 0) >= 1) histogram.nbins = this.value | 0;
                             histogram.change_selection();
                             }
                         """)])
@@ -6646,7 +6655,6 @@ def makeCdsSel(cdsDict, paramDict, key, filter=None):
     if cds_used["nPointRender"] in paramDict:
         paramDict[cds_used["nPointRender"]]["subscribed_events"].append(["value", CustomJS(args={"downsampler": cdsSel}, code="""
                         downsampler.nPoints = this.value | 0
-                        downsampler.update()
                     """)])
     cds_used["cdsSel"][filter] = cdsSel
     if filter is not None:

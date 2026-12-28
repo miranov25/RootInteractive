@@ -190,6 +190,7 @@ export class DownsamplerCDS extends ColumnDataSource {
       this._needs_update = false
       return
     }
+    this._is_trivial = false                        // also after a larger nPoints, when all rows were passed through
     if(nPoints < 0 || nPoints >= l){
       this._downsampled_indices = []
       const booleans = filter!.v_compute()
