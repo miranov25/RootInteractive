@@ -9,6 +9,6 @@ class KeptDataRange1d(DataRange1d):
 
     __implementation__ = "KeptDataRange1d.ts"
 
-    counts = Bool(default=False, help="the heights are counts: 0 is no point")
+    counts = Bool(default=False, help="a histogram: a bin without rows is no point")
     keep = Bool(default=True, help="False (ordinary figures): as Bokeh's range after the first drawing")
     from_zero = Bool(default=False, help="the axis begins at 0 if nothing is below it")

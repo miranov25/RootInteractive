@@ -726,7 +726,8 @@ def _noDataText(fig, sources, y_names, profiles=(), curves=(), counts=False):
     Delivery 2 v0.2: where the browser finds a selection that is not a condition (profiles), its curve is not drawn, and
     every cell names the selection.
     The review of Claude20.RI: only the shown curves count (curves: one renderer for each source); all, if none is shown.
-    counts: a bin without rows has the count 0, which is no point."""
+    counts: y_names are the numbers of rows; a bin without rows has the count 0, which is no point. (Not the heights: they are
+    0 also where the weights of a bin's rows cancel.)"""
     from bokeh.models import CustomJS
     label = _cellText(fig, "(no data)")
     label.visible = False
@@ -2705,7 +2706,7 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
                 cell_columns.append(y_name)
                 cell_curves.append(drawn[0])
         if structure:
-            _noDataText(fig, cell_sources, cell_columns, profiles, cell_curves, counts)
+            _noDataText(fig, cell_sources, ["count"] * len(cell_sources) if counts else cell_columns, profiles, cell_curves, counts)
         if not figures:                      # the first cell; only where the quantiles may be counted
             counted = {}
             for one in several or [desc]:

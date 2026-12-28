@@ -52,7 +52,11 @@ export class KeptDataRange1d extends DataRange1d {
       if (this.only_visible && !r.visible) continue
       const field = r.glyph?.y?.field
       if (field == null) continue                          // the ends of the error bars go with their curve
-      for (const v of r.data_source.get_column(field) ?? []) if (Number.isFinite(v) && !(this.counts && v === 0)) return true
+      const values = r.data_source.get_column(field) ?? []
+      // a bin of a histogram is a point if it has rows, also where their weights cancel and its height is 0; the outline of a
+      // histogram has other points than bins, so its bins are asked
+      const rows = !this.counts ? null : (r.data_source.type === "HistogramOutline" ? r.data_source.source : r.data_source).get_column("count")
+      for (const v of rows ?? values) if (Number.isFinite(v) && !(this.counts && v === 0)) return true
     }
     return false
   }

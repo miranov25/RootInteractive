@@ -36,7 +36,7 @@ from .test_headless_invariance_facet_grid import _cut, _limits, _read, _same
 
 FEATURE = pytest.mark.feature("DISPLAY.nd_grid_drawing")
 _ALL = "NOT YET DRAWN (PHASE_5_6 delivery 2)"
-KNOWN_WRONG = {"test_h7_weights_that_cancel": "a height of 0 is taken as no rows"}      # the code commit empties it
+KNOWN_WRONG = {}                          # the code commit empties it
 
 Y, Y_2 = ("qMaxExpR0", 8, [.5, 1.5]), ("yThree", 8, [.5, 1.5])
 X = ("fFt0Occ", 10, [0, 200000])

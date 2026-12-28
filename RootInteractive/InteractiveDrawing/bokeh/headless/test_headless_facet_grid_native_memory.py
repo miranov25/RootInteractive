@@ -36,7 +36,7 @@ from .test_headless_facet_grid_native_drawing import KnownDefect, _node, _python
 GRID = pytest.mark.feature("DISPLAY.nd_grid_drawing")
 _OPTION = "the option quantile_algorithm does not exist yet"
 _ARRAYS = "each histogram keeps its own arrays"
-KNOWN_WRONG = {"test_m2_counted_with_very_large_whole_weights": "sums above 2^53 round"}                          # the code commit empties it
+KNOWN_WRONG = {}                          # the code commit empties it
 LEVELS = [.1, .5, .75]
 COLUMNS = ["count", "entries", "sum_w2", "mean", "std", "sem"]
 LIMIT = 12.0                              # bytes per row that the histograms may keep

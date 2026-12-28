@@ -325,7 +325,8 @@ function counted_quantiles(rows: CellRows, count: ArrayLike<number>, steps: Step
       let before = 0
       let s = 0
       let last = 0
-      const near = rounded[c] ? 4 * count[c] * Number.EPSILON : 0
+      // whole weights round too, once their sum is above 2^53
+      const near = rounded[c] || !(totals[c] <= Number.MAX_SAFE_INTEGER) ? 4 * count[c] * Number.EPSILON : 0
       for (; s < n_steps; s++) {
         const w = table[start + s]
         if (w === 0) continue
