@@ -18,13 +18,15 @@ In plain words.
   - h3: the drawn line is matplotlib's own outline, for the three kinds; gaps, bars and a logarithmic axis;
   - h4: against dfdraw's histogram with groups: heights, colours, errors;
   - h5: wrong requests are refused by name;
-  - h6: Chromium: the pages open without an error, the axis begins at 0, an empty cell says "(no data)".
+  - h6: Chromium: the pages open without an error, the axis begins at 0, an empty cell says "(no data)";
+  - h7: Chromium: weights that cancel: a bin with rows and the height 0 is not empty.
 - Before the code, each test in KNOWN_WRONG fails with KnownDefect, raised only for today's refusal by name or today's look.
 Author: Claude10.RI, 2026-12-28.
 """
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from .dashboards import facet_grid_native as F
@@ -34,7 +36,7 @@ from .test_headless_invariance_facet_grid import _cut, _limits, _read, _same
 
 FEATURE = pytest.mark.feature("DISPLAY.nd_grid_drawing")
 _ALL = "NOT YET DRAWN (PHASE_5_6 delivery 2)"
-KNOWN_WRONG = {}                          # the code commit empties it
+KNOWN_WRONG = {"test_h7_weights_that_cancel": "a height of 0 is taken as no rows"}      # the code commit empties it
 
 Y, Y_2 = ("qMaxExpR0", 8, [.5, 1.5]), ("yThree", 8, [.5, 1.5])
 X = ("fFt0Occ", 10, [0, 200000])
@@ -582,5 +584,44 @@ def test_h6_the_pages_open(headless_session, tmp_path, which):
         page.evaluate(slide, None)
         page.wait_for_timeout(500)
         assert page.evaluate(PAGE_JS) == first and not errors, errors
+    finally:
+        ctx.close()
+
+
+@pytest.mark.browser_display
+@FEATURE
+@_known
+@pytest.mark.parametrize("look", [{"histtype": "step"}, {"visualization_type": "scatter+line"}], ids=["step", "lines"])
+def test_h7_weights_that_cancel(headless_session, tmp_path, look):
+    """Second review of GPT44.RI: in each bin one row of weight +3 and one of -3, as in a background subtraction. The height is
+    0, the error is sqrt(18). The left cell has these rows and does not say "(no data)"; the right cell has no row and says it.
+    A slider multiplies the weights by 100: the common Y axis follows the error bars. A cut that leaves no row: both cells say
+    it, and the axis stays; then back."""
+    from .test_headless_facet_grid_native_description import _open as open_page
+    df = pd.DataFrame([(x + .5, 0, g, w, .5) for x in range(4) for g in range(2) for w in (3., -3.)], columns=["x", "f", "g", "w", "fCutVar"])
+    df = pd.concat([df, df.assign(fCutVar=1.5, x=-5.)], ignore_index=True)                        # outside X: for the slider only
+    arrays = _counts([("f", 2, [-.5, 1.5])], [("g", 2, [-.5, 1.5])], hist={"variables": ["x", "f", "g"], "nbins": [4, 2, 2],
+                     "range": [[0, 4], [-.5, 1.5], [-.5, 1.5]]}, hist_errors=True, weights_vector=["w * factor", "w"], **look)
+    arrays["parameters"].append({"name": "factor", "value": 1., "range": [1, 100]})
+    arrays["widgets"].append(["slider", ["factor"], {"name": "factor"}])
+    arrays["widgetLayout"] = [[0, 1]]
+    ctx, page, errors = open_page(headless_session, _build(df, arrays), tmp_path)
+    try:
+        def do(js=""):
+            page.evaluate("() => { const M = [...Bokeh.documents[0]._all_models.values()]; " + js + " }")
+            page.wait_for_timeout(500)
+            return page.evaluate(PAGE_JS)
+        error = np.sqrt(18)
+        first = do()
+        if first["none"] == [True, True]:
+            raise KnownDefect("a cell with rows says (no data)")
+        assert first["none"] == [False, True], first
+        assert all(lo <= -error and hi >= error and hi < 2 * error for lo, hi in first["y"]), first
+        large = do("M.find(m => m.type === 'Slider').value = 100")
+        assert large["none"] == [False, True] and all(lo <= -100 * error and hi >= 100 * error for lo, hi in large["y"]), large
+        empty = do("const s = M.find(m => m.type === 'RangeSlider'); s.value = [1.2, s.end]")
+        assert empty["none"] == [True, True] and empty["y"] == large["y"], empty
+        do("const s = M.find(m => m.type === 'RangeSlider'); s.value = [s.start, s.end]")
+        assert do("M.find(m => m.type === 'Slider').value = 1") == first and not errors, errors
     finally:
         ctx.close()

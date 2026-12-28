@@ -22,6 +22,8 @@ Author: Claude10.RI, 2026-12-27; proposal of the limit (12 bytes per row): Claud
 """
 from __future__ import annotations
 
+from fractions import Fraction
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -34,7 +36,7 @@ from .test_headless_facet_grid_native_drawing import KnownDefect, _node, _python
 GRID = pytest.mark.feature("DISPLAY.nd_grid_drawing")
 _OPTION = "the option quantile_algorithm does not exist yet"
 _ARRAYS = "each histogram keeps its own arrays"
-KNOWN_WRONG = {}                          # the code commit empties it
+KNOWN_WRONG = {"test_m2_counted_with_very_large_whole_weights": "sums above 2^53 round"}                          # the code commit empties it
 LEVELS = [.1, .5, .75]
 COLUMNS = ["count", "entries", "sum_w2", "mean", "std", "sem"]
 LIMIT = 12.0                              # bytes per row that the histograms may keep
@@ -266,6 +268,39 @@ def test_m2_counted_where_the_weights_meet_the_level_exactly(node_session, tmp_p
             wrong += [(LEVELS[i], a[off][:3], b[off][:3])] if off.any() else []
     if wrong:
         raise KnownDefect(str(wrong)[:200])
+
+
+@_node()
+@GRID
+@_known
+def test_m2_counted_with_very_large_whole_weights(node_session, tmp_path):
+    """Second review of GPT43.RI and GPT44.RI: whole weights whose sum is above 2^53. A computer number holds not every whole
+    number there, so the sums round although no weight has a fraction. The truth here is calculated with Python's whole numbers,
+    which never round. A sum just below 2^53 stays right."""
+    big = 2 ** 53
+    cells = [([0, 100, 0], [big - 4, big - 1, 3]), ([0, 100, 0], [big - 1, 2, 1]), ([0, 0, 100, 100], [2 ** 52, 3, 2 ** 52, 3]),
+             ([0, 100, 0], [2 ** 51, 2 ** 51, 3])]
+    rows = [(c, a, b) for c in range(60) for a, b in zip(*cells[c % len(cells)])]
+    cell, y, w = (np.array(v) for v in zip(*rows))
+    df = pd.DataFrame({"x": cell % 10 + .5, "f": cell // 10 % 2, "g": cell // 20, "z": .5, "w": w.astype(float), "y0": y.astype(float)})
+    truth = []
+    for ys, ws in cells:
+        order, total = sorted(zip(ys, ws)), sum(ws)
+        truth.append([next(v for k, (v, _) in enumerate(order) if sum(x for _, x in order[:k + 1]) >= Fraction(q) * total)
+                      for q in LEVELS])
+    got, steps = {}, 6
+    for algorithm in ("exact", "counted"):
+        arrays = _page(ys=("y0",), histogram={"quantile_algorithm": algorithm, "quantile_steps": steps, "weights": "w"})
+        arrays["histograms"][0]["range"][0] = [0, 100]
+        _open(node_session, df, arrays, tmp_path)
+        got[algorithm] = _read(node_session, "h0_y0_0", ALL)
+    order = [int(c) for c in range(60)]                                  # cell = X + 10 * (facet + 2 * group), as the bins
+    for i, q in enumerate(LEVELS):
+        want = np.array([truth[c % len(cells)][i] for c in order], float)
+        assert np.array_equal(got["exact"][f"quantile_{i}"], want), (q, "exact")
+        off = np.abs(got["counted"][f"quantile_{i}"] - want)
+        if (off > 100 / steps * (1 + 1e-9)).any():
+            raise KnownDefect(f"level {q}: counted is {off.max():.1f} away, the limit is {100 / steps:.1f}")
 
 
 @_node()
