@@ -23,6 +23,7 @@ Author: Claude10.RI, 2026-12-27; proposal of the limit (12 bytes per row): Claud
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from .dashboards import facet_grid_native as F
@@ -33,7 +34,8 @@ from .test_headless_facet_grid_native_drawing import KnownDefect, _node, _python
 GRID = pytest.mark.feature("DISPLAY.nd_grid_drawing")
 _OPTION = "the option quantile_algorithm does not exist yet"
 _ARRAYS = "each histogram keeps its own arrays"
-KNOWN_WRONG = {}                          # the code commit empties it
+KNOWN_WRONG = {"test_m2_counted_where_the_weights_meet_the_level_exactly": "counted: the rounding of a sum decides about a step",
+               "test_m7_the_page_says_when_a_median_is_counted": "the difference is rounded, not rounded up"}
 LEVELS = [.1, .5, .75]
 COLUMNS = ["count", "entries", "sum_w2", "mean", "std", "sem"]
 LIMIT = 12.0                              # bytes per row that the histograms may keep
@@ -224,6 +226,47 @@ def test_m2_counted_is_less_than_a_step_away(node_session, tmp_path, weights):
             off = np.abs(got[f"quantile_{i}"] - want[f"quantile_{i}"])
             assert np.isfinite(off).all() and off.max() <= .05 * (1 + 1e-9) and off.max() > 1e-6, (y, i, off.max())
     np.testing.assert_allclose(_steps(node_session), [.05, .05], rtol=1e-12)
+
+
+@_node()
+@GRID
+@_known
+@pytest.mark.parametrize("whole", [False, True])
+def test_m2_counted_where_the_weights_meet_the_level_exactly(node_session, tmp_path, whole):
+    """Review of GPT43.RI and GPT44.RI: weights such as 0.5, 0.6 and 0.1, where the lower rows have exactly half of all
+    weight. The sums in the order of the rows and in the order of Y differ in the last digit; the result must still be less
+    than one step from the exact one (whole numbers: the exact one), also with the rows in another order."""
+    rng = np.random.default_rng(11)
+    few = [([0, 100, 0], [.5, .6, .1]), ([0, 0, 100], [.5, .1, .6]), ([100, 0, 0], [.6, .1, .5])]
+    few = few if not whole else [([y for w in (.2, .1) for _ in range(5) for y in (0, 1)], [w for w in (.2, .1) for _ in range(10)])]
+    rows = []
+    for cell in range(60):
+        if cell % 2 == 0:
+            y, w = few[cell // 2 % len(few)]
+        else:                                                  # weights 0.1 to 1.0 in steps of 0.1
+            n = 60 if whole else 9
+            y, w = rng.integers(0, 2 if whole else 101, n), rng.integers(1, 11, n) / 10
+        rows += [(cell, a, b) for a, b in zip(y, w)]
+    cell, y, w = (np.array(v) for v in zip(*rows))
+    df = pd.DataFrame({"x": cell % 10 + .5, "f": cell // 10 % 2, "g": cell // 20, "z": .5, "w": w.astype(float),
+                       "y0": y.astype(np.uint8 if whole else float)})
+    steps, high, wrong = 6, 1 if whole else 100, []
+    for order in (np.arange(len(df)), rng.permutation(len(df))):
+        table = df.iloc[order].reset_index(drop=True)
+        got = {}
+        for algorithm in ("exact", "counted"):
+            arrays = _page(ys=("y0",), histogram={"quantile_algorithm": algorithm, "quantile_steps": steps, "weights": "w"})
+            arrays["histograms"][0]["range"][0] = [0, high]
+            _open(node_session, table, arrays, tmp_path)
+            got[algorithm] = _read(node_session, "h0_y0_0", ALL)
+        assert _steps(node_session) == [0 if whole else high / steps]
+        for i in range(len(LEVELS)):
+            a, b = (got[k][f"quantile_{i}"] for k in ("exact", "counted"))
+            assert np.isfinite(a).all() and np.isfinite(b).all()
+            off = np.abs(a - b) > (0 if whole else high / steps * (1 + 1e-9))
+            wrong += [(LEVELS[i], a[off][:3], b[off][:3])] if off.any() else []
+    if wrong:
+        raise KnownDefect(str(wrong)[:200])
 
 
 @_node()
@@ -606,6 +649,15 @@ def test_m7_the_page_says_when_a_median_is_counted(headless_session, tmp_path):
     ctx, page, errors = _browser_page(headless_session, F.write_html(F.from_array(df, arrays), tmp_path / "counted.html"))
     try:
         assert page.evaluate(TEXT_JS) == [["counted, exact to 0.0025", True]]
+        # review of GPT43.RI: 2.5 / 700 = 0.0035714: the text must not promise 0.0036 rounded down for another number
+        for steps, text in ((700, "0.0036"), (740, "0.0034"), (1000, "0.0025"), (2499, "0.0011"), (3, "0.84")):
+            page.evaluate("n => { for (const m of Bokeh.documents[0]._all_models.values()) if (m.type === 'HistoNdProfile') "
+                          "m.quantile_steps = n }", steps)
+            P.wait(page)
+            shown = page.evaluate(TEXT_JS)[0][0]
+            if float(shown.split()[-1]) < 2.5 / steps * (1 - 1e-12):
+                raise KnownDefect(f"{shown}, but the step is {2.5 / steps}")
+            assert shown == f"counted, exact to {text}", steps
         page.evaluate("() => { [...Bokeh.documents[0]._all_models.values()].find(m => m.type === 'Select').value = 'automatic' }")
         P.wait(page)
         assert page.evaluate(TEXT_JS) == [["", False]]

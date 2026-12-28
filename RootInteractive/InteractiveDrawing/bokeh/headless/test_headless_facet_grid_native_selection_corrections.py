@@ -37,7 +37,7 @@ from .test_headless_node_aliases import _build, _complete, _num, _run, _same, re
 
 FEATURE = pytest.mark.feature("DISPLAY.nd_grid_drawing")
 DSL = pytest.mark.feature("DSL.server_client_parity")
-KNOWN_WRONG = {}                          # the code commit empties it
+KNOWN_WRONG = {"test_t7_a_chosen_curve_without_rows": "blank cells, axes without numbers"}
 
 
 def _known(f):
@@ -493,6 +493,47 @@ def test_t7_the_axes_stay_when_no_curve_is_shown(headless_session, tmp_path):
                 assert not errors, errors
         finally:
             ctx.close()
+
+
+@pytest.mark.browser_display
+@FEATURE
+@_known
+def test_t7_a_chosen_curve_without_rows(headless_session, tmp_path):
+    """Review of Claude20.RI: only a curve without rows is chosen: every cell says "(no data)", and the axes keep their
+    numbers; also after a cut that leaves no row at all. The other curve chosen again: the page is as before."""
+    from .test_headless_facet_grid_native_description import _open as open_page
+    names = ["with rows", "without rows"]
+    arrays = _vectors(extra={"selection_vector": [SIDE0, "side > 5"], "curve_labels": names, "curve_shown": "curvesOn"})
+    arrays["parameters"].append({"name": "curvesOn", "value": names, "options": names})
+    arrays["widgets"].append(["multiSelect", ["curvesOn"], {"name": "curves"}])
+    arrays["widgetLayout"] = [list(range(len(arrays["widgets"])))]
+    state = """() => { const M = [...Bokeh.documents[0]._all_models.values()], f = M.filter(m => m.type === 'Figure'
+        && /\\[\\d+,\\d+\\]$/.test(m.name ?? ''))
+      return {axes: f.map(m => [m.x_range.start, m.x_range.end, m.y_range.start, m.y_range.end]),
+              text: M.filter(m => m.type === 'Label' && m.text === '(no data)').map(m => m.visible)} }"""
+    ctx, page, errors = open_page(headless_session, F.from_array(_data(4000), arrays), tmp_path)
+    try:
+        def do(js, value):
+            page.evaluate("v => { const M = [...Bokeh.documents[0]._all_models.values()]; " + js + " }", value)
+            page.wait_for_timeout(500)
+            return page.evaluate(state)
+
+        def show(chosen):
+            return do("M.find(m => m.type === 'MultiSelect' && m.options.length === 2).value = v", chosen)
+        page.wait_for_timeout(500)
+        first = page.evaluate(state)
+        assert first["axes"] and first["text"] and not any(first["text"]), first
+        with _wrong_today("without rows"):
+            none = show(names[1:])
+            assert all(none["text"]) and none["axes"] == first["axes"], none
+            assert show(names[:1]) == first and show(names) == first
+            slider = "const s = M.find(m => m.type === 'RangeSlider'); s.value = v ?? [s.start, s.end]"
+            cut = do(slider, [-1e9, -9e8])
+            assert all(cut["text"]) and cut["axes"] == first["axes"], cut
+            assert do(slider, None) == first
+            assert not errors, errors
+    finally:
+        ctx.close()
 
 
 @pytest.mark.browser_display

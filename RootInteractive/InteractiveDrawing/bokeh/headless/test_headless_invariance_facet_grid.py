@@ -35,7 +35,7 @@ from .test_headless_facet_grid_native_several_y import GRIDS, Y1, Y2, Y3, _sever
 from .test_headless_node_aliases import _build, _complete, _num, _run, read
 
 FEATURE = pytest.mark.feature("DISPLAY.nd_grid_drawing")
-KNOWN_WRONG = {}                          # the code commit empties it
+KNOWN_WRONG = {"test_s_bits_of_large_numbers": "the browser calculates bits with 32-bit numbers"}
 COLUMNS = ("count", "entries", "sum_w2", "mean", "std", "sem", "quantile_0")
 READ = """([name, columns]) => { const out = {}
   for (const m of window.__riH.models()) {
@@ -255,6 +255,42 @@ def test_s_bits_of_a_number(node_session, tmp_path):
     _same(c[0], c[3], "the number 4 = a slider at 4")
     _same(c[5], c[6], "Python = browser")
     _add_up([c[3], c[4]], c[7], "with the bit + without it = all rows")
+
+
+BITS = {"uint8": (np.uint8, [0, 7]), "int16, negative": (np.int16, [0, 9, 15]), "uint32": (np.uint32, [0, 30, 31]),
+        "int32, negative": (np.int32, [0, 30, 31]), "int64": (np.int64, [0, 31, 32, 40, 51]), "int64, negative": (np.int64, [0, 31, 40, 51])}
+
+
+@_node()
+@FEATURE
+@_known
+@pytest.mark.parametrize("kind", BITS)
+def test_s_bits_of_large_numbers(node_session, tmp_path, kind):
+    """Review of GPT43.RI: the bits of a whole number of any size, up to 2^52: a mask written as a number = the same mask on
+    a slider = numpy, for "&", "|", "^", "~", "<<" and ">>"; also for negative numbers."""
+    dtype, bits = BITS[kind]
+    df, rng = _rows(), np.random.default_rng(6)
+    info = np.iinfo(dtype)
+    top = min(int(info.max), 2 ** 52 - 1)
+    sec = rng.integers(max(int(info.min), -top) if "negative" in kind else 0, top, len(df), endpoint=True)
+    df["sec"] = sec.astype(dtype)
+    forms = [("(sec & {m}) != 0", lambda m, b: (sec & m) != 0), ("(sec | {m}) == sec", lambda m, b: (sec | m) == sec),
+             ("(sec ^ {m}) > sec", lambda m, b: (sec ^ m) > sec), ("(sec & ~{m}) == sec", lambda m, b: (sec & ~m) == sec),
+             ("(sec >> {b}) % 2 == 1", lambda m, b: (sec >> b) % 2 == 1), ("(sec & (1 << {b})) != 0", lambda m, b: (sec & (1 << b)) != 0)]
+    wrong = []
+    for b in bits:
+        arrays = _curves([t.format(m="mask", b="bit") for t, _ in forms] + [f"(sec & {2 ** b}) != 0", None])
+        arrays["parameters"] += [{"name": "mask", "value": 2 ** b, "range": [0, 2 ** 52]}, {"name": "bit", "value": b, "range": [0, 52]}]
+        _open(node_session, df, arrays, tmp_path)
+        c = _read(node_session)
+        for i, (text, numpy_) in enumerate(forms):
+            want, got = int(numpy_(2 ** b, b).sum()), int(c[i]["count"].sum())
+            wrong += [f"{text.format(m=2 ** b, b=b)}: {got} rows, numpy {want}"] if want != got else []
+        assert int(c[6]["count"].sum()) == int(((sec & 2 ** b) != 0).sum()) > 0
+        if not wrong:
+            _same(c[0], c[6], f"bit {b}: a number = a slider")
+    if wrong:
+        raise KnownDefect(f"{len(wrong)}: {wrong[:4]}")
 
 
 @_node()
@@ -499,6 +535,34 @@ def test_w_a_weight_of_0_or_1_is_a_selection(node_session, tmp_path):
     _same(c[0], c[1], "weight 0 or 1 = selection", 1e-12, ("count", "entries", "sum_w2", "mean"))
     _same(c[2], c[3], "side = (side == 1)")
     _same(c[2], c[4], "selection and weight = their product as the weight", 1e-12)
+
+
+@_node()
+@FEATURE
+@_known
+@pytest.mark.parametrize("algorithm", ["automatic", "counted"])
+def test_w_rows_that_do_not_count_may_be_removed(node_session, tmp_path, algorithm):
+    """Review of GPT44.RI: rows with weight 0, with a weight that is missing or infinite, or without Y change nothing: the
+    page is the same as with a table without these rows, also after a cut."""
+    df = _rows()
+    rng = np.random.default_rng(9)
+    kind = rng.integers(0, 8, len(df))
+    for k, value in ((0, 0.0), (1, np.nan), (2, np.inf), (3, 0.0)):
+        df.loc[kind == k, "wa"] = value
+    df.loc[kind == 4, Y1] = np.nan
+    low, high = _limits(df, .1, .7)
+    c = []
+    for table in (df, df[kind > 4].reset_index(drop=True)):
+        arrays = _curves(["pion", None], ["wa", "wa"])
+        arrays["histograms"][0].update(quantile_algorithm=algorithm, quantile_steps=20)
+        _open(node_session, table, arrays, tmp_path)
+        c.append([_read(node_session)])
+        _cut(node_session, low, high)
+        c[-1].append(_read(node_session))
+    for state in range(2):
+        for v in range(2):
+            assert c[0][state][v]["count"].sum() > 100
+            _same(c[0][state][v], c[1][state][v], f"rows removed, curve {v}, {('start', 'cut')[state]}")
 
 
 @_node()
