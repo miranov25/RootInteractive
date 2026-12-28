@@ -187,6 +187,7 @@ const is_valid_level = (q: number): boolean => q >= 0 && q <= 1
 // Exact: the same numbers as dfdraw. The values of each cell are put together in the temporary buffer. Without a weight only
 // the needed places of the order are found; with a weight each cell is sorted. A cell with a negative weight has NaN.
 function exact_quantiles(rows: CellRows, count: ArrayLike<number>, weighted: boolean, levels: number[], rule: string): Float64Array[] {
+  // a cell with count 0 is left out, also where it has rows
   const {y, range_min, range_max, cells, none, n_cells, n_rows, view, weights} = rows
   const out = levels.map(() => new Float64Array(n_cells).fill(NaN))
   const first = new Float64Array(n_cells + 1)
@@ -198,7 +199,7 @@ function exact_quantiles(rows: CellRows, count: ArrayLike<number>, weighted: boo
   const negative = new Uint8Array(n_cells)
   for (let i = 0; i < n_rows; i++) {
     const c = cells[i]
-    if (c === none || (view !== null && !view[i])) continue
+    if (c === none || (view !== null && !view[i]) || count[c] === 0) continue
     const v = y[i]
     if (!(v >= range_min && v <= range_max)) continue
     if (weights !== null) {
@@ -264,13 +265,19 @@ function steps_of(rows: CellRows, n_steps: number): Steps | null {
 // Counted: how many rows (or how much weight) each cell has in each step of Y; the quantile is found in these numbers.
 // - Steps of one whole number: exact.
 // - Else: within a step the rows are taken as equally spread; the result is less than one step away from the exact one.
-function counted_quantiles(rows: CellRows, steps: Steps, weighted: boolean, levels: number[], rule: string): Float64Array[] {
+// - Weights such as 0.1: their sum depends in its last digits on the order of the rows. Where the weight up to the end of a
+//   step equals the level within this rounding, the step is not certain, and the cell is calculated exactly (reviews of
+//   GPT43.RI and GPT44.RI). Sums of whole numbers have no rounding.
+function counted_quantiles(rows: CellRows, count: ArrayLike<number>, steps: Steps, weighted: boolean, levels: number[], rule: string): Float64Array[] {
   const {y, range_min, range_max, cells, none, n_cells, n_rows, view, weights} = rows
   const {first, width, n: n_steps} = steps
   const out = levels.map(() => new Float64Array(n_cells).fill(NaN))
   const table = weighted ? new Float64Array(n_cells * n_steps) : new Uint32Array(n_cells * n_steps)
   const totals = new Float64Array(n_cells)
   const negative = new Uint8Array(n_cells)
+  const rounded = new Uint8Array(n_cells)
+  const uncertain = new Float64Array(n_cells)              // the number of rows of the cells that are calculated exactly
+  let any_uncertain = false
   for (let i = 0; i < n_rows; i++) {
     const c = cells[i]
     if (c === none || (view !== null && !view[i])) continue
@@ -282,6 +289,7 @@ function counted_quantiles(rows: CellRows, steps: Steps, weighted: boolean, leve
       if (w === 0 || w - w !== 0) continue
       if (!weighted) w = 1
       else if (w < 0) negative[c] = 1
+      else if (w % 1 !== 0) rounded[c] = 1
     }
     const step = width === 0 ? v - first : Math.min(n_steps - 1, Math.floor((v - first) / width))
     table[c * n_steps + step] += w
@@ -309,10 +317,12 @@ function counted_quantiles(rows: CellRows, steps: Steps, weighted: boolean, leve
       let before = 0
       let s = 0
       let last = 0
+      const near = rounded[c] ? 4 * count[c] * Number.EPSILON : 0
       for (; s < n_steps; s++) {
         const w = table[start + s]
         if (w === 0) continue
         last = s
+        if (near > 0 && Math.abs((before + w) / totals[c] - q) <= near) uncertain[c] = count[c]
         if ((before + w) / totals[c] >= q) break
         before += w
       }
@@ -320,7 +330,12 @@ function counted_quantiles(rows: CellRows, steps: Steps, weighted: boolean, leve
       const w = table[start + s]
       const part = Math.max(0, Math.min(1, (q * totals[c] - before) / w))
       out[k][c] = width === 0 ? first + s : first + width * (s + part)
+      if (uncertain[c] > 0) any_uncertain = true
     }
+  }
+  if (any_uncertain) {
+    const exact = exact_quantiles(rows, uncertain, weighted, levels, rule)
+    for (let c = 0; c < n_cells; c++) if (uncertain[c] > 0) for (let k = 0; k < levels.length; k++) out[k][c] = exact[k][c]
   }
   return out
 }
@@ -343,7 +358,7 @@ export function cell_quantiles(rows: CellRows, count: ArrayLike<number>, weighte
     // whole numbers first: they are exact
     let steps = steps_of(rows, 0)
     if (!fits(steps)) steps = algorithm === "counted" ? steps_of(rows, n_steps) : null
-    if (fits(steps)) return {values: counted_quantiles(rows, steps!, weighted, levels, rule), step: steps!.width}
+    if (fits(steps)) return {values: counted_quantiles(rows, count, steps!, weighted, levels, rule), step: steps!.width}
   }
   return {values: exact_quantiles(rows, count, weighted, levels, rule), step: 0}
 }

@@ -37,7 +37,7 @@ from .test_headless_node_aliases import _build, _complete, _num, _run, _same, re
 
 FEATURE = pytest.mark.feature("DISPLAY.nd_grid_drawing")
 DSL = pytest.mark.feature("DSL.server_client_parity")
-KNOWN_WRONG = {"test_t7_a_chosen_curve_without_rows": "blank cells, axes without numbers"}
+KNOWN_WRONG = {}                          # the code commit empties it
 
 
 def _known(f):

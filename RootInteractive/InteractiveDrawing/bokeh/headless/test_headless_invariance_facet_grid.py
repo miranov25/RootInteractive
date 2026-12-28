@@ -35,7 +35,7 @@ from .test_headless_facet_grid_native_several_y import GRIDS, Y1, Y2, Y3, _sever
 from .test_headless_node_aliases import _build, _complete, _num, _run, read
 
 FEATURE = pytest.mark.feature("DISPLAY.nd_grid_drawing")
-KNOWN_WRONG = {"test_s_bits_of_large_numbers": "the browser calculates bits with 32-bit numbers"}
+KNOWN_WRONG = {}                          # the code commit empties it
 COLUMNS = ("count", "entries", "sum_w2", "mean", "std", "sem", "quantile_0")
 READ = """([name, columns]) => { const out = {}
   for (const m of window.__riH.models()) {

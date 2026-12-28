@@ -118,6 +118,21 @@ JAVASCRIPT_FLOOR_DIVIDE = ("($l, $r) => {const $m = $l % $r; if ($r == 0) return
                            "const $d = ($l - $m) / $r - ($m !== 0 && ($m < 0) !== ($r < 0) ? 1 : 0), $f = Math.floor($d); "
                            "return $d - $f > 0.5 ? $f + 1 : $f}")
 
+# PHASE_5_6 delivery 2, review of GPT43.RI: bits of whole numbers. JavaScript's own operators know 32 bits with a sign:
+# x & 2147483648 is negative, and 1 << 40 is 256. These give Python's result for whole numbers up to 2^53, negative ones
+# too: the lower 32 bits and the rest are calculated one after the other. A missing value counts as 0, as before.
+JAVASCRIPT_BITS = ("($l, $r) => {{if (($l | 0) === $l && ($r | 0) === $r) return $l {0} $r; "
+                   "const $a = Math.trunc($l) || 0, $b = Math.trunc($r) || 0, $h = 4294967296; "
+                   "return (Math.floor($a / $h) {0} Math.floor($b / $h)) * $h + (($a {0} $b) >>> 0)}}")
+JAVASCRIPT_SHIFT = {"<<": "($l, $r) => (Math.trunc($l) || 0) * 2 ** $r", ">>": "($l, $r) => Math.floor((Math.trunc($l) || 0) / 2 ** $r)"}
+
+
+def _fewBits(node, part):
+    """Whether JavaScript's own operators are right for this part: true or false, 8 or 16 bits, or a small constant."""
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, int) and abs(node.value) < 2 ** 31
+    return bool(part.get("is_boolean")) or part.get("size") == "small"
+
 
 # PHASE_5_6 delivery 2 v0.3: comparisons with 32-bit numbers. numpy calculates a 32-bit column with a number, or with whole
 # numbers of 8 or 16 bits, in 32 bits: r > 0.3 rounds 0.3 to 32 bits, too. JavaScript knows only 64 bits, in which the
@@ -589,7 +604,14 @@ class ColumnEvaluator:
         if isinstance(op, (ast.FloorDiv, ast.Mod)):
             function = JAVASCRIPT_FLOOR_DIVIDE if isinstance(op, ast.FloorDiv) else JAVASCRIPT_REMAINDER
             implementation = f"({function})({left['implementation']}, {right['implementation']})"
+        elif isinstance(op, (ast.LShift, ast.RShift)):
+            implementation = f"({JAVASCRIPT_SHIFT[operator_infix.strip()]})({left['implementation']}, {right['implementation']})"
+        elif isinstance(op, (ast.BitAnd, ast.BitOr, ast.BitXor)) and not (_fewBits(node.left, left) and _fewBits(node.right, right)):
+            implementation = f"({JAVASCRIPT_BITS.format(operator_infix.strip())})({left['implementation']}, {right['implementation']})"
         size, single = sizeTogether(left, right), None
+        if isinstance(op, ast.LShift) or (isinstance(op, (ast.BitAnd, ast.BitOr, ast.BitXor)) and size == "small"
+                                          and not (_fewBits(node.left, left) and _fewBits(node.right, right))):
+            size = None                                                    # the result may need more bits
         if size == "small" and isinstance(op, ast.Div):                    # whole numbers divided have 64 bits
             size = None
         if size == "single":
@@ -617,6 +639,12 @@ class ColumnEvaluator:
         elif isinstance(op, ast.Invert):
             operator_prefix = "~"
         implementation = f"{operator_prefix}({operand['implementation']})"
+        if isinstance(op, ast.Invert):
+            if operand.get("is_boolean"):                              # numpy: ~(a > 1) is "not"
+                operator_prefix = "!"
+                implementation = f"!({operand['implementation']})"
+            elif not _fewBits(node.operand, operand):
+                implementation = f"-1 - (Math.trunc({operand['implementation']}) || 0)"
         size = "small" if isinstance(op, ast.Not) else operand.get("size")
         return withSize({
             "name": self.code,

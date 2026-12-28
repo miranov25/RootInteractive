@@ -754,7 +754,6 @@ DF_P = pd.DataFrame({"x": P, "b": np.array([1.0, -1.0, 1.0, 2.0, 1.0, -1.0, 0.5,
 with np.errstate(all="ignore"):
     AD8 = {
         # expression: (numpy = Python semantics, today's browser result)
-        "~(x>1)": ((~(P > 1)).astype(float), np.where(P > 1, -2.0, -1.0)),
         "b**e": (np.power(DF_P.b.to_numpy(), DF_P.e.to_numpy()),
                  np.where((np.abs(DF_P.b.to_numpy()) == 1) & ~np.isfinite(DF_P.e.to_numpy()), np.nan,
                           np.power(DF_P.b.to_numpy(), DF_P.e.to_numpy()))),
@@ -765,6 +764,7 @@ with np.errstate(all="ignore"):
         "x//2": (np.floor_divide(P, 2), np.array([_js_int32(v) for v in P / 2])),
         "x%2": (np.mod(P, 2), np.fmod(P, 2)),
         "(x>1)==0": ((~(P > 1)).astype(float), np.zeros(len(P))),
+        "~(x>1)": ((~(P > 1)).astype(float), np.where(P > 1, -2.0, -1.0)),        # 2026-12-28, with the bits of numbers
     }
 
 

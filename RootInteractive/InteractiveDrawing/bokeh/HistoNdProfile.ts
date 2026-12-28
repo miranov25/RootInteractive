@@ -109,10 +109,12 @@ export class HistoNdProfile extends ColumnarDataSource {
       this._stale = true
       this.change.emit()
     })
-    this.connect(this.properties.quantile_algorithm.change, () => {
-      this._forget_quantiles()
-      this.change.emit()
-    })
+    for(const property of [this.properties.quantile_algorithm, this.properties.quantile_steps]){
+      this.connect(property.change, () => {
+        this._forget_quantiles()
+        this.change.emit()
+      })
+    }
   }
 
   // the names of the selections that are not a condition, of the last calculation

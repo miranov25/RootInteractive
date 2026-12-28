@@ -40,6 +40,7 @@ from RootInteractive.InteractiveDrawing.bokeh.ColumnFilter import ColumnFilter
 from RootInteractive.InteractiveDrawing.bokeh.BandPolygons import BandPolygons
 from RootInteractive.InteractiveDrawing.bokeh.HistogramQuantiles import HistogramQuantiles
 from RootInteractive.InteractiveDrawing.bokeh.LegendRows import LegendRows
+from RootInteractive.InteractiveDrawing.bokeh.KeptDataRange1d import KeptDataRange1d
 from RootInteractive.InteractiveDrawing.bokeh.styleTable import (AXES_TITLESIZE, LAYOUT_KEYS, MANY_GROUPS, NOT_GIVEN,
                                                                    bokehMarker, checkLayoutValue, checkStyle, fontSize,
                                                                    groupColors, lineDash, paletteColors, ptToPx,
@@ -706,19 +707,23 @@ def _legendInside(fig, legend, options, plot_height):
     fig.add_layout(legend)
 
 
-def _noDataText(fig, sources, y_names, profiles=()):
+def _noDataText(fig, sources, y_names, profiles=(), curves=()):
     """PHASE_5_6 group C (the Architect's decision of 2026-12-23): a cell that a cut empties stays in its place and says
     "(no data)", as dfdraw does. The text is shown while none of the cell's curves has a point; it is checked when their
     rows change and when the cell gets its size. y_names: the Y column of each source.
     Delivery 2 v0.2: where the browser finds a selection that is not a condition (profiles), its curve is not drawn, and
-    every cell names the selection."""
+    every cell names the selection.
+    The review of Claude20.RI: only the shown curves count (curves: one renderer for each source); all, if none is shown."""
     from bokeh.models import CustomJS
     label = _cellText(fig, "(no data)")
     label.visible = False
-    check = CustomJS(args={"label": label, "sources": sources, "columns": y_names, "profiles": list(profiles)}, code="""
+    check = CustomJS(args={"label": label, "sources": sources, "columns": y_names, "profiles": list(profiles),
+                           "curves": list(curves)}, code="""
         // whether any curve of the cell has a point: the first finite Y ends the search
         let empty = true
+        const all = curves.every(c => !c.visible)
         for (const [i, s] of sources.entries()) {
+            if (!all && !curves[i].visible) continue
             for (const v of (s.get_column(columns[i]) ?? [])) if (Number.isFinite(v)) { empty = false; break }
             if (!empty) break
         }
@@ -736,6 +741,8 @@ def _noDataText(fig, sources, y_names, profiles=()):
     """)
     for s in sources:
         s.js_on_change("change", check)
+    for c in curves:
+        c.js_on_change("visible", check)
     fig.js_on_change("inner_width", check)
 
 
@@ -748,8 +755,12 @@ def _countedText(fig, sources, columns, profiles):
     fig.add_layout(label)
     check = CustomJS(args={"label": label, "sources": list(sources), "columns": columns, "profiles": profiles}, code="""
         for (const [i, s] of sources.entries()) s.get_column(columns[i])
+        const roundedUp = (v) => {          // to 2 digits, never less than v (the review of GPT43.RI)
+            const digits = 1 - Math.floor(Math.log10(v)), near = Number(v.toPrecision(2))
+            return near >= v * (1 - 1e-12) ? near : Number((near + 10 ** -digits).toPrecision(2))
+        }
         const step = Math.max(...profiles.map(p => p.quantile_step ?? 0))
-        const text = step > 0 ? `counted, exact to ${Number(step.toPrecision(2))}` : ""
+        const text = step > 0 ? `counted, exact to ${roundedUp(step)}` : ""
         if (label.text !== text) label.text = text
         if (label.visible !== (step > 0)) label.visible = step > 0
     """)
@@ -1615,7 +1626,10 @@ def _rowExpression(text, key, menus=None, isWhole=None):
     class Values(ast.NodeTransformer):
         def generic_visit(self, node):
             if bits(node):
-                return joined([value(v) for v in node.values], ast.BitAnd if isinstance(node.op, ast.And) else ast.BitOr)
+                # the review of GPT43.RI: inside "&" and "|" of numbers, "~4" turns the bits; it is not "not"
+                parts = [ast.UnaryOp(op=v.op, operand=value(v.operand)) if isinstance(v, ast.UnaryOp)
+                         and isinstance(v.op, ast.Invert) and whole(v.operand) else value(v) for v in node.values]
+                return joined(parts, ast.BitAnd if isinstance(node.op, ast.And) else ast.BitOr)
             if isinstance(node, (ast.BoolOp, ast.Compare)) or (isinstance(node, ast.UnaryOp)
                                                                and isinstance(node.op, (ast.Not, ast.Invert))):
                 return condition(node)
@@ -2396,9 +2410,11 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
                      y_axis_type=entry["y_axis_type"], sizing_mode="stretch_width", name=f"{name}[{r},{c}]")
         if structure:                        # the automatic Y range follows the shown groups and curves
             # v0.2: without a shown curve the range is that of all curves, so that the axis has numbers
-            fig.y_range.only_visible = bool(desc["shown_groups"]) and bool(desc["shown_curves"])
+            # the review of Claude20.RI: while nothing is drawn, the axes keep their last numbers
+            fig.x_range = KeptDataRange1d()
+            fig.y_range = KeptDataRange1d(only_visible=bool(desc["shown_groups"]) and bool(desc["shown_curves"]))
         cell_bins = [c] if len(facet_axes) == 1 else [r, c] if facet_axes else []
-        cell_sources, cell_columns = [], []
+        cell_sources, cell_columns, cell_curves = [], [], []
         for k, gb in enumerate(group_bins):
             for v, w in enumerate(series):
                 one = drawn_from[v]
@@ -2458,8 +2474,9 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
                     renderers.append(renderer)
                 cell_sources.append(line_rows)
                 cell_columns.append(y_name)
+                cell_curves.append(drawn[0])
         if structure:
-            _noDataText(fig, cell_sources, cell_columns, profiles)
+            _noDataText(fig, cell_sources, cell_columns, profiles, cell_curves)
         if not figures:                      # the first cell; only where the quantiles may be counted
             counted = {}
             for one in several or [desc]:
@@ -5819,7 +5836,8 @@ def checkQuantileAlgorithm(histogram, paramDict):
         other values are put into a temporary buffer (8 bytes per row, 16 with a weight), given back after each calculation;
       - "exact": always the temporary buffer;
       - "counted": the rows are counted in "quantile_steps" steps of the range of Y (1000), without the buffer; a quantile is
-        less than one step away from the exact one. Exact numbers where counting needs more memory than the buffer;
+        less than one step away from the exact one. Exact numbers where counting needs more memory than the buffer. The
+        steps divide the range of Y, so give Y a range: one value far outside, such as -999, makes all steps wide;
       or the name of a parameter whose options are among these, for a menu on the page.
     Without a quantile that is drawn nothing of this is calculated or stored. Returns the two options."""
     name = histogram.get("name", "?")
