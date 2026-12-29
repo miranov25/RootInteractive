@@ -1,6 +1,7 @@
 from bokeh.models import *
 from RootInteractive.InteractiveDrawing.bokeh.bokehTools import *
-from RootInteractive.InteractiveDrawing.bokeh.PageStates import PageStates, addSnapshotsTab, fillPageStates, pageOption
+from RootInteractive.InteractiveDrawing.bokeh.PageStates import PageStates, addSnapshotsTab, controlTabs, fillPageStates, pageOption
+from RootInteractive.InteractiveDrawing.bokeh.PagePerformance import PagePerformance, showPerformance
 import logging
 
 
@@ -133,6 +134,8 @@ class bokehDrawSA(object):
 
         The page option snapshots (PHASE_5_6_1): True adds the tab "Snapshots", where the state of all controls is saved under a
         name and restored; a path or a dictionary gives saved states to the page. See PageStates.py.
+        The page option show_performance: the time of the last change and the memory of the data at the right end of the bar with the
+        tabs of the controls; not given: as snapshots. See PagePerformance.py.
 
         :return:
         """
@@ -144,6 +147,7 @@ class bokehDrawSA(object):
         }
         options.update(kwargs)
         snapshots = pageOption(options.pop("snapshots", None))
+        withPerformance = showPerformance(options.pop("show_performance", None), snapshots)
         options["page_controls"] = pageControls = []          # filled by the page builder: every control with its name
         kwargs=options
         tmp=""
@@ -189,15 +193,19 @@ class bokehDrawSA(object):
             widgetList=processBokehLayoutArray(self.widgetLayout, self.plotArray[nFigures:], self.plotDict)
             widgetList = _withLegendLine(widgetList, [v for k, v in self.plotDict.items() if k.startswith("ri_table_line:")])
         pageStates = PageStates()
+        performance = PagePerformance(page_states=pageStates)
         if snapshots is not None and snapshots.get("tab", True):
-            widgetList = addSnapshotsTab(widgetList, pageStates)
+            widgetList = addSnapshotsTab(widgetList, pageStates, performance)
+        if withPerformance:
+            widgetList = controlTabs(widgetList)
+            widgetList.performance = performance
         page_fit = pageFit(options)
         if page_fit is not None:                    # PHASE_5_6 group C: figures and controls on one screen
             self.pAll = fitPage(self.figure, widgetList, page_fit)
         else:
             self.pAll=gridplotRow([self.figure, widgetList], sizing_mode=self.options.get('sizing_mode', 'scale_width'))
         # PHASE_5_6_1: on every page, so that the tests and a monitor restore a state as the user does
-        self.pAll.tags = list(self.pAll.tags) + [pageStates]
+        self.pAll.tags = list(self.pAll.tags) + [pageStates, performance]
         fillPageStates(pageStates, snapshots, pageControls, self.pAll, self.paramDict, options.get("parameterArray"),
                        self.dataSource, options.get("sourceArray"))
         self.pageStates = pageStates

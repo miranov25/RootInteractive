@@ -23,7 +23,7 @@ from .test_headless_display import template_page_file  # noqa: F401  (a fixture)
 from .test_headless_facet_grid_native_drawing import KnownDefect
 
 FEATURE = pytest.mark.feature("DISPLAY.page_states")
-KNOWN_WRONG = True                        # the code commit of "one calculation" changes it to False
+KNOWN_WRONG = False                       # True before the code commit of "one calculation"
 ROWS = 6000
 
 

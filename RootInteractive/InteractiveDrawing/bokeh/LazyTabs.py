@@ -1,5 +1,5 @@
 from bokeh.models.layouts import Tabs
-from bokeh.core.properties import List, Instance, Bool
+from bokeh.core.properties import List, Instance, Bool, Nullable
 from bokeh.model import Model
 
 class LazyTabs(Tabs):
@@ -8,4 +8,5 @@ class LazyTabs(Tabs):
 
     renderers = List(List(Instance(Model)))
     watched = Bool(default=True)
+    performance = Nullable(Instance(Model), help="PHASE_5_6_1: a PagePerformance, whose time and memory are shown at the right end of the bar")
 

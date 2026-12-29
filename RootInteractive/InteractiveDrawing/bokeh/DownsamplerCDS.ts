@@ -115,8 +115,9 @@ export class DownsamplerCDS extends ColumnDataSource {
   // else can still make such a plot read its data (the colour or marker mapper of a series list changes its factors:
   // Scatter.transformchange); it must then get columns of the old length, or Bokeh throws "Size mismatch" and stops
   // the other listeners of that change. The plot reads its current data when its tab is shown (toggle_watched emits).
+  // The same holds while many controls are set together (hold).
   private _stale(): boolean {
-    return this._is_trivial && !this.watched && this._needs_update && this._served_length != null
+    return this._is_trivial && !(this.watched && !this._held) && this._needs_update && this._served_length != null
   }
 
   // PHASE_5_6, the memory work: a selection of rows (not a table passed through) whose tab was not opened yet. Bokeh reads the
@@ -276,8 +277,22 @@ export class DownsamplerCDS extends ColumnDataSource {
         
   }
 
+  // PHASE_5_6_1 (rule 7 of the snapshots): while many controls are set together, the plots read nothing new, as in a tab
+  // that is not open; then everything is calculated once. A tab opened or left in between is respected.
+  private _held?: boolean
+
+  hold(): void {
+    this._held = true
+  }
+
+  release(): void {
+    if(!this._held) return
+    this._held = false
+    this.on_visible_change()
+  }
+
   get_column(columnName: string){
-    if(this.watched && this._needs_update){
+    if(this.watched && !this._held && this._needs_update){
       this.update()
     }
     if(this._not_opened()){
@@ -312,7 +327,7 @@ export class DownsamplerCDS extends ColumnDataSource {
   }
 
   get_length(){
-    if(this.watched && this._needs_update){
+    if(this.watched && !this._held && this._needs_update){
       this.update()
     }
     if(this._not_opened()){
@@ -335,19 +350,19 @@ export class DownsamplerCDS extends ColumnDataSource {
   invalidate(){
     this._needs_update = true
     this._cached_columns.clear()
-    if(this.watched){
+    if(this.watched && !this._held){
       this.change.emit()
     }
   }
 
   toggle_watched(){
-    if(this.watched && this._needs_update){
+    if(this.watched && !this._held && this._needs_update){
       this.change.emit()
     }
   }
 
   on_visible_change(){
-    if(this.watched && this._needs_update){
+    if(this.watched && !this._held && this._needs_update){
       this.change.emit()
     }   
   }

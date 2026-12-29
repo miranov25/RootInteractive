@@ -4,6 +4,7 @@
 // - First everything is checked, then the page is changed; then every control is looked at again. What does not fit is
 //   reported, never passed over. After an error the state before comes back.
 // - The result does not depend on what was on the page before: a value that is not in a state is the one in the code.
+// - First all controls are set, then the open figures calculate once.
 // - An end of a range is kept as "min" or "max", all entries of a list as "all": with other data the control still keeps
 //   everything there. The limits in the code are never changed.
 // - A text of a file is never run without a click of the user ("Use text").
@@ -95,6 +96,8 @@ export class PageStates extends Model {
 
   updated: Signal0<this>                 // a control was moved, or the list of states is another one
   chosen: string | null                  // the state restored or saved last; null: none
+  began: Signal0<this>                   // a restore was asked for (PagePerformance takes the time)
+  busy: boolean                          // a restore is running
   opened: boolean                        // the default state is restored: the page is ready for the user
   last: Result | null
   message: string                        // what the user has to know about the last action
@@ -107,6 +110,7 @@ export class PageStates extends Model {
   private _base: string
   private _controls: Control[] | null
   private _queue: Promise<any>
+  private _waiting: number
   private _timer: number
   private _page: Node_ | null
   private _browser_problem: string
@@ -138,6 +142,9 @@ export class PageStates extends Model {
   initialize(): void {
     super.initialize()
     this.updated = new Signal0(this, "updated")
+    this.began = new Signal0(this, "began")
+    this.busy = false
+    this._waiting = 0
     this.chosen = START
     this.opened = false
     this.last = null
@@ -326,7 +333,10 @@ export class PageStates extends Model {
 
   // two restores never overlap
   restore(state: Snapshot | {controls: Controls, parameters?: any, foreign?: boolean}): Promise<Result> {
-    const next = this._queue.then(() => this._restore(state as any))
+    this._waiting++
+    this.busy = true
+    this.began.emit()
+    const next = this._queue.then(() => this._restore(state as any)).finally(() => { this.busy = --this._waiting > 0 })
     this._queue = next.catch(() => {})
     return next
   }
@@ -371,6 +381,7 @@ export class PageStates extends Model {
     const before = plan.map(({c}) => ({c, raw: this._raw(c), state: this._state(c)}))
     const reached = (list: {c: Control, state: string | null}[]) => list.every((x) => this._state(x.c) == x.state)
     let changed = 0
+    const release = this._hold()
     try {
       for (const {c, to} of plan) {
         const value = this._write(c, to.raw), button = this._press(c, to.state)
@@ -383,9 +394,11 @@ export class PageStates extends Model {
         try { this._press(b.c, b.state) } catch (_) { /* its button */ }
       }
       await this._until(() => reached(before))
+      await release()
       return {changed: 0, problems: [`stopped, the state before is back: ${(e as any)?.message ?? e}`], missing: [], texts: [], failed: true}
     }
     await this._until(() => reached(plan.map(({c, to}) => ({c, state: to.state}))))
+    await release()
     // and look at every control again
     let failed = false
     for (const {c, to} of plan) {
@@ -399,6 +412,21 @@ export class PageStates extends Model {
       }
     }
     return {changed, problems, missing, texts, failed}
+  }
+
+  // The figures, the combined filters and the counts of rows wait, until the returned function is called: each calculates once
+  private _hold(): () => Promise<void> {
+    const held = [...(this.document as any)._all_models.values()].filter((m: any) => typeof m.hold == "function" && typeof m.release == "function")
+    for (const m of held) m.hold()
+    return async () => {
+      await pause(0)                         // the programs of the controls have ended
+      // from the filters to the figures, and a table after the table that it reads, so that each is told once
+      const kinds = ["LazyIntersectionFilter", "HistogramCDS", "HistoNdCDS", "DownsamplerCDS"]
+      const place = (m: any) => kinds.includes(m.type) ? kinds.indexOf(m.type) : kinds.length
+      const depth = (m: any): number => m.source == null ? 0 : 1 + depth(m.source)
+      const order = held.map((m: any) => ({m, place: place(m), depth: depth(m)})).sort((a, b) => a.place - b.place || a.depth - b.depth)
+      for (const {m} of order) m.release()
+    }
   }
 
   private _fixed(name: string, value: any): string {

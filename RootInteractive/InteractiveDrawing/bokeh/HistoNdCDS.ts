@@ -604,7 +604,26 @@ export class HistoNdCDS extends ColumnarDataSource {
     this._range_max[axis_idx] = range_max    
   }
 
+  // PHASE_5_6_1 (rule 7 of the snapshots): while many controls are set together, one calculation at the end
+  private _held?: boolean
+  private _held_change?: boolean
+
+  hold(): void {
+    this._held = true
+  }
+
+  release(): void {
+    if(!this._held) return
+    this._held = false
+    if(this._held_change) this.change_selection()
+    this._held_change = false
+  }
+
   public change_selection(){
+    if(this._held){
+      this._held_change = true
+      return
+    }
     this._stale_range = true
     this._sorted_indices = null
     this._unweighted_histogram = null

@@ -20,7 +20,7 @@ import json
 import os
 
 import numpy as np
-from bokeh.core.properties import Any, Bool, Instance, Int, List, String
+from bokeh.core.properties import Any, Bool, Instance, Int, List, Nullable, String
 from bokeh.core.properties import Dict as DictOf
 from bokeh.model import Model
 from bokeh.models import Column, Div, MultiSelect, RangeSlider, Select, Slider, Spinner, TabPanel, TextAreaInput, Toggle
@@ -58,6 +58,7 @@ class SnapshotsTab(Div):
     __implementation__ = "SnapshotsTab.ts"
 
     page_states = Instance(PageStates)
+    performance = Nullable(Instance(Model), help="a PagePerformance, for the button Measure")
 
 
 def _plain(value):
@@ -227,13 +228,19 @@ def pageOption(option):
     return dict(option)
 
 
-def addSnapshotsTab(widgetList, states):
-    """The controls with the tab "Snapshots" after the other tabs; controls without tabs go into a tab "Controls"."""
-    panel = TabPanel(title=TAB_TITLE, child=Column(SnapshotsTab(page_states=states, sizing_mode="stretch_width", name="ri_snapshots"),
+def controlTabs(widgetList):
+    """The controls as tabs; controls without tabs go into a tab "Controls"."""
+    if isinstance(widgetList, LazyTabs):
+        return widgetList
+    panels = [] if widgetList is None else [TabPanel(title="Controls", child=widgetList)]
+    return LazyTabs(tabs=panels, renderers=[[] for _ in panels], sizing_mode="stretch_width")
+
+
+def addSnapshotsTab(widgetList, states, performance=None):
+    """The controls with the tab "Snapshots" after the other tabs."""
+    panel = TabPanel(title=TAB_TITLE, child=Column(SnapshotsTab(page_states=states, performance=performance, sizing_mode="stretch_width", name="ri_snapshots"),
                                                    sizing_mode="stretch_width"))
-    if not isinstance(widgetList, LazyTabs):
-        panels = [] if widgetList is None else [TabPanel(title="Controls", child=widgetList)]
-        return LazyTabs(tabs=panels + [panel], renderers=[[] for _ in panels] + [[]], sizing_mode="stretch_width")
+    widgetList = controlTabs(widgetList)
     widgetList.renderers = list(widgetList.renderers) + [[]]
     widgetList.tabs = list(widgetList.tabs) + [panel]
     return widgetList

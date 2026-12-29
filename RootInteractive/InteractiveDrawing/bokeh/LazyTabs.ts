@@ -1,6 +1,7 @@
 import {Tabs, TabsView} from "models/layouts/tabs"
 import {Model} from "model"
 import * as p from "core/properties"
+import type {PagePerformance} from "./PagePerformance"
 
 export namespace LazyTabs {
     export type Attrs = p.AttrsOf<Props>
@@ -8,6 +9,55 @@ export namespace LazyTabs {
     export type Props = Tabs.Props & {
       renderers: p.Property<any[][]>
       watched: p.Property<boolean>
+      performance: p.Property<PagePerformance | null>
+    }
+  }
+
+  export function time(ms: number): string {
+    return ms < 999.5 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`
+  }
+  export function size(bytes: number): string {
+    return bytes < 9.95e6 ? `${(bytes / 1e6).toFixed(1)} MB` : bytes < 9.995e8 ? `${Math.round(bytes / 1e6)} MB` : `${(bytes / 1e9).toFixed(2)} GB`
+  }
+
+  // PHASE_5_6_1, part 2 (Claude10.RI, 2026-12-29): the time and the memory of the page at the right end of the bar with the tabs of the
+  // controls: the same place in every tab, without a line of its own. It only shows what PagePerformance has measured.
+  export class LazyTabsView extends TabsView {
+    model: LazyTabs
+    private _note?: HTMLElement
+
+    override connect_signals(): void {
+      super.connect_signals()
+      const {performance} = this.model
+      if (performance != null) this.connect(performance.updated, () => this._write_note())
+    }
+
+    override _update_headers(): void {
+      super._update_headers()
+      if (this.model.performance == null) return
+      this._note = document.createElement("div")
+      this._note.className = "ri-performance"
+      this._note.style.cssText = "margin-left:auto;align-self:center;min-width:0;padding:0 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" +
+        "font-size:12px;color:#555;font-variant-numeric:tabular-nums"
+      this.header_el.append(this._note)
+      this._write_note()
+    }
+
+    private _write_note(): void {
+      const m = this.model.performance
+      if (this._note == null || m == null) return
+      const {last, opened_ms, memory_bytes} = m, parts: string[] = [], why: string[] = []
+      if (last != null) {
+        parts.push(`calculated ${time(last.calculated_ms)}`, `shown ${time(last.shown_ms)}`)
+        why.push(`Last change: ${time(last.calculated_ms)} of calculation (CPU), on the screen after ${time(last.shown_ms)}.`)
+      } else if (opened_ms != null) parts.push(`opened ${time(opened_ms)}`)
+      if (opened_ms != null) why.push(`The page was opened in ${time(opened_ms)}.`)
+      if (memory_bytes != null) {
+        parts.push(`data ${size(memory_bytes)}`)
+        why.push(`The data and histograms of this page take ${size(memory_bytes)}${m.rows > 0 ? `, ${(memory_bytes / m.rows).toFixed(0)} bytes per row` : ""}. The browser itself needs more.`)
+      }
+      this._note.textContent = parts.join(" \u00b7 ")
+      this._note.title = why.join("\n")
     }
   }
   
@@ -25,10 +75,11 @@ export namespace LazyTabs {
     static __name__ = "LazyTabs"
   
     static {
-      this.prototype.default_view = TabsView
-      this.define<LazyTabs.Props>(({Ref, Array, Boolean})=>({
+      this.prototype.default_view = LazyTabsView
+      this.define<LazyTabs.Props>(({Ref, AnyRef, Array, Boolean, Nullable})=>({
         renderers:  [Array(Array(Ref(Model)))],
-        watched: [Boolean, true]
+        watched: [Boolean, true],
+        performance: [Nullable(AnyRef<PagePerformance>()), null],
       }))
       }
 

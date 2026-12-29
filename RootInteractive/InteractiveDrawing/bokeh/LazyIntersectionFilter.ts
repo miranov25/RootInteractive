@@ -173,12 +173,43 @@ export class LazyIntersectionFilter extends RIFilter {
     }
   }
 
+  // PHASE_5_6_1 (rule 7 of the snapshots): while many controls are set together, the changes are collected and told once.
+  // Whoever reads the selection in between gets the right one: nothing cached is used after a held change
+  private _held?: boolean
+  private _held_change?: boolean
+
+  hold(): void {
+    this._held = true
+  }
+
+  release(): void {
+    if(!this._held) return
+    this._held = false
+    if(!this._held_change) return
+    this._held_change = false
+    const was_pending = (this.pending_filters ?? 0) > 0 || this._gave_no_rows === true
+    this.update_counts()
+    this._gave_no_rows = (this.pending_filters ?? 0) > 0
+    this.changed_indices = true
+    this.changed_booleans = true
+    if(this._changed_values || this._changed_while_held || was_pending || (this.pending_filters ?? 0) > 0) this.change.emit()
+    this._changed_while_held = false
+  }
+
+  // a read while held has counted some of the changes already
+  private _changed_while_held?: boolean
+
   change_source(){
     for(let i=0; i < this.filters.length; i++){
       this.changed.add(i)
     }
     this.changed_indices = true
     this.changed_booleans = true
+    if(this._held){
+      this._held_change = true
+      this._changed_while_held = true          // whatever the filters say, the table is another one
+      return
+    }
     this.change.emit()
   }
 
@@ -202,6 +233,12 @@ export class LazyIntersectionFilter extends RIFilter {
     // Until we add dependency trees, just eagerly compute the values, if all equal don't emit change
     this.connect_sources()
     this.changed.add(i)
+    if(this._held){
+      this._held_change = true
+      this.changed_indices = true
+      this.changed_booleans = true
+      return
+    }
     const was_pending = (this.pending_filters ?? 0) > 0 || this._gave_no_rows === true
     this.update_counts()
     this._gave_no_rows = (this.pending_filters ?? 0) > 0
@@ -284,6 +321,7 @@ export class LazyIntersectionFilter extends RIFilter {
     this.pending_indices = pending
     // counts made again for a new length: the selection changed, whatever the filters say
     this._changed_values ||= rebuilt
+    if(this._held && this._changed_values) this._changed_while_held = true
   }
 
   public v_compute(): boolean[]{

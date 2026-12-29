@@ -3,6 +3,7 @@
 import {Div, DivView} from "models/widgets/div"
 import {START, same} from "./PageStates"
 import type {Entry, PageStates} from "./PageStates"
+import type {PagePerformance} from "./PagePerformance"
 import * as p from "core/properties"
 
 const CSS = `
@@ -19,7 +20,11 @@ const CSS = `
 .ri-snap .ri-use{background:#fdae61;border-color:#d9822b}
 .ri-snap .ri-problem{color:#b00000;white-space:pre-wrap;overflow-wrap:anywhere}
 .ri-snap .ri-done{color:#555}
-.ri-snap .ri-now{overflow-wrap:anywhere}`
+.ri-snap .ri-now{overflow-wrap:anywhere}
+.ri-snap table{border-collapse:collapse;margin:5px 0;font-variant-numeric:tabular-nums}
+.ri-snap th,.ri-snap td{padding:1px 12px 1px 0;text-align:right;font-weight:normal;border-bottom:1px solid #ddd}
+.ri-snap th{color:#555}
+.ri-snap th:first-child,.ri-snap td:first-child{text-align:left;max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}`
 
 const number = (x: number): string => String(Number(x.toPrecision(5)))
 const short = (t: string): string => t.length > 80 ? `${t.slice(0, 79)}\u2026` : t
@@ -36,10 +41,12 @@ export function entryText(entry: Entry, start: Entry): string {
 export class SnapshotsTabView extends DivView {
   model: SnapshotsTab
   private _name: HTMLInputElement
+  private _shown?: string
 
   override connect_signals(): void {
     super.connect_signals()
     this.connect(this.model.page_states.updated, () => this._draw())
+    if (this.model.performance != null) this.connect(this.model.performance.updated, () => { if (this._shown != this._measured()) this._draw() })
   }
 
   override render(): void {
@@ -122,7 +129,46 @@ export class SnapshotsTabView extends DivView {
       this._button("Save page", () => this._save_page(), {title: "a new HTML file of this page with all saved states inside"}),
       this._button("Save to file", () => download(s.file(), `${fileName(s.page)}_snapshots.json`, "application/json"),
                    {title: "all saved states as a small JSON file"}),
-      this._button("Load from file", () => file.click(), {title: "add the states of a JSON file"}), file)
+      this._button("Load from file", () => file.click(), {title: "add the states of a JSON file"}), file,
+      ...(this.model.performance != null ? [this._gap(), this._button(this.model.performance.measuring != "" ? "Measuring ..." : "Measure",
+        () => { void this.model.performance!.measure() }, {key: "Measure", disabled: s.snapshots.size == 0 || this.model.performance.measuring != "",
+        title: s.snapshots.size == 0 ? "save a state first" : "restore every saved state three times and show its time and memory; then the page is as before"})] : []))
+  }
+
+  // what the table of times depends on
+  private _measured(): string {
+    const m = this.model.performance
+    return m == null ? "" : `${m.measuring}|${m.measured?.date ?? ""}`
+  }
+
+  // the result of "Measure"
+  private _times(): HTMLElement | null {
+    const m = this.model.performance
+    if (m?.measuring != null && m.measuring != "") {
+      const el = document.createElement("div")
+      el.className = "ri-done"
+      el.textContent = `measuring ${m.measuring} ...`
+      return el
+    }
+    if (m?.measured == null) return null
+    const table = document.createElement("table"), {open_tab, snapshots} = m.measured
+    const row = (cells: string[], tag: string) => {
+      const tr = document.createElement("tr")
+      for (const c of cells) {
+        const td = document.createElement(tag)
+        td.textContent = c
+        tr.append(td)
+      }
+      table.append(tr)
+    }
+    row([`From start to${open_tab != "" ? ` (figures: ${open_tab})` : ""}`, "changed controls", "calculated", "shown", "data"], "th")
+    for (const x of snapshots) row([x.name + (x.not_restored.length > 0 ? " (not everything restored)" : ""), String(x.changed), `${Math.round(x.calculated_ms_median)} ms`,
+                                    `${Math.round(x.ms_median)} ms`, `${x.memory_MB} MB`], "td")
+    const save = this._button("Save measurement", () => download(JSON.stringify(m.measured, null, 1), `${fileName(this.model.page_states.page)}_performance.json`,
+                                                                "application/json"), {title: "these times as a JSON file"})
+    const el = document.createElement("div")
+    el.append(table, this._line(save))
+    return el
   }
 
   private _save(): void {
@@ -190,6 +236,9 @@ export class SnapshotsTabView extends DivView {
       el.textContent = s.done
       all.append(el)
     }
+    const times = this._times()
+    if (times != null) all.append(times)
+    this._shown = this._measured()
     this.markup_el.style.display = "block"
     this.markup_el.replaceChildren(all)
     if (active != null && active === this._name) this._name.focus()
@@ -213,6 +262,7 @@ export namespace SnapshotsTab {
   export type Attrs = p.AttrsOf<Props>
   export type Props = Div.Props & {
     page_states: p.Property<PageStates>
+    performance: p.Property<PagePerformance | null>
   }
 }
 
@@ -230,7 +280,8 @@ export class SnapshotsTab extends Div {
 
   static {
     this.prototype.default_view = SnapshotsTabView
-    this.define<SnapshotsTab.Props>(({AnyRef}) => ({
+    this.define<SnapshotsTab.Props>(({AnyRef, Nullable}) => ({
+      performance: [Nullable(AnyRef<PagePerformance>()), null],
       page_states: [AnyRef<PageStates>()],         // Bokeh compiles an imported model a second time, as another class
     }))
   }
