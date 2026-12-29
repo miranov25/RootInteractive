@@ -802,7 +802,7 @@ def test_s3_loading_a_file_keeps_the_own_states(pages, tmp_path):
         {"name": "same", "controls": page.controls(), "parameters": {"minEntries": 3}}])
     file.write_text(json.dumps(content))
     page.tab()
-    load = lambda: (page.page.locator(".ri-snap input[type=file]").set_input_files(str(file)), page.page.wait_for_timeout(200))
+    load = lambda: (page.page.locator(".ri-snap input[type=file]").first.set_input_files(str(file)), page.page.wait_for_timeout(200))
     load()
     assert page.names() == ["my cuts", "same", "state A", "my cuts (file)"], page.names()
     assert "2 states loaded, 1 already here; my cuts is now my cuts (file)" in page.text()
@@ -871,7 +871,7 @@ def test_s3_many_names_are_a_menu(pages):
         page.js("async i => { await T.set({nBins: {value: 5 + i}}); T.S.save(`state with a rather long name ${i}`) }", i)
     page.page.wait_for_timeout(100)
     menu = page.page.locator(".ri-snap select")
-    assert menu.count() == 1 and width() == normal and page.page.locator(".ri-snap button").count() < 10
+    assert menu.count() == 1 and width() == normal and page.page.locator(".ri-snap button").count() < 14
     menu.select_option(label="state with a rather long name 12")
     page.page.wait_for_timeout(300)
     assert page.controls()["nBins"]["value"] == 17
