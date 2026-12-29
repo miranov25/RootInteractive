@@ -114,6 +114,29 @@ def test_p1_the_time_and_the_memory_in_the_bar(headless_session, path):
 @pytest.mark.browser_display
 @FEATURE
 @_known
+@pytest.mark.parametrize("how", ["a click", "a program"])
+def test_p1_the_opening_of_a_tab_counts_its_calculation(headless_session, path, how):
+    """The histograms are calculated when their tab opens; a calculation that is 150 ms longer must be in the time."""
+    _module()
+    page = _open(headless_session, path)
+    page.page.locator(".bk-tab", has_text="scatter").click()
+    page.set({"tgl": {"value": [0, .5], "state": "on"}})
+    page.page.wait_for_function("() => P.last != null")
+    page.page.wait_for_timeout(200)
+    page.js(SLOW, 150)
+    page.js("() => { P.last = null }")
+    if how == "a click":
+        page.page.locator(".bk-tab", has_text="histograms").click()
+    else:
+        page.js("() => { T.M().filter(m => m.type === 'LazyTabs')[0].active = 0 }")
+    page.page.wait_for_function("() => P.last != null")
+    assert 150 <= page.js("() => P.last.calculated_ms") <= page.js("() => P.last.shown_ms") < 5000
+    page.close()
+
+
+@pytest.mark.browser_display
+@FEATURE
+@_known
 @pytest.mark.parametrize("snapshots,option,layout,tabs,shown", [
     (None, None, LAYOUT, ["Selection", "Parameters"], False), (None, True, LAYOUT, ["Selection", "Parameters"], True),
     (True, False, LAYOUT, ["Selection", "Parameters", "Snapshots"], False), (None, True, [[0, 1, 2], [3, 4, 5], [6, 7, 8]], ["Controls"], True)])

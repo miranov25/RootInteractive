@@ -108,10 +108,11 @@ export class PageLog {
       }
     }
     for (const bar of this._bars) {
-      this.performance.connect(bar.model.properties.active.change, () => {
-        if (bar.figures) this.performance.changed()
-        else if (!this._silent) this.step(null)
-      })
+      if (bar.figures && typeof bar.model.on_active_change == "function") {
+        // the figures of the new tab calculate inside this function: the time starts before it
+        const open = bar.model.on_active_change.bind(bar.model)
+        bar.model.on_active_change = () => { this.performance.changed(); open() }
+      } else this.performance.connect(bar.model.properties.active.change, () => { if (bar.figures) this.performance.changed(); else if (!this._silent) this.step(null) })
     }
     window.addEventListener("pointerup", (e) => {
       if (!e.composedPath().some((x: any) => x.tagName == "CANVAS" || x.classList?.contains("bk-Canvas") || x.classList?.contains("bk-events"))) return
