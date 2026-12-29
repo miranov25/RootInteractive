@@ -97,6 +97,7 @@ export class PageStates extends Model {
   updated: Signal0<this>                 // a control was moved, or the list of states is another one
   chosen: string | null                  // the state restored or saved last; null: none
   began: Signal0<this>                   // a restore was asked for (PagePerformance takes the time)
+  asked: string | null                   // the name of the state that is restored; null: it has none
   busy: boolean                          // a restore is running
   opened: boolean                        // the default state is restored: the page is ready for the user
   last: Result | null
@@ -144,6 +145,7 @@ export class PageStates extends Model {
     this.updated = new Signal0(this, "updated")
     this.began = new Signal0(this, "began")
     this.busy = false
+    this.asked = null
     this._waiting = 0
     this.chosen = START
     this.opened = false
@@ -334,6 +336,7 @@ export class PageStates extends Model {
   // two restores never overlap
   restore(state: Snapshot | {controls: Controls, parameters?: any, foreign?: boolean}): Promise<Result> {
     this._waiting++
+    this.asked = (state as any).name ?? null
     this.busy = true
     this.began.emit()
     const next = this._queue.then(() => this._restore(state as any)).finally(() => { this.busy = --this._waiting > 0 })

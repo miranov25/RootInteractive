@@ -4,6 +4,7 @@ import {Div, DivView} from "models/widgets/div"
 import {START, same} from "./PageStates"
 import type {Entry, PageStates} from "./PageStates"
 import type {PagePerformance} from "./PagePerformance"
+import {stepText} from "./PageLog"
 import * as p from "core/properties"
 
 const CSS = `
@@ -42,6 +43,7 @@ export class SnapshotsTabView extends DivView {
   model: SnapshotsTab
   private _name: HTMLInputElement
   private _shown?: string
+  private _refused: string = ""
 
   override connect_signals(): void {
     super.connect_signals()
@@ -138,7 +140,59 @@ export class SnapshotsTabView extends DivView {
   // what the table of times depends on
   private _measured(): string {
     const m = this.model.performance
-    return m == null ? "" : `${m.measuring}|${m.measured?.date ?? ""}`
+    return m == null ? "" : `${m.measuring}|${m.measured?.date ?? ""}|${m.log.steps.length + m.log.dropped}|${m.log.playing?.step ?? ""}|${m.log.loaded?.date ?? ""}|${m.log.foreign}`
+  }
+
+  // the log of what the user did: save, load, replay
+  private _log(): HTMLElement[] {
+    const log = this.model.performance?.log, s = this.model.page_states
+    if (log?.first == null) return []
+    const n = log.loaded?.steps.length ?? log.steps.length, steps = `${n} step${n == 1 ? "" : "s"}`, out: HTMLElement[] = []
+    const line = (content: string, cls: string) => {
+      const el = document.createElement("div")
+      el.className = cls
+      el.textContent = content
+      out.push(el)
+    }
+    const file = document.createElement("input")
+    file.type = "file"
+    file.accept = ".json"
+    file.style.display = "none"
+    file.addEventListener("change", () => {
+      const f = file.files?.[0]
+      file.value = ""
+      if (f != null) void f.text().then((t) => {
+        const problem = log.load(t)
+        this._refused = problem != null ? `The log is not loaded: ${problem}` : ""
+        log.result = null
+        this._draw()
+      })
+    })
+    const title = document.createElement("span")
+    title.textContent = log.loaded != null ? `Log from a file (${steps}):` : `Log of this page (${steps}):`
+    title.title = "what was done on this page: controls, tabs, zoom, with time and memory"
+    out.push(this._line(title,
+      log.playing == null ? this._button("Replay", () => { void log.replay().then(() => this._draw()) },
+        {disabled: n == 0 || this.model.performance!.measuring != "", title: "do all steps again, from the first state; compare the selected rows and the drawn numbers"})
+        : this._button("Stop", () => log.stop(), {key: "Replay"}),
+      this._button("Save log", () => download(JSON.stringify(log.file(), null, 1), `${fileName(s.page)}_log.json`, "application/json"),
+                   {disabled: log.steps.length == 0, title: "the log of this page as a JSON file: it has the values of your cuts and texts, no data"}),
+      this._button("Load log", () => file.click(), {title: "a log from a file, to replay it here"}), file,
+      ...(log.loaded != null && log.playing == null ? [this._button("Close log", () => { log.loaded = null; log.result = null; this._draw() }, {title: "back to the log of this page"})] : [])))
+    if (this._refused != "") line(this._refused, "ri-problem")
+    if (log.loaded != null && !same(log.loaded.data, s.data)) line("The log was made with other data: other numbers are expected.", "ri-problem")
+    if (log.loaded != null && log.foreign) {
+      line(`Program text of the file, not used: ${log.texts().map(([k, v]) => `${k} = ${v}`).join("; ")}. Read it, then press "Use text"`, "ri-problem")
+      out.push(this._line(this._button("Use text", () => { log.foreign = false; this._draw() }, {cls: "ri-use", key: "Use text of the log", title: "run the program text shown above in the replay"})))
+    }
+    if (log.playing != null) line(`replaying step ${log.playing.step} of ${log.playing.of}: ${log.playing.text}`, "ri-done")
+    else if (log.result != null) {
+      const {steps: done, of, differs, problems, calculated_ms, recorded_ms} = log.result
+      line(`${done} of ${of} steps replayed: ${differs.length == 0 ? "the same rows and the same drawn numbers as in the log" : `${differs.length} difference${differs.length == 1 ? "" : "s"}`}; ` +
+           `calculated ${Math.round(calculated_ms)} ms in all, ${Math.round(recorded_ms)} ms in the log`, differs.length == 0 ? "ri-done" : "ri-problem")
+      for (const x of [...differs, ...problems].slice(0, 5)) line(x, "ri-problem")
+    } else if (log.loaded == null && log.steps.length > 0) line(`last step: ${stepText(log.steps[log.steps.length - 1])}`, "ri-done")
+    return out
   }
 
   // the result of "Measure"
@@ -238,6 +292,7 @@ export class SnapshotsTabView extends DivView {
     }
     const times = this._times()
     if (times != null) all.append(times)
+    all.append(...this._log())
     this._shown = this._measured()
     this.markup_el.style.display = "block"
     this.markup_el.replaceChildren(all)

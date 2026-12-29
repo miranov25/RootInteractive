@@ -7,6 +7,7 @@
 import {Model} from "model"
 import {Signal0} from "core/signaling"
 import * as p from "core/properties"
+import {PageLog} from "./PageLog"
 
 export type Change = {calculated_ms: number, shown_ms: number}
 export type Measured = {name: string, changed: number, ms: number[], ms_median: number, calculated_ms: number[], calculated_ms_median: number,
@@ -38,6 +39,8 @@ export class PagePerformance extends Model {
   memory_bytes: number | null
   measured: any                          // the result of "Measure", in the format of the file
   measuring: string                      // the state that is being measured
+  log: PageLog                           // what the user does, with time and memory
+  private _restored: string | null       // the name of the state that was restored
   private _since: number | null
   private _running: boolean
 
@@ -62,7 +65,9 @@ export class PagePerformance extends Model {
     this.measured = null
     this.measuring = ""
     this._since = null
+    this._restored = null
     this._running = false
+    this.log = new PageLog(this)
     void this._open()
   }
 
@@ -79,6 +84,7 @@ export class PagePerformance extends Model {
         for (const k of ["value", "active", "label"]) if (m.properties[k] != null) this.connect(m.properties[k].change, () => this.changed())
       }
     }
+    this.log.start()
     this._count()
   }
 
@@ -87,6 +93,7 @@ export class PagePerformance extends Model {
     if (this.measuring != "" || (this.page_states?.busy && !restore)) return
     const event = (window as any).event?.timeStamp
     this._since = Number.isFinite(event) && event > 0 && event <= performance.now() ? event : performance.now()
+    if (restore) this._restored = this.page_states.asked
     if (!this._running) void this._follow()
   }
 
@@ -94,10 +101,13 @@ export class PagePerformance extends Model {
     this._running = true
     try {
       while (this._since != null) {
-        const since = this._since
+        const since = this._since, restored = this._restored
         this._since = null
-        this.last = await this._until_shown(since)
+        this._restored = null
+        this.last = await this.until_shown(since)
         this.updated.emit()
+        // a restore that has begun meanwhile has set the controls, not yet the figures: both go into the next step
+        if (!this.page_states?.busy) this.log.step(this.last, restored)
       }
     } finally {
       this._running = false
@@ -105,7 +115,7 @@ export class PagePerformance extends Model {
     this._count()
   }
 
-  private async _until_shown(since: number): Promise<Change> {
+  async until_shown(since: number): Promise<Change> {
     await pause(0)
     while (this.page_states?.busy) await pause(1)
     const calculated_ms = performance.now() - since
@@ -124,6 +134,7 @@ export class PagePerformance extends Model {
 
   private _count(): void {
     this.memory_bytes = this.memory()
+    this.log.memory(this.memory_bytes)
     this.updated.emit()
   }
 
@@ -158,7 +169,7 @@ export class PagePerformance extends Model {
       }
     }
     for (const m of models) {
-      for (const k of Object.getOwnPropertyNames(m)) if (k != "document" && k != "properties") look((m as any)[k], 0)
+      for (const k of Object.getOwnPropertyNames(m)) if (k != "document" && k != "properties" && k != "log") look((m as any)[k], 0)
       const data = m.properties?.data
       if (data != null && !data.is_unset) look(m.data, 0)
     }
@@ -179,12 +190,12 @@ export class PagePerformance extends Model {
   }
 
   // restores one state and takes the time (for "Measure" and for the monitor)
-  async play(state: any): Promise<{changed: number, problems: string[], calculated_ms: number, shown_ms: number}> {
+  async play(state: any): Promise<{changed: number, problems: string[], texts: [string, string][], calculated_ms: number, shown_ms: number}> {
     const was = this.measuring
     if (was == "") this.measuring = state.name ?? "a state"
     try {
-      const since = performance.now(), result = await this.page_states.restore(state), time = await this._until_shown(since)
-      return {changed: result.changed, problems: result.problems, ...time}
+      const since = performance.now(), result = await this.page_states.restore(state), time = await this.until_shown(since)
+      return {changed: result.changed, problems: result.problems, texts: result.texts, ...time}
     } finally {
       this.measuring = was
     }

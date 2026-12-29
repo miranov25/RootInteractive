@@ -7,6 +7,10 @@ In plain words.
 - The bar with the tabs of the controls shows it at its right end (LazyTabs.ts), in the same place whatever tab is open:
   "calculated 60 ms · shown 95 ms · data 34 MB". Pages with the option `snapshots` have it; the page option
   show_performance=True or False decides otherwise.
+- The log (PageLog.ts): every page writes down what the user does - controls, tabs, saved states, zoom, legend, points, errors - with the
+  time, the memory, the selected rows and a check number of all drawn values; the last 1000 steps, nothing is sent anywhere. The tab
+  "Snapshots" saves it as a file, loads one and replays it; "page_monitor.py replay" does the same without a user. Points selected
+  with the mouse are written down, not replayed. A program text in a log from a file runs only after a click on "Use text".
 """
 from bokeh.core.properties import Instance
 from bokeh.model import Model

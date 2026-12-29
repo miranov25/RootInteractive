@@ -6,12 +6,15 @@ worse: another number, more memory, more time.
 
 Usage, from the repository's root:
     python3 -m RootInteractive.InteractiveDrawing.bokeh.headless.dashboards.page_monitor measure page.html result.json [--states states.json]
+    python3 -m RootInteractive.InteractiveDrawing.bokeh.headless.dashboards.page_monitor replay page.html log.json result.json
     python3 -m RootInteractive.InteractiveDrawing.bokeh.headless.dashboards.page_monitor compare old.json new.json
     python3 -m RootInteractive.InteractiveDrawing.bokeh.headless.dashboards.page_monitor rows small.json large.json
     python3 -m RootInteractive.InteractiveDrawing.bokeh.headless.dashboards.page_monitor standard FOLDER [--rows 100000 1000000]
 - measure: the states of a file of the tab "Snapshots", or those saved in the page; a page without any gets two: one cut, and all
   controls changed. Each state is played in every tab with figures, `--rounds` times from the state in the code, then from state to
   state backwards and forwards: the numbers must be the same every time.
+- replay: the steps of a file of "Save log" (tab "Snapshots"), as the user did them: controls, tabs, saved states, zoom. After each step the
+  selected rows and the drawn numbers are compared with the log; exit code 1 if they differ. `compare` works with two such results, too.
 - compare, exit code 0 nothing became worse; 1 stop: a number changed, a state was not restored, 10 % more memory, an error on the page;
   2 not comparable: other page, data or states. More time (30 % and at least 20 ms) is a warning only.
 - rows: the bytes per row, from the same page with two numbers of rows.
@@ -105,8 +108,9 @@ def _keep(values: dict) -> dict:
     return out
 
 
-def measure(session, path, states=None, rounds=3, prepare=None) -> dict:
-    """One page; `states`: the content of a file with snapshots, or None; `prepare`: a program for the page (for the tests)."""
+def measure(session, path, states=None, rounds=3, prepare=None, log=None, use_text=False) -> dict:
+    """One page; `states`: the content of a file with snapshots, or None; `log`: the text of a file of "Save log", whose steps are played
+    instead; `use_text`: also its program texts; `prepare`: a program for the page (for the tests)."""
     from ..test_headless_display import _open_browser_page
     from . import page_memory
     ctx, page, errors = _open_browser_page(session, Path(path))
@@ -125,30 +129,67 @@ def measure(session, path, states=None, rounds=3, prepare=None) -> dict:
                "data": page.evaluate("() => RIM.S.data"), "rows": page.evaluate("() => RIM.P.rows"), "computer": computer(),
                "browser": f"Chromium {session.browser.version}", "open_s": round(page.evaluate("() => RIM.P.opened_ms") / 1000, 2),
                "open_cpu_s": round(cpu() / 1000, 2), "memory_opened_MB": round(page_memory.heap(cdp) / 1e6, 1)}
-        played = [{k: s.get(k) for k in ("name", "controls", "parameters")} for s in states["snapshots"]] if states else page.evaluate("() => RIM.states()")
+        if log is not None:
+            refused = page.evaluate("([t, use]) => { const r = RIM.P.log.load(t); if (use) RIM.P.log.foreign = false; return r }", [log, use_text])
+            if refused:
+                raise SystemExit(f"the log cannot be played: {refused}")
+            log = json.loads(log)
+            played = [log["first"], *({k: s.get(k) for k in ("action", "changed", "opened", "zoom", "curves")} for s in log["steps"])]
+            out["log_of"] = {k: log.get(k) for k in ("date", "page", "rows", "data", "rootinteractive", "browser", "cores", "dropped")}
+        else:
+            played = [{k: s.get(k) for k in ("name", "controls", "parameters")} for s in states["snapshots"]] if states else page.evaluate("() => RIM.states()")
         out["states"] = hashlib.sha256(json.dumps(played, sort_keys=True).encode()).hexdigest()[:16]
         if prepare:
             page.evaluate(prepare)
         start = page.evaluate("() => ({name: 'start', controls: RIM.S.start, parameters: RIM.S.parameters})")
         out["snapshots"] = []
-        for i, title in page.evaluate("() => RIM.tabs"):
+        entry = lambda name, tab: {"name": name, "tab": tab, "changed": 0, "ms": [], "calculated_ms": [], "cpu_ms": [], "memory_MB": [], "data_MB": 0,
+                                   "not_restored": set(), "seen": []}
+
+        def look(f, r, used, timed):
+            """What the page shows after a state or a step, and its costs."""
+            f["not_restored"].update(r["problems"])
+            f["seen"].append((_keep(page.evaluate("() => RIM.values()")), page.evaluate("() => RIM.selected()")))
+            if len(f["seen"]) > 2:            # the first, and one that differs from it
+                f["seen"].pop(1 if f["seen"][1] == f["seen"][0] else 2)
+            if timed:
+                f["changed"] = r["changed"]
+                f["ms"].append(round(r["shown_ms"], 1)), f["calculated_ms"].append(round(r["calculated_ms"], 1)), f["cpu_ms"].append(round(used, 1))
+            f["memory_MB"] += [round(page_memory.heap(cdp) / 1e6, 1)] if timed or log else []
+            f["data_MB"] = round(page.evaluate("() => RIM.P.memory()") / 1e6, 1) if timed or log else f["data_MB"]
+
+        def close(f):
+            seen = f.pop("seen")
+            f["values"], f["selected"] = seen[0]
+            f["same_every_time"] = all(x == seen[0] for x in seen)
+            f["not_restored"] = sorted(f["not_restored"])
+            for k in ("ms", "calculated_ms", "cpu_ms"):
+                f[f"{k}_median"] = round(statistics.median(f[k]), 1) if f[k] else None
+            out["snapshots"].append(f)
+        if log is not None:
+            found, out["differs_from_the_log"] = {}, []
+            for turn in range(rounds):
+                for i in range(-1, len(log["steps"])):
+                    before = cpu()
+                    r = page.evaluate("async i => { const L = RIM.P.log, r = i < 0 ? await L.begin() : await L.play(i); await RIM.S.idle(); return {...r, text: L.playing.text, tab: RIM.P.open_tab()} }", i)
+                    used = cpu() - before
+                    f = found.setdefault(i, entry(f"{i + 1}: {r['text']}", r["tab"]))
+                    texts = [f"{k}: program text of the log, not used (--use-text)" for k, _ in r["texts"]]
+                    skipped = [p for p in r["problems"] if "not replayed" in p]
+                    changed = len(log["steps"][i].get("changed") or ()) if i >= 0 else 0
+                    look(f, {**r, "changed": changed, "problems": [p for p in r["problems"] if p not in skipped] + texts}, used, r["calculated_ms"] > 0 and i >= 0)
+                    out["differs_from_the_log"] += [f"step {i + 1} ({r['text']}): {d}" for d in r["differs"]] if turn == 0 else []
+                page.evaluate("() => RIM.P.log.end()")
+            for f in found.values():
+                close(f)
+        for i, title in page.evaluate("() => RIM.tabs") if log is None else ():
             page.evaluate("i => RIM.open(i)", i)
-            found = {s["name"]: {"name": s["name"], "tab": title, "changed": 0, "ms": [], "calculated_ms": [], "cpu_ms": [], "memory_MB": [], "data_MB": 0,
-                                 "not_restored": set(), "seen": []} for s in [start, *played]}
+            found = {s["name"]: entry(s["name"], title) for s in [start, *played]}
 
             def play(state, timed):
                 before = cpu()
                 r = page.evaluate("s => RIM.play(s)", state)
-                used, f = cpu() - before, found[state["name"]]
-                f["not_restored"].update(r["problems"])
-                f["seen"].append((_keep(page.evaluate("() => RIM.values()")), page.evaluate("() => RIM.selected()")))
-                if len(f["seen"]) > 2:        # the first, and one that differs from it
-                    f["seen"].pop(1 if f["seen"][1] == f["seen"][0] else 2)
-                if timed:
-                    f["changed"] = r["changed"]
-                    f["ms"].append(round(r["shown_ms"], 1)), f["calculated_ms"].append(round(r["calculated_ms"], 1)), f["cpu_ms"].append(round(used, 1))
-                    f["memory_MB"].append(round(page_memory.heap(cdp) / 1e6, 1))
-                    f["data_MB"] = round(page.evaluate("() => RIM.P.memory()") / 1e6, 1)
+                look(found[state["name"]], r, cpu() - before, timed)
             for _ in range(rounds):
                 for s in played:
                     play(start, False)
@@ -157,13 +198,7 @@ def measure(session, path, states=None, rounds=3, prepare=None) -> dict:
                 play(s, False)
             play(start, False)
             for f in found.values():
-                seen = f.pop("seen")
-                f["values"], f["selected"] = seen[0]
-                f["same_every_time"] = all(x == seen[0] for x in seen)
-                f["not_restored"] = sorted(f["not_restored"])
-                for k in ("ms", "calculated_ms", "cpu_ms"):
-                    f[f"{k}_median"] = round(statistics.median(f[k]), 1) if f[k] else None
-                out["snapshots"].append(f)
+                close(f)
         out["memory_end_MB"], out["memory_highest_MB"] = round(page_memory.heap(cdp) / 1e6, 1), _highest(session)
         out["errors_on_the_page"] = [str(e)[:300] for e in errors]
         return out
@@ -246,13 +281,16 @@ def text(o: dict) -> str:
     """The result as a table for the terminal."""
     lines = [f"{o['page']}: {o['rows']} rows, file {o['file_MB']} MB; opened in {o['open_s']} s (CPU {o['open_cpu_s']} s); memory {o['memory_opened_MB']} MB after "
              f"opening, {o['memory_end_MB']} MB at the end, {o['memory_highest_MB']} MB the highest of the process",
-             f"  {'tab':16s} {'state':24s} {'controls':>8s} {'calculated':>11s} {'shown':>8s} {'CPU':>8s} {'memory':>9s} {'data':>9s}  {'numbers':>7s}  same every time"]
+             f"  {'tab':16s} {'state':36s} {'controls':>8s} {'calculated':>11s} {'shown':>8s} {'CPU':>8s} {'memory':>9s} {'data':>9s}  {'numbers':>7s}  same every time"]
     for s in o["snapshots"]:
         ms = lambda k: "-" if s[k] is None else f"{s[k]:.0f} ms"
         count = sum(len(v) if isinstance(v, list) else v["n"] for v in s["values"].values())
-        lines.append(f"  {s['tab'][:16]:16s} {s['name'][:24]:24s} {s['changed'] or '-':>8} {ms('calculated_ms_median'):>11s} {ms('ms_median'):>8s} {ms('cpu_ms_median'):>8s} "
+        lines.append(f"  {s['tab'][:16]:16s} {s['name'][:36]:36s} {s['changed'] or '-':>8} {ms('calculated_ms_median'):>11s} {ms('ms_median'):>8s} {ms('cpu_ms_median'):>8s} "
                      f"{f'{max(s_mem):.1f} MB' if (s_mem := s['memory_MB']) else '-':>9s} {f'''{s['data_MB']} MB''' if s['memory_MB'] else '-':>9s}  {count:7d}  "
                      f"{'yes' if s['same_every_time'] else 'NO'}{'; not restored: ' + s['not_restored'][0] if s['not_restored'] else ''}")
+    if "differs_from_the_log" in o:
+        other = " (the log was made with other data)" if o["log_of"]["data"] != o["data"] else ""
+        lines += [f"  DIFFERS from the log{other}: {d}" for d in o["differs_from_the_log"][:10]] or ["  the same rows and the same drawn numbers as in the log"]
     return "\n".join(lines + [f"  ERROR on the page: {e}" for e in o["errors_on_the_page"][:3]])
 
 
@@ -314,6 +352,12 @@ def main(argv=None) -> int:
     m.add_argument("result")
     m.add_argument("--states", help='a file of "Save to file"')
     m.add_argument("--rounds", type=int, default=3)
+    r = sub.add_parser("replay", help='play the steps of a file of "Save log" and compare them with what was written down')
+    r.add_argument("page")
+    r.add_argument("log")
+    r.add_argument("result")
+    r.add_argument("--rounds", type=int, default=3)
+    r.add_argument("--use-text", action="store_true", help="also run the program texts of the log; read them first")
     for name, a, b in (("compare", "old", "new"), ("rows", "small", "large")):
         q = sub.add_parser(name)
         q.add_argument(a)
@@ -337,11 +381,15 @@ def main(argv=None) -> int:
         return 0
     session = Session()
     try:
-        def one(page, result, states=None):
-            r = measure(session, page, states, o.rounds)
+        def one(page, result, states=None, **log):
+            r = measure(session, page, states, o.rounds, **log)
             Path(result).write_text(json.dumps(r, indent=1, ensure_ascii=False), encoding="utf-8")
             print(text(r) + f"\n  written: {Path(result).resolve()}", flush=True)
             return r["errors_on_the_page"] or any(x["not_restored"] or not x["same_every_time"] for x in r["snapshots"])
+        if o.what == "replay":
+            bad = one(o.page, o.result, log=Path(o.log).read_text(encoding="utf-8"), use_text=o.use_text)
+            r = read(o.result)
+            return int(bool(bad) or (bool(r["differs_from_the_log"]) and r["log_of"]["data"] == r["data"]))
         if o.what == "measure":
             from RootInteractive.InteractiveDrawing.bokeh.PageStates import checkFile
             return int(bool(one(o.page, o.result, checkFile(read(o.states), o.states) if o.states else None)))
