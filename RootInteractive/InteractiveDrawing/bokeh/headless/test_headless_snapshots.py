@@ -23,6 +23,7 @@ from .test_headless_display import template_page_file  # noqa: F401  (a fixture)
 from .test_headless_facet_grid_native_drawing import KnownDefect
 
 FEATURE = pytest.mark.feature("DISPLAY.page_states")
+KNOWN_WRONG = True                        # the code commit of "one calculation" changes it to False
 ROWS = 6000
 
 
@@ -41,6 +42,10 @@ def _known(f):
         return f
     except KnownDefect:
         return pytest.mark.xfail(strict=True, raises=KnownDefect, reason="a page cannot save its state")(f)
+
+
+def _known_wrong(why):
+    return pytest.mark.xfail(strict=True, raises=AssertionError, reason=why) if KNOWN_WRONG else lambda f: f
 
 
 # ------------------------------------------------------------------ the pages
@@ -575,6 +580,73 @@ def test_s2_a_column_computed_in_the_browser(pages):
     page.close()
 
 
+COUNT = r"""() => { window.calculated = {}; window.told = {}
+  for (const m of T.M()) {
+    for (const k of ({HistoNdCDS: ['histogram', 'row_cells'], HistogramCDS: ['histogram'], HistoNdProfile: ['update', 'update_dfdraw'], DownsamplerCDS: ['update'],
+                      LazyIntersectionFilter: ['v_compute']})[m.type] ?? []) {
+      if (typeof m[k] !== 'function') continue
+      const f = m[k].bind(m), name = `${m.type} ${m.name ?? m.id} ${k}`
+      m[k] = (...a) => { const work = m.type !== 'LazyIntersectionFilter' || m.changed_booleans; if (work) calculated[name] = (calculated[name] ?? 0) + 1; return f(...a) } }
+    if (m.type === 'DownsamplerCDS') m.change.connect(() => { told[m.id] = (told[m.id] ?? 0) + 1 }) } }"""
+
+
+def _calculations(page, name):
+    page.js("() => { window.calculated = {}; window.told = {} }")
+    out = page.go(name)
+    assert not out["problems"] and not out["failed"], out
+    return page.js("() => calculated"), page.js("() => told")
+
+
+@pytest.mark.browser_display
+@FEATURE
+@_known
+@_known_wrong("each changed control calculates the figures again")
+def test_s2_one_calculation_for_each_restore(pages):
+    """Rule 7: first all controls, then one calculation of what the open tab shows; the result is the same (the tests above)."""
+    page = _pages(pages).open()
+    for name, controls in (("A", A), ("B", B)):
+        page.go("start")
+        page.set(controls)
+        page.save(name)
+    page.js(COUNT)
+    for tab, histograms in ((0, 2), (1, 0)):
+        page.js("i => T.open(i)", tab)
+        for name in ("A", "B", "A", "start"):
+            calculated, told = _calculations(page, name)
+            assert max(calculated.values()) == 1 and max(told.values()) <= 1, (tab, name, calculated, told)
+            assert sum(v for k, v in calculated.items() if k.startswith("HistogramCDS")) == histograms, (tab, name, calculated)
+    # nothing changes: nothing is calculated
+    assert _calculations(page, "start") == ({}, {})
+    # after a restore a control works as before: one change, one calculation
+    page.js("() => T.open(0)")
+    page.js("() => { window.calculated = {} }")
+    page.js("async () => { T.get('tgl').models[0].value = [0, .5]; await T.idle() }")
+    assert set(page.js("() => Object.values(calculated)")) == {1}
+    _check_numpy(_data(), page.all())
+    page.close()
+
+
+@pytest.mark.browser_display
+@FEATURE
+@_known
+def test_s2_a_tab_opened_during_a_restore(pages):
+    """The user opens another tab while a state is restored: the numbers of both tabs are right, and the tab that he left stays closed."""
+    page = _pages(pages).open()
+    page.set(A)
+    page.save("A")
+    wanted = page.all()
+    page.go("start")
+    for first, second in ((0, 1), (1, 0)):
+        page.go("start")
+        page.js("i => T.open(i)", first)
+        page.js("""async i => { const go = T.S.go("A"); for (const t of T.M()) if (t.type === "LazyTabs" && t.renderers.some(r => r.length > 0)) t.active = i
+            await go; await T.idle() }""", second)
+        watched = page.js("""i => T.M().filter(m => m.type === "LazyTabs").flatMap(t => t.renderers.map((r, j) => [r.length, j === i, r.every(x => x.watched === (j === i))])).filter(x => x[0])""", second)
+        assert all(x[2] for x in watched), watched
+        _same(wanted, page.all(), f"tab {second} opened during the restore")
+    page.close()
+
+
 # ------------------------------------------------------------------ 3. the tab
 
 @pytest.mark.browser_display
@@ -695,12 +767,17 @@ def test_s3_two_windows(pages, told):
     if not told:
         for window in (one, two):
             window.js("() => removeEventListener('storage', T.S._on_storage)")
+    # the browser needs a moment to pass on what a window has saved: a user sees a state before he clicks it
+    seen = lambda window, what: window.page.wait_for_function(f"() => {{ const f = JSON.parse(localStorage.getItem(T.S.key) ?? '{{}}'); return {what} }}")
     one.save("from A")
+    seen(two, "f.snapshots?.some(s => s.name === 'from A')")
     two.save("from B")
     assert set(two.names()) == {"from A", "from B"}
-    one.js("() => T.S.make_default('from B')")
+    seen(one, "f.snapshots?.some(s => s.name === 'from B')")
+    assert one.js("() => T.S.make_default('from B')") is True
     assert set(one.names()) == {"from A", "from B"}
     two.js("() => T.S.remove('from A')")
+    seen(one, "f.deleted?.['from A'] != null")
     one.save("third")
     assert set(one.names()) == {"from B", "third"}
     one.page.reload()
