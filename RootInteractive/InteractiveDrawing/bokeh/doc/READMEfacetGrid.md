@@ -1,0 +1,72 @@
+# Facet and group grid: one plot for each bin of a variable, drawn as dfdraw
+
+One figure entry draws a grid of plots: one plot for each bin of the **facet** variable, one colour for each bin of the **group** variable. All of it comes
+from one N-dimensional histogram that is filled in the browser, so the grid follows every cut. Names, statistics and look are those of dfdraw.
+
+**Try it first.** This command writes one HTML file with emulated data; each tab shows its dfdraw call and its RootInteractive entry:
+
+```bash
+python3 -m RootInteractive.tutorial.bokehDraw.facet_grid_and_snapshots my_dashboard.html
+```
+
+## 1. The shortest example
+
+In dfdraw: `adf.draw("dEdx:tgl", type="profile", bins=12, group_by="qPt", group_by_bins=3, facet_by="rate", facet_by_bins=4, ncols=2)`.
+In RootInteractive the bins belong to the histogram, the drawing to the figure entry:
+
+```python
+import numpy as np, pandas as pd
+from RootInteractive.InteractiveDrawing.bokeh.bokehDrawSA import bokehDrawSA
+
+r, n = np.random.default_rng(1), 20000
+df = pd.DataFrame({"tgl": r.uniform(-1, 1, n), "rate": r.uniform(0, 40, n), "qPt": r.uniform(-3, 3, n)})
+df["dEdx"] = 50 + 8 * df.tgl ** 2 + .1 * df.rate + 1.5 * df.qPt + r.normal(0, 4, n)
+
+histograms = [{"name": "h", "variables": ["dEdx", "tgl", "rate", "qPt"],              # Y, X, facet, group
+               "nbins": [8, 12, 4, 3], "range": [[10, 110], [-1, 1], [0, 40], [-3, 3]],
+               "axis": [0],                                                           # statistics along Y
+               "unbinned_projections": True, "statistics": "dfdraw",                  # from the values, not from the bins of Y
+               "quantiles": [.5]}]
+figures = [[["bin_center_1"], ["mean"], {"source": "h_0", "facet_by": "rate", "group_by": "qPt", "ncols": 2,
+                                         "visualization_type": "scatter+line", "error": "sem"}]]
+page = bokehDrawSA.fromArray(df, None, figures, [["range", ["tgl"]], ["range", ["dEdx"]]], layout=[[0]],
+                             widgetLayout=[[0, 1]], histogramArray=histograms, page_layout="window")
+```
+
+`h_0` is the profile of the histogram `h` along its axis 0. `bin_center_1` is the X, axis 1. `page_layout="window"` fits plots and controls into the window.
+
+## 2. What do I write for ...
+
+| I want to draw | dfdraw | Entry in RootInteractive |
+|---|---|---|
+| the mean with its error | `type="profile"` | Y column `"mean"`, `"error": "sem"` (or `"std"`) |
+| the median | `central="median"` | Y column `"quantile_0"`, with `"quantiles": [.5]` in the histogram |
+| counts | `type="hist"` | a histogram without `axis`; X `"bin_center_0"`, Y `"bin_count"`, `"histtype": "step"` |
+| two Y in one plot | `"[Y1, Y2]:X"` | `"source": ["h1_0", "h2_0"]`, one histogram for each Y |
+| several selections | `selection_vector=[...]` | the same name and texts; a text can use a parameter: `"nCl > nClMin"` |
+| several weights | `weights_vector=[...]` | the same name; `None` is without a weight |
+| all combinations of them | `vector_compose="outer"` | the same; the default `"inner"` takes them pair by pair |
+| two group variables | `group_by=["a", "b"]` | the same; the histogram has one more axis |
+| only plots, or only groups | leave out `group_by` or `facet_by` | the same |
+| no points with few entries | `min_entries=10` | the same; can be a parameter with a slider |
+
+The first group variable is the colour, several Y are the line style, several selections or weights are the marker. A grid has at most 100 plots.
+
+## 3. Options of the grid entry
+
+| Subject | Options |
+|---|---|
+| Drawing | `visualization_type` ("line", "scatter", "scatter+line"), `error`, `min_entries`, `histtype` ("step", "stepfilled", "bar"), `hist_errors` |
+| Groups and curves | `group_labels`, `group_colors`, `group_shown`, `curve_shown`, `curve_labels`, `selection_labels`, `weights_labels`, `vector_style` |
+| Arrangement | `ncols`, `sharex`, `sharey`, `subplot_spacing`, `figure_margins` |
+| Texts | `title`, `xlabel`, `ylabel`, `facet_label_format`, `legend` |
+| Look | `style`: a dictionary with the names of dfdraw's style |
+
+`group_shown` and `curve_shown` take the name of a parameter; a multiSelect on it chooses what is drawn. An unknown option is refused by name.
+
+The median is exact by default. With `"quantile_algorithm": "counted"` in the histogram it needs less memory; it is then less than one step away from
+the exact one (`"quantile_steps"`, 1000 steps of the range of Y).
+
+## 4. Save the state of such a page
+
+See [READMEsnapshots](READMEsnapshots.md).
