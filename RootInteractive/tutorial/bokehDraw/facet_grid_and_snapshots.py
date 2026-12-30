@@ -2,7 +2,7 @@
 
     python -m RootInteractive.tutorial.bokehDraw.facet_grid_and_snapshots my_dashboard.html      # then open the file in a browser
 
-Five figure tabs, each with its query; fourteen controls; the tab "Snapshots" with two states given in the code. Emulated data.
+Five figure tabs, each with its query; fourteen controls; the tabs "Style" and "Snapshots", with two states given in the code. Emulated data.
 To read: READMEfacetGrid.md and
 READMEsnapshots.md in RootInteractive/InteractiveDrawing/bokeh/doc."""
 import html
@@ -62,6 +62,8 @@ Change more, click your name: the page is as you saved it.<br>
 <b>Save to file</b> and <b>Load from file</b> carry the states to another page.<br>
 <b>Time and memory.</b> At the right end of the bar with the control tabs: the time of your last change and the memory of the data. <b>Measure</b> plays every state.<br>
 <b>Replay.</b> The page writes down what you do. <b>Replay</b> does it again and compares rows and numbers. <b>Save log</b> makes a file of it.<br>
+<b>The look.</b> Control tab <b>Style</b>: marker size, colours, fonts, legend. Each tab has its own style; <b>Reset</b> brings the first one back,
+<b>Apply to all tabs</b> copies it. Save it under a name as any other change.<br>
 <h3 style="margin:4px 0">The controls</h3>
 <b>Ranges:</b> tgl (X), rate (the four plots), qPt (the three colours), dEdxTot and dEdxMax (Y), nCl, mult, w; part: the particles that are kept.
 The small button of a control: off, inside, outside, with or without the missing values.<br>
@@ -87,7 +89,8 @@ def dashboard(df, page_layout="window", snapshots=None):
     return bokehDrawSA.fromArray(
         df, None, figures, widgets, layout=layout, widgetLayout={"Ranges": [[0, 1, 2, 3, 4], [5, 6, 7, 8]], "Parameters": [[9, 10, 11, 12], [13]]},
         histogramArray=HISTOGRAMS, parameterArray=parameters, nPointRender="nPoints", page_layout=page_layout,
-        snapshots=snapshots or {"states": STATES, "queries": [q for q, _ in FIGURES.values()]})
+        snapshots=snapshots or {"states": STATES, "queries": [q for q, _ in FIGURES.values()]},
+        style_controls=page_layout is not None)
 
 
 def write(path, df=None):

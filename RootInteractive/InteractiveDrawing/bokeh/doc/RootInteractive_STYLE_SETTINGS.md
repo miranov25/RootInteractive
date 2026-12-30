@@ -26,14 +26,24 @@ bokehDrawSA.fromArray(df, None, figures, widgets, layout=layout, histogramArray=
 - **A complete style file of dfdraw is accepted.** A name that does not exist and a wrong value are refused, for every kind of figure.
 - **A name without an effect** on this page is told in one line, if its value was changed. Today only the grids of facets and groups use a style.
 - The style changes the look only, never the rows, the bins or the numbers.
+- **On the page:** the page option `style_controls=True` adds the control tab **Style**, see [the facet grid](READMEfacetGrid.md), chapter 4.
 
 ## 2. The settings
 
-### Used: changes the grid of facets and groups (50)
+### Used: changes the grid of facets and groups (71)
 
 | Name | Default | Allowed values | Meaning |
 |---|---|---|---|
+| `figure.facecolor` | `'white'` | a colour | background |
+| `font.size` | `12` | a number > 0 | font of texts without an own setting; the common names of the axes have 1.2 of it, as in dfdraw |
+| `axes.titlesize` | `14` | a number > 0 (points) or a size name such as 'large' | font of the titles and of the headings of the plots |
+| `axes.labelsize` | `12` | a number > 0 (points) or a size name such as 'large' | font of the names of the axes of a single plot |
+| `xtick.labelsize` | `10` | a number > 0 (points) or a size name such as 'large' | font of the numbers at the X axis |
+| `ytick.labelsize` | `10` | a number > 0 (points) or a size name such as 'large' | font of the numbers at the Y axis |
 | `legend.fontsize` | `10` | a number > 0 (points) or a size name such as 'large' | legend: normal font in a single plot |
+| `axes.grid` | `True` | True or False | grid lines |
+| `grid.alpha` | `0.3` | a number from 0 to 1 | grid lines: transparency |
+| `grid.linestyle` | `'--'` | one of '-', '--', '-.', ':', 'solid', 'dashed', 'dashdot', 'dotted', 'none', 'None', '', ' ' | grid lines: line style |
 | `hist.alpha` | `0.7` | a number from 0 to 1 | histogram: transparency |
 | `hist.histtype` | `'stepfilled'` | one of 'stepfilled', 'step', 'bar' | histogram: kind |
 | `hist.edgecolor` | `'black'` | a colour | histogram: colour of the edges |
@@ -53,14 +63,24 @@ bokehDrawSA.fromArray(df, None, figures, widgets, layout=layout, histogramArray=
 | `auto_title.sel_max_chars` | `300` | a whole number >= 20 or None | selection: longest text |
 | `auto_title.facet_fontsize` | `None` | a number >= 1 (points) or None | title and selection over facets: normal font; None: as axes.titlesize |
 | `facet.label_format` | `'auto'` | 'auto', None or a format such as '.1f' | numbers in the headings of the plots |
+| `facet.names` | `'axis'` | one of 'axis', 'heading' | place of the names of two facet variables |
+| `facet.row_position` | `'right'` | one of 'right', 'left' | place of the names of the rows |
+| `facet.row_orientation` | `'vertical'` | one of 'vertical', 'horizontal' | direction of the names of the rows |
 | `facet.sharex` | `True` | one of True, False, 'all', 'none', 'row', 'col' | common X range of the plots |
 | `facet.sharey` | `True` | one of True, False, 'all', 'none', 'row', 'col' | common Y range of the plots |
 | `facet.shared_xlabel` | `True` | True, False or a text | one name of the X axis for the grid |
 | `facet.shared_ylabel` | `True` | True, False or a text | one name of the Y axis for the grid |
+| `text_fit.min_fontsize` | `7.0` | a number > 0 | headings and names of the axes that are too long: smallest font |
 | `colors.palette` | `'tab10'` | the name of a palette, such as 'tab10' or 'Dark2', or a list of colours | colours of the curves |
+| `colors.shades` | `True` | True or False | shades of the group's colour for several selections or weights |
+| `colors.shades_max` | `4` | a whole number >= 2 | shades: with more curves there are none |
+| `colors.shades_lightest` | `0.5` | a number from 0 to 0.8 | shades: part of white in the lightest one |
 | `markers.cycle` | `['o', 's', '^', 'D', 'P', 'X', 'v', '<', '>', 'h']` | a non-empty list of marker codes | markers of the groups |
 | `legend.loc` | `'best'` | a place such as 'upper right', a number from 0 to 10, or a pair of numbers | legend inside a plot: place |
-| `legend.position` | `'above'` | one of 'above', 'inside' | legend: position in a single plot |
+| `legend.ncol` | `1` | a whole number >= 1 | legend inside a plot: smallest number of columns |
+| `legend.frameon` | `True` | True or False | legend inside a plot: frame |
+| `legend.figure_title_gap_pt` | `6.0` | a number >= 0 | gap between title and legend |
+| `legend.position` | `'above'` | one of 'above', 'inside' | legend: above the plots or inside them; the option legend of the figure wins |
 | `legend.facet_fontsize` | `9` | a number >= 1 (points) | legend: normal font with facets |
 | `legend.title_fontsize` | `None` | a number >= 1 (points) or None | legend: font of the heading; None: as the entries |
 | `legend.min_fontsize` | `6` | a number >= 1 (points) | legend: smallest font |
@@ -72,11 +92,13 @@ bokehDrawSA.fromArray(df, None, figures, widgets, layout=layout, histogramArray=
 | `channels.cycles.marker` | `['o', 's', '^', 'D', 'v', '<', '>', 'p']` | a non-empty list of marker codes | markers of several curves |
 | `channels.default.vector` | `None` | one of None, 'color', 'marker', 'linestyle', 'marker+linestyle' | what tells several Y apart |
 | `lines.linewidth` | `1.5` | a number >= 0 | width of the lines and error bars of a profile |
+| `profile.error_bars` (own name of RootInteractive) | `True` | True or False | error bars of a profile: shown or hidden |
 | `facet.subplot_spacing` (own name of RootInteractive) | `None` | None or [between columns, between rows], two numbers >= 0 | space between the plots, as parts of a plot; None: only the room that the texts need |
 | `facet.figure_margins` (own name of RootInteractive) | `None` | None or [left, right, top, bottom], numbers from 0 to 1 with left < right and bottom < top | place of the plots, as parts of the grid; None: only the room that the texts need |
 | `page.scroll` (own name of RootInteractive) | `'auto'` | one of 'auto', 'never' | page_layout: whether a tab of figures scrolls as the last resort |
 | `page.min_plot_height` (own name of RootInteractive) | `40` | a number >= 10 (px) | page_layout: smallest height of a plot |
 | `page.max_plot_height` (own name of RootInteractive) | `333` | a number >= 10 (px) | page_layout: largest height of a plot |
+| `page.min_fontsize` (own name of RootInteractive) | `8` | a number >= 1 | smallest font of numbers, headings and names of the axes in plots lower than 200 px |
 | `page.max_cells` (own name of RootInteractive) | `100` | a whole number >= 1 | largest number of plots in one grid |
 | `page.max_lines` (own name of RootInteractive) | `None` | a whole number >= 1 or None | largest number of curves in one grid, over all its plots; None: no limit |
 | `page.many_groups` (own name of RootInteractive) | `None` | one of None, 'tab20', 'repeat' | more than 10 groups with tab10: 20 colours, or 10 colours repeated; None: 20 colours in the grids of today's kind |
@@ -84,19 +106,10 @@ bokehDrawSA.fromArray(df, None, figures, widgets, layout=layout, histogramArray=
 | `page.no_data.fontsize` (own name of RootInteractive) | `11` | a number > 0 | text in an empty plot: font |
 | `page.no_data.color` (own name of RootInteractive) | `'gray'` | a colour | text in an empty plot: colour |
 
-### Later: accepted; it works with a later step of PHASE_5_7 (43)
+### Later: accepted; it works with a later step of PHASE_5_7 (24)
 
 | Name | Default | Allowed values | Meaning |
 |---|---|---|---|
-| `figure.facecolor` | `'white'` | a colour | background |
-| `font.size` | `12` | a number > 0 | font of texts without an own setting |
-| `axes.titlesize` | `14` | a number > 0 (points) or a size name such as 'large' | font of the titles and of the headings of the plots |
-| `axes.labelsize` | `12` | a number > 0 (points) or a size name such as 'large' | font of the names of the axes |
-| `xtick.labelsize` | `10` | a number > 0 (points) or a size name such as 'large' | font of the numbers at the X axis |
-| `ytick.labelsize` | `10` | a number > 0 (points) or a size name such as 'large' | font of the numbers at the Y axis |
-| `axes.grid` | `True` | True or False | grid lines |
-| `grid.alpha` | `0.3` | a number from 0 to 1 | grid lines: transparency |
-| `grid.linestyle` | `'--'` | one of '-', '--', '-.', ':', 'solid', 'dashed', 'dashdot', 'dotted', 'none', 'None', '', ' ' | grid lines: line style |
 | `scatter.alpha` | `0.7` | a number from 0 to 1 | points: transparency |
 | `scatter.edgecolors` | `'black'` | a colour | points: colour of the edges |
 | `scatter.linewidths` | `0.5` | a number >= 0 | points: width of the edges |
@@ -109,26 +122,16 @@ bokehDrawSA.fromArray(df, None, figures, widgets, layout=layout, histogramArray=
 | `quantile.band.hatch` | `None` | a text, not empty or None | band of quantiles: hatching |
 | `quantile.error_bars.capsize` | `3.0` | a number >= 0 | quantiles as error bars: caps |
 | `auto_title` | `False` | True, False, 'all', or some of expr, group, weights, sel, joined with + | automatic title; here the texts are given with title and selection |
-| `facet.names` | `'axis'` | one of 'axis', 'heading' | place of the names of two facet variables |
-| `facet.row_position` | `'right'` | one of 'right', 'left' | place of the names of the rows |
-| `facet.row_orientation` | `'vertical'` | one of 'vertical', 'horizontal' | direction of the names of the rows |
 | `text_fit.strategy` | `('wrap', 'shrink')` | a list of 'wrap', 'shrink', 'shorten', each at most once, 'shorten' as the last | long texts of the plots: steps, in this order |
-| `text_fit.min_fontsize` | `7.0` | a number > 0 | long texts of the plots: smallest font |
 | `text_fit.max_lines` | `3` | a whole number >= 1 | long texts of the plots: largest number of lines |
 | `text_fit.break_chars` | `'/*+-, '` | a text, not empty | long texts of the plots: where a line may break |
 | `text_fit.min_fragment_chars` | `3` | a whole number >= 1 | long texts of the plots: smallest piece |
-| `colors.shades` | `True` | True or False | shades of the group's colour for several selections or weights |
-| `colors.shades_max` | `4` | a whole number >= 2 | shades: with more curves there are none |
-| `colors.shades_lightest` | `0.5` | a number from 0 to 0.8 | shades: part of white in the lightest one |
 | `stats.show` | `False` | True or False | statistics box |
 | `stats.position` | `'upper right'` | one of 'upper right', 'upper left', 'lower right', 'lower left' | statistics box: place |
 | `stats.fields` | `['n', 'mean', 'std']` | a non-empty list of names | statistics box: numbers |
 | `stats.fontsize` | `10` | a number > 0 | statistics box: font |
 | `stats.alpha` | `0.8` | a number from 0 to 1 | statistics box: transparency |
 | `stats.boxstyle` | `'round'` | a text, not empty | statistics box: form |
-| `legend.ncol` | `1` | a whole number >= 1 | legend inside a plot: smallest number of columns |
-| `legend.frameon` | `True` | True or False | legend inside a plot: frame |
-| `legend.figure_title_gap_pt` | `6.0` | a number >= 0 | gap between title and legend |
 | `channels.default.quantiles` | `None` | one of None, 'color', 'marker', 'linestyle' | what tells quantile lines apart |
 | `channels.label.delta_separator` | `' \| '` | a text, not empty | text between the names of Y, selection and weight |
 

@@ -2,6 +2,7 @@ from bokeh.models import *
 from RootInteractive.InteractiveDrawing.bokeh.bokehTools import *
 from RootInteractive.InteractiveDrawing.bokeh.PageStates import PageStates, addSnapshotsTab, controlTabs, fillPageStates, pageOption
 from RootInteractive.InteractiveDrawing.bokeh.PagePerformance import PagePerformance, showPerformance
+from RootInteractive.InteractiveDrawing.bokeh.StyleTab import addStyleTab
 from RootInteractive.InteractiveDrawing.bokeh.styleSettings import PAGE_FIT, StyleReport, joinStyles, readStyle
 import logging
 
@@ -138,6 +139,7 @@ class bokehDrawSA(object):
         The page option style (PHASE_5_7): the look, with dfdraw's names: {"profile.markersize": 8}, a file of dfdraw's save_style, or
         a ready style ("presentation"). A figure's own option style changes only the names it gives. All names:
         doc/RootInteractive_STYLE_SETTINGS.md.
+        The page option style_controls=True, with page_layout="window": the control tab "Style", which changes the look on the page.
         The page option show_performance: the time of the last change and the memory of the data at the right end of the bar with the
         tabs of the controls; not given: as snapshots. See PagePerformance.py.
 
@@ -155,6 +157,13 @@ class bokehDrawSA(object):
         if options.get("style") is not None:                   # PHASE_5_7: a dictionary, a file of dfdraw or a ready style
             options["style"] = joinStyles(readStyle(options["style"]))
         options["style_report"] = styleReport = StyleReport()
+        # PHASE_5_7: the page option style_controls: the control tab "Style"
+        styleControls = options.get("style_controls")
+        if styleControls not in (None, True, False):
+            raise ValueError(f"style_controls must be True or False; got {styleControls!r}")
+        if styleControls and options.get("page_layout") is None:
+            raise ValueError("style_controls is used with page_layout='window': the page then gives the plots and texts their sizes")
+        options["style_figures"] = styleFigures = []
         options["page_controls"] = pageControls = []          # filled by the page builder: every control with its name
         kwargs=options
         tmp=""
@@ -201,6 +210,9 @@ class bokehDrawSA(object):
             widgetList = _withLegendLine(widgetList, [v for k, v in self.plotDict.items() if k.startswith("ri_table_line:")])
         pageStates = PageStates()
         performance = PagePerformance(page_states=pageStates)
+        if styleControls:
+            figureTabs = self.figure if isinstance(self.figure, Tabs) else None
+            widgetList = addStyleTab(widgetList, styleFigures, figureTabs, pageControls, [t.child for t in figureTabs.tabs] if figureTabs else None)
         if snapshots is not None and snapshots.get("tab", True):
             widgetList = addSnapshotsTab(widgetList, pageStates, performance)
         if withPerformance:

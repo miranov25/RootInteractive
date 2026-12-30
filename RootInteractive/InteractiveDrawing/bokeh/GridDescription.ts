@@ -17,7 +17,7 @@ import * as p from "core/properties"
 
 const PT = 4 / 3                     // 1 pt = 4/3 CSS px
 const LINE = 1.25                    // the height of a text line in fonts
-const EDGE = 5, BETWEEN_TEXTS = 3, TO_LEGEND = 6, TO_PLOT = 4, BESIDE = 14       // dfdraw's distances in pt
+const EDGE = 5, BETWEEN_TEXTS = 3, TO_PLOT = 4, BESIDE = 14       // dfdraw's distances in pt
 const SYMBOL = 2, DASHED_SYMBOL = 4, SYMBOL_GAP = 0.5, COLUMN_GAP = 1.5      // a legend entry in fonts: symbol, gap to its text, next column
 
 // the length of a legend's symbols in px. v0.2: longer where a line is dashed, so that the pattern is seen twice beside the
@@ -88,7 +88,7 @@ function sizes(normal: number, smallest: number, factor: number): number[] {
 }
 
 function fitText(t: TextSpec, factor: number, width: number, measure: Measure): {element: Element, fits: boolean} {
-  const text = cut(t.text, t.max_chars), bold = t.role == "title"
+  const text = cut(t.text, t.max_chars), bold = false               // PHASE_5_7: a normal title, as in dfdraw
   let size = 0, lines: string[] = [], fits = false
   for (size of sizes(t.fontsize, t.min_fontsize, factor)) {
     const w = wrap(text, size * PT, width, bold, measure)
@@ -130,7 +130,7 @@ function fitLegends(legends: LegendSpec[], factor: number, width: number, measur
 }
 
 export function layoutDescription(texts: TextSpec[], legends: LegendSpec[], min_plot_fraction: number, width: number,
-                                  measure: Measure, plot: number, rest: number): Result {
+                                  measure: Measure, plot: number, rest: number, to_legend: number = 6): Result {
   let result: Result | null = null
   for (let step = 20; step > 0; step--) {
     const factor = step / 20
@@ -149,7 +149,7 @@ export function layoutDescription(texts: TextSpec[], legends: LegendSpec[], min_
       const tall = fitted.elements.map((e) => (e.heading! * e.heading_lines!.length + e.rows! * e.fontsize) * LINE * PT)
       const wide = fitted.elements.reduce((sum, e) => sum + e.width!, 0) + BESIDE * PT * (legends.length - 1)
       beside = legends.length > 1 && wide <= width
-      height += (texts.length > 0 ? TO_LEGEND * PT : 0)
+      height += (texts.length > 0 ? to_legend * PT : 0)
         + (beside ? Math.max(...tall) : tall.reduce((a, b) => a + b, 0) + BETWEEN_TEXTS * PT * (legends.length - 1))
     }
     height += TO_PLOT * PT
@@ -220,6 +220,11 @@ function box(class_name: string, styles: {[key: string]: string}, text?: string)
   return el
 }
 
+// the font of the headings of the cells: it becomes smaller with the texts above
+export function headingFont(px: number, factor: number, smallest: number): string {
+  return `${Math.round(100 * Math.max(Math.min(px, smallest), px * factor)) / 100}px`
+}
+
 export class GridDescriptionView extends DivView {
   model: GridDescription
   last_layout: Result | null = null
@@ -245,7 +250,8 @@ export class GridDescriptionView extends DivView {
   override connect_signals(): void {
     super.connect_signals()
     this.connect(this.model.properties.plot.change, () => this._draw())
-    this.connect(this.model.properties.legends.change, () => this._draw())
+    const {legends, texts, marker_size, heading_px, heading_min, rest} = this.model.properties
+    for (const property of [legends, texts, marker_size, heading_px, heading_min, rest]) this.connect(property.change, () => this._draw())
     for (const row of this.model.rows) this.connect(row.properties.height.change, () => this._draw())
   }
 
@@ -267,7 +273,7 @@ export class GridDescriptionView extends DivView {
     if (!(width > 0) || this.markup_el == null) return
     const {model} = this
     const {plot, rest} = model.heights()
-    const key = JSON.stringify([width, plot, rest, model.marker_size, model.legends.length])
+    const key = JSON.stringify([width, plot, rest, model.marker_size, model.legends, model.texts, model.heading_px, model.heading_min])
     if (key == this._drawn_for) return
     this._drawn_for = key
     // 2 px less than the width: the browser rounds the width of a drawn text
@@ -288,7 +294,7 @@ export class GridDescriptionView extends DivView {
     model.texts.forEach((t, i) => {
       const e = result.elements[i]
       const block = box(`ri-${t.role}`, {"font-size": `${e.fontsize * PT}px`, "margin-top": i > 0 ? `${BETWEEN_TEXTS * PT}px` : "0",
-                                         "font-weight": t.role == "title" ? "bold" : "normal"})
+                                         ...(t.role == "selection" ? {"font-style": "italic", color: "#595959"} : {color: "black"})})
       if (e.lines!.join("") != t.text) block.title = t.text                 // the complete text, also when it was cut
       for (const line of e.lines!) {
         const row = box("ri-row", {})
@@ -305,14 +311,14 @@ export class GridDescriptionView extends DivView {
       const strip = box("ri-legends", {display: "flex", "flex-direction": result.beside ? "row" : "column",
                                        "justify-content": "center", "align-items": result.beside ? "flex-start" : "center",
                                        gap: `${(result.beside ? BESIDE : BETWEEN_TEXTS) * PT}px`,
-                                       "margin-top": model.texts.length > 0 ? `${TO_LEGEND * PT}px` : "0"})
+                                       "margin-top": model.texts.length > 0 ? `${model.to_legend * PT}px` : "0"})
       model.legends.forEach((g, i) => strip.appendChild(this._legend(g, result.elements[model.texts.length + i])))
       all.appendChild(strip)
     }
     this.markup_el.style.display = "block"
     this.markup_el.replaceChildren(all)
     for (const title of model.headings) {
-      const size = `${Math.round(100 * Math.max(8, model.heading_px * result.factor)) / 100}px`
+      const size = headingFont(model.heading_px, result.factor, model.heading_min)
       if (title.text_font_size !== size) title.text_font_size = size as any
     }
   }
@@ -370,6 +376,8 @@ export namespace GridDescription {
     rest: p.Property<number>
     headings: p.Property<Title[]>
     heading_px: p.Property<number>
+    heading_min: p.Property<number>
+    to_legend: p.Property<number>
     marker_size: p.Property<number>
     plot: p.Property<number | null>
   }
@@ -398,7 +406,7 @@ export class GridDescription extends Div {
   }
 
   layout_for(width: number, measure: Measure, plot: number, rest: number, legends: LegendSpec[] = this.legends): Result {
-    return layoutDescription(this.texts, legends, this.min_plot_fraction, width, measure, plot, rest)
+    return layoutDescription(this.texts, legends, this.min_plot_fraction, width, measure, plot, rest, this.to_legend)
   }
 
   static __name__ = "GridDescription"
@@ -413,6 +421,8 @@ export class GridDescription extends Div {
       rest: [Number, 0],
       headings: [Array(Ref(Title)), []],
       heading_px: [Number, 13],
+      heading_min: [Number, 8],
+      to_legend: [Number, 6],
       marker_size: [Number, 8],
       plot: [Nullable(Number), null],
     }))

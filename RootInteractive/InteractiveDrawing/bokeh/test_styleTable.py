@@ -309,10 +309,10 @@ def test_the_common_rules_names_and_values():
     assert {k: v for k, v in rule.items() if k.startswith("legend.")} == {
         "legend.position": "above", "legend.loc": "best", "legend.facet_fontsize": 9, "legend.title_fontsize": None,
         "legend.min_fontsize": 6, "legend.max_rows": 3, "legend.inside_max_rows": 10, "legend.max_height_fraction": 0.5,
-        "legend.min_plot_fraction": 0.55}
+        "legend.min_plot_fraction": 0.55, "legend.ncol": 1, "legend.frameon": True, "legend.figure_title_gap_pt": 6.0}
     assert {k: v for k, v in rule.items() if k.startswith("facet.")} == {
         "facet.sharex": True, "facet.sharey": True, "facet.shared_xlabel": True, "facet.shared_ylabel": True,
-        "facet.label_format": "auto"}
+        "facet.label_format": "auto", "facet.names": "axis", "facet.row_position": "right", "facet.row_orientation": "vertical"}
     dfdraw_style = pytest.importorskip("dfextensions.dfdraw.style", reason="dfdraw is not installed here")
     theirs = dfdraw_style.DEFAULT_STYLE
     print(f"COMMON_RULE_NAMES in dfdraw: {sorted(k for k in rule if k in theirs)}")

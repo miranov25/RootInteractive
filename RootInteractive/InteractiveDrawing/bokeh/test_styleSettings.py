@@ -183,9 +183,9 @@ def test_names_without_an_effect_are_told_in_one_line(monkeypatch, caplog):
             _page(monkeypatch, *a, **k)
         return [r.getMessage() for r in caplog.records if r.getMessage().startswith("style:")]
     assert lines() == lines(COMPLETE) == lines(None, COMPLETE) == lines({SIZE: 9}) == []
-    one, = lines({**COMPLETE, "fit.fontsize": 5, "hist.bins": 20, "axes.titlesize": 9}, {"hist.alpha": .5})
+    one, = lines({**COMPLETE, "fit.fontsize": 5, "hist.bins": 20, "stats.show": True}, {"hist.alpha": .5})
     assert "the style of the page: " in one and "fit.fontsize (fit numbers" in one and "nbins of the histogram" in one
-    assert "axes.titlesize (comes with a later step)" in one and "figure 'h_0': hist.alpha (this figure does not use it)" in one
+    assert "stats.show (comes with a later step)" in one and "figure 'h_0': hist.alpha (this figure does not use it)" in one
 
 
 @pytest.mark.parametrize("figure,options", [

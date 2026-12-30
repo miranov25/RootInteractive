@@ -67,6 +67,26 @@ The first group variable is the colour, several Y are the line style, several se
 The median is exact by default. With `"quantile_algorithm": "counted"` in the histogram it needs less memory; it is then less than one step away from
 the exact one (`"quantile_steps"`, 1000 steps of the range of Y).
 
-## 4. Save the state of such a page
+## 4. Change the look on the page: the control tab Style
+
+```python
+bokehDrawSA.fromArray(df, None, figures, widgets, layout=layout, widgetLayout=widgetLayout, histogramArray=histograms,
+                      page_layout="window", style_controls=True, snapshots=True)
+```
+
+`style_controls=True` (with `page_layout="window"`) adds the tab **Style** to the controls, with the subtabs Main, Title, Legend, Axes, Grid lines,
+Curves, Histogram and Layout. Nothing is calculated again.
+
+- **Each figure has its own style.** It begins with the one from Python (`style`); a control changes the figures of the open tab. A setting that they do
+  not use is grey.
+- **Different sizes in one tab,** for example markers of 5 and 10 points: the control shows a factor; 1.5 gives 7.5 and 15.
+- **Reset** gives the open tab the style of Python. **Apply to all tabs** gives the look of the open tab, with its colours and markers, to the figures of
+  all tabs, each setting only where it is used.
+- **It is saved in the snapshots** as the control `styles`. A state can be written in Python, too, with the name of each figure (its option `name`):
+  `snapshots={"states": {"for a talk": {"styles": json.dumps({"my_figure": {"profile.markersize": 12, "font.size": 16}})}}}`
+- **The same in Python:** the names of the settings are those of the option `style`; the mouse over a control shows the name. One difference: without a
+  size of its own the title has in Python the size of `axes.titlesize`, and the heading of the legend that of its names; on the page each has its control.
+
+## 5. Save the state of such a page
 
 See [READMEsnapshots](READMEsnapshots.md).

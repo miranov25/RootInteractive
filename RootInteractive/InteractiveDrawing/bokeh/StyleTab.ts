@@ -1,0 +1,474 @@
+// PHASE_5_7, delivery 3 (Claude10.RI, 2026-12-30): the control tab "Style" (proposal v0.3 of Claude20.RI, chapters 3 and 6; the
+// semantics of his test page). StyleTab.py says what a figure is made of.
+// - Every figure has a style of its own. A control changes all figures of the open tab.
+// - The same value in all of them: the control shows it. Sizes with one common factor on Python's sizes: it shows the factor.
+//   Otherwise it shows "different"; a chosen value then acts on all, for sizes a factor on the present ones.
+// - The state (`value`) holds only what differs from Python, by the fixed name of the figure, so that a saved state fits a page with
+//   other figures, too. A wrong value changes nothing at all.
+import {Div, DivView} from "models/widgets/div"
+import {Signal0} from "core/signaling"
+import * as p from "core/properties"
+
+const PT = 4 / 3
+export type Style = {[name: string]: any}
+export type State = {[figure: string]: Style}
+export type Control = {kind: "slider" | "menu", text: string, range: [number, number, number], size: boolean, options: [string, any][]}
+type Part = [any, string, number, number, string]                // model, what it is, group, curve, its Y column
+export type Figure = {name: string, tab: number, grid: any, start: Style, used: string[], parts: Part[],
+                      colors: {[label: string]: {value: any, drawn: string[][], groups: string[], curves: string[]}}, pairs: number | null,
+                      markers: {[label: string]: {value: any, groups: [string, number][]}} | null, dashes: {[code: string]: any}, patterns: number[][],
+                      facets: number, counts: boolean, description: any, texts: any[], legends: any[], inside: any, groups: number}
+export type Shown = {used: boolean, value: any, factor: number | null, different: boolean}
+
+const same = (a: any, b: any): boolean => JSON.stringify(a) === JSON.stringify(b)
+const round = (x: number): number => Number(x.toPrecision(6))
+const px = (pt: number): number => Math.round(1000 * pt * PT) / 1000
+const PLACES: {[name: string]: string} = {"upper right": "top_right", "upper left": "top_left", "lower right": "bottom_right", "lower left": "bottom_left"}
+
+// sets only what differs, so that nothing is drawn again without a reason; returns whether something did
+function set(model: any, values: {[name: string]: any}): boolean {
+  const next: {[name: string]: any} = {}
+  for (const [name, v] of Object.entries(values)) {
+    const now = model[name], plain = now != null && typeof now == "object" && "value" in now ? now.value : now
+    if (!same(plain, v)) next[name] = now != null && typeof now == "object" && "value" in now ? {value: v} : v
+  }
+  if (Object.keys(next).length == 0) return false
+  model.setv(next)
+  return true
+}
+
+export class StyleTabView extends DivView {
+  model: StyleTab
+  private _open = 0
+
+  override connect_signals(): void {
+    super.connect_signals()
+    this.connect(this.model.shown, () => this._draw())
+  }
+
+  override render(): void {
+    super.render()
+    this._draw()
+  }
+
+  private _button(text: string, title: string, action: () => void, pressed?: boolean): HTMLButtonElement {
+    const b = document.createElement("button")
+    b.type = "button"
+    b.textContent = text
+    b.title = title
+    b.dataset.key = text
+    if (pressed != null) b.setAttribute("aria-selected", String(pressed))
+    b.addEventListener("click", action)
+    return b
+  }
+
+  private _control(name: string): HTMLElement {
+    const c = this.model.controls[name] as Control, shown = this.model.look_up(name)
+    const cell = document.createElement("label"), text = document.createElement("span"), title = document.createElement("span"), value = document.createElement("b")
+    cell.className = "ri-control"
+    cell.title = name
+    cell.dataset.name = name
+    title.textContent = shown.factor != null ? `${c.text.replace(/, pt$/, "")}, factor: ` : `${c.text}: `
+    text.append(title, value)
+    cell.append(text)
+    const input: any = document.createElement(c.kind == "slider" ? "input" : "select")
+    input.setAttribute("aria-label", c.text)
+    input.disabled = !shown.used
+    if (c.kind == "slider") {
+      input.type = "range"
+      const [low, high, step] = shown.factor != null ? [0.2, 3, 0.05] : c.range, at = shown.factor ?? shown.value
+      input.min = low; input.max = Math.max(high, at ?? low); input.step = step
+      input.value = at ?? low
+      const write = (x: number) => { value.textContent = shown.different && x == 1 ? "different" : String(round(x)) }
+      if (shown.used) write(Number(at))
+      // while the slider moves, the page draws once per picture of the browser, always the last value: 100 plots need about a second
+      let waiting = false
+      const now = () => { if (waiting) { waiting = false; this.model.choose(name, Number(input.value), shown) } }
+      input.addEventListener("input", () => {
+        write(Number(input.value))
+        if (!waiting) { waiting = true; requestAnimationFrame(now) }
+      })
+      input.addEventListener("change", () => { now(); this.model.finish() })
+    } else {
+      const options = c.options, at = options.findIndex(([, v]) => same(v, shown.value))
+      title.textContent = c.text
+      if (shown.different || !shown.used) {
+        const none = new Option(shown.different ? "different" : "", "")
+        none.disabled = true
+        input.append(none)
+      }
+      options.forEach(([label], i) => input.append(new Option(label, String(i))))
+      input.value = shown.different || !shown.used ? "" : String(at)
+      input.addEventListener("change", () => { this.model.choose(name, options[Number(input.value)][1], shown); this.model.finish() })
+    }
+    if (!shown.used) cell.classList.add("ri-off")
+    cell.append(input)
+    return cell
+  }
+
+  private _draw(): void {
+    if (this.markup_el == null) return
+    const {model} = this, names = Object.keys(model.subtabs), root = this.markup_el.getRootNode() as any
+    const was = root.activeElement as HTMLElement | null, focus = was?.closest?.("[data-name]")?.getAttribute("data-name") ?? null
+    const all = document.createElement("div"), style = document.createElement("style"), left = document.createElement("div"), bar = document.createElement("div")
+    const row = document.createElement("div"), right = document.createElement("div"), message = document.createElement("div")
+    style.textContent = CSS
+    all.className = "ri-style"
+    left.className = "ri-left"
+    bar.className = "ri-bar"
+    bar.setAttribute("role", "tablist")
+    names.forEach((n, i) => {
+      const b = this._button(n, n, () => { this._open = i; this._draw() }, i == this._open)
+      b.setAttribute("role", "tab")
+      bar.append(b)
+    })
+    row.className = "ri-row"
+    row.append(...(model.subtabs[names[this._open]] as string[]).map((n) => this._control(n)))
+    left.append(bar, row)
+    right.className = "ri-right"
+    const figures = model.open_figures().length > 0
+    const reset = this._button("Reset", "the open tab as Python made it", () => model.reset())
+    const apply = this._button("Apply to all tabs", "give the settings of the open tab to the figures of all tabs that use them", () => model.apply_to_all())
+    reset.disabled = apply.disabled = !figures
+    right.append(reset, apply)
+    message.className = "ri-message"
+    message.textContent = model.message
+    all.append(style, left, right)
+    if (model.message != "") left.append(message)
+    this.markup_el.style.display = "block"
+    this.markup_el.replaceChildren(all)
+    if (focus != null) (all.querySelector(`[data-name="${focus}"] input, [data-name="${focus}"] select`) as HTMLElement | null)?.focus()
+  }
+}
+
+const CSS = `
+.ri-style{display:flex;gap:10px;font:12px/1.4 Helvetica,Arial,sans-serif;color:#222;padding:2px 5px}
+.ri-style .ri-left{flex:1;min-width:0}
+.ri-style .ri-bar{display:flex;flex-wrap:wrap;border-bottom:1px solid #ddd;margin-bottom:4px}
+.ri-style button{font:inherit;cursor:pointer;background:#fff;color:inherit}
+.ri-style .ri-bar button{border:1px solid transparent;border-bottom:0;padding:3px 9px;border-radius:4px 4px 0 0}
+.ri-style .ri-bar button[aria-selected=true]{border-color:#ddd;border-top:3px solid #ddd;padding-top:1px}
+.ri-style .ri-bar button:hover{background:#f2f2f2}
+.ri-style .ri-row{display:flex;gap:12px;align-items:flex-start;min-height:44px}
+.ri-style .ri-control{flex:1 1 0;min-width:0;max-width:240px;display:flex;flex-direction:column;gap:3px}
+.ri-style .ri-control>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ri-style .ri-off{opacity:.38}
+.ri-style input[type=range]{width:100%;margin:2px 0}
+.ri-style select{font:inherit;height:24px;width:100%;border:1px solid #bbb;border-radius:4px;background:#fff;color:inherit}
+.ri-style .ri-right{display:flex;flex-direction:column;gap:4px;width:130px}
+.ri-style .ri-right button{height:26px;border:1px solid #bbb;border-radius:4px}
+.ri-style .ri-right button:hover:enabled{background:#eee}
+.ri-style button:disabled,.ri-style select:disabled,.ri-style input:disabled{cursor:default}
+.ri-style button:focus-visible,.ri-style select:focus-visible,.ri-style input:focus-visible{outline:2px solid #2171b5;outline-offset:1px}
+.ri-style .ri-message{color:#8a4b00;overflow-wrap:anywhere}`
+
+export namespace StyleTab {
+  export type Attrs = p.AttrsOf<Props>
+  export type Props = Div.Props & {
+    value: p.Property<string>
+    figures: p.Property<any[]>
+    controls: p.Property<any>
+    subtabs: p.Property<any>
+    tabs: p.Property<any>
+  }
+}
+
+export interface StyleTab extends StyleTab.Attrs {}
+
+export class StyleTab extends Div {
+  properties: StyleTab.Props
+  __view_type__: StyleTabView
+  message = ""
+  readonly shown = new Signal0(this, "shown")
+  private _styles: Map<string, Style> = new Map()         // the complete style of each figure
+  private _written = "{}"
+  private _timer = 0
+
+  constructor(attrs?: Partial<StyleTab.Attrs>) {
+    super(attrs)
+  }
+
+  override initialize(): void {
+    super.initialize()
+    for (const f of this.figures as Figure[]) this._styles.set(f.name, {...f.start})
+  }
+
+  override connect_signals(): void {
+    super.connect_signals()
+    this.connect(this.properties.value.change, () => this._restore())
+    if (this.tabs != null) this.connect(this.tabs.properties.active.change, () => { this.message = ""; this.shown.emit() })
+    // what Python cannot draw at the start: hidden error bars; the rest is already as the style says
+    for (const f of this.figures as Figure[]) this._apply(f)
+  }
+
+  open_figures(): Figure[] {
+    const active = this.tabs?.active ?? 0
+    return (this.figures as Figure[]).filter((f) => f.tab == active)
+  }
+
+  style_of(name: string): Style { return {...this._styles.get(name)} }
+
+  // what a control shows for the figures of the open tab that use the setting
+  look_up(name: string, figures: Figure[] = this.open_figures()): Shown {
+    const users = figures.filter((f) => f.used.includes(name)), control = this.controls[name] as Control
+    if (users.length == 0) return {used: false, value: null, factor: null, different: false}
+    const values = users.map((f) => this._styles.get(f.name)![name]), starts = users.map((f) => f.start[name])
+    if (values.every((v) => same(v, values[0]))) return {used: true, value: values[0], factor: null, different: false}
+    if (control.size === true) {
+      const factors = values.map((v, i) => v / starts[i])
+      const common = factors.every((x) => Math.abs(x - factors[0]) < 1e-3 * factors[0])
+      return {used: true, value: null, factor: common ? round(factors[0]) : 1, different: !common}
+    }
+    return {used: true, value: null, factor: null, different: true}
+  }
+
+  // the user moves a control. `before`: what it showed when it was drawn, so that a factor always acts on the same sizes
+  private _from: Map<string, number> | null = null
+  choose(name: string, value: any, before: Shown): void {
+    const users = this.open_figures().filter((f) => f.used.includes(name))
+    if (before.factor != null) {
+      if (this._from == null) this._from = new Map(users.map((f) => [f.name, before.different ? this._styles.get(f.name)![name] : f.start[name]]))
+      for (const f of users) this._change(f, {[name]: round(value * this._from.get(f.name)!)})
+    } else for (const f of users) this._change(f, {[name]: value})
+    this.message = ""
+    this._write()
+  }
+
+  // the control was released: the tab is drawn again, for the other control of the same setting
+  finish(): void {
+    this._from = null
+    this.shown.emit()
+  }
+
+  reset(): void {
+    for (const f of this.open_figures()) this._change(f, f.start)
+    this.message = ""
+    this._write()
+    this.shown.emit()
+  }
+
+  // only settings that the open tab and the other figure use; a common factor acts on the sizes of Python; "different" is not copied
+  apply_to_all(): void {
+    const open = this.open_figures(), left: string[] = []
+    const shown = Object.keys(this.controls).map((n): [string, Shown] => [n, this.look_up(n, open)])
+    for (const f of this.figures as Figure[]) {
+      if (open.includes(f)) continue
+      const next: Style = {}
+      for (const [name, s] of shown) {
+        if (!s.used || !f.used.includes(name)) continue
+        if (s.different) { if (!left.includes(name)) left.push(name) }
+        else next[name] = s.factor != null ? round(s.factor * f.start[name]) : s.value
+      }
+      this._change(f, next)
+    }
+    this.message = left.length == 0 ? "" : `not copied, because the figures of this tab differ: ${left.map((n) => (this.controls[n] as Control).text).join(", ")}`
+    this._write()
+    this.shown.emit()
+  }
+
+  // the state: what differs from Python
+  state(): State {
+    const out: State = {}
+    for (const f of this.figures as Figure[]) {
+      const now = this._styles.get(f.name)!, own = Object.entries(now).filter(([n, v]) => !same(v, f.start[n]))
+      if (own.length > 0) out[f.name] = Object.fromEntries(own)
+    }
+    return out
+  }
+
+  // written a moment after the last move of a slider, as one step of the log
+  private _write(): void {
+    clearTimeout(this._timer)
+    this._timer = window.setTimeout(() => this.write_now(), 150)
+  }
+
+  write_now(): void {
+    clearTimeout(this._timer)
+    const text = JSON.stringify(this.state())
+    if (text == this.value) return
+    this._written = text
+    this.value = text
+  }
+
+  // why a value does not fit, or null
+  private _wrong(name: string, v: any): string | null {
+    const c = this.controls[name] as Control | undefined
+    if (c == null) return `there is no setting ${name}`
+    if (c.kind == "slider") return typeof v == "number" && Number.isFinite(v) && v >= 0 && v <= 10 * c.range[1] ? null : `${name} ${JSON.stringify(v)} is no size of this page`
+    return c.options.some(([, o]) => same(o, v)) ? null : `${name} ${JSON.stringify(v)} is not among the choices of this page`
+  }
+
+  // a saved state, a step of the log, or a text set by a program
+  private _restore(): void {
+    if (this.value == this._written) return
+    clearTimeout(this._timer)
+    this._written = this.value
+    let given: any
+    const problems: string[] = [], unknown: string[] = [], figures = this.figures as Figure[]
+    try { given = JSON.parse(this.value) } catch { problems.push("it is no JSON text") }
+    const plain = (x: any) => x != null && typeof x == "object" && !Array.isArray(x)
+    if (problems.length == 0 && (!plain(given) || !Object.values(given).every(plain))) problems.push("it is no list of figures with their settings")
+    if (problems.length == 0) {
+      for (const [figure, style] of Object.entries(given as State)) {
+        if (!figures.some((f) => f.name == figure)) { unknown.push(figure); continue }
+        for (const [name, v] of Object.entries(style)) { const why = this._wrong(name, v); if (why != null) problems.push(`${figure}: ${why}`) }
+      }
+    }
+    if (problems.length > 0) this.message = `the saved style is not used, nothing was changed: ${problems.slice(0, 3).join("; ")}`
+    else {
+      for (const f of figures) this._change(f, {...f.start, ...given[f.name]})
+      this.message = unknown.length == 0 ? "" : `not on this page, its saved style is not used: ${unknown.join(", ")}`
+    }
+    if (this.message != "") console.warn(`RootInteractive style: ${this.message}`)
+    this.shown.emit()
+  }
+
+  private _change(f: Figure, values: Style): void {
+    const now = this._styles.get(f.name)!
+    if (Object.entries(values).every(([n, v]) => same(v, now[n]))) return
+    this._styles.set(f.name, {...now, ...values})
+    this._apply(f)
+  }
+
+  // draws a figure with its complete style
+  private _apply(f: Figure): void {
+    const s = this._styles.get(f.name)!, {grid} = f, uses = (n: string) => f.used.includes(n)
+    const of = <T extends {value: any}>(choices: {[label: string]: T}, v: any): T => Object.values(choices).find((c) => same(c.value, v)) ?? Object.values(choices)[0]
+    const colors = of(f.colors, s["colors.palette"]), markers = f.markers == null ? null : of(f.markers, s["markers.cycle"]).groups
+    const step = s["hist.histtype"] == "step", none = (c: string) => c == "none", bars = s["profile.error_bars"] !== false
+    const dash = (now: any) => uses("lines.linewidth") ? this._dash(f, now, s["lines.linewidth"]) : now
+    const colour = (k: number, v: number) => colors.drawn[f.pairs == null ? k : Math.floor(k / f.pairs)][v]
+    for (const [model, what, k, v, y] of f.parts) {
+      const glyph = model.glyph ?? model, own = colour(k, v), paint = uses("colors.palette") ? {line_color: own} : {}
+      const width = uses("lines.linewidth") ? {line_width: px(s["lines.linewidth"])} : {}
+      if (what == "line") {
+        if (!this._dashes.has(glyph)) this._dashes.set(glyph, glyph.line_dash?.value ?? glyph.line_dash)
+        set(glyph, {...paint, ...width, line_dash: dash(this._dashes.get(glyph))})
+      }
+      else if (what == "markers" || what == "points") {
+        set(glyph, {...paint, ...(uses("colors.palette") ? {fill_color: own} : {}), ...(uses("profile.markersize") ? {size: px(s["profile.markersize"])} : {}),
+                    ...(markers == null ? {} : {marker: markers[k][0], angle: markers[k][1]})})
+      } else if (what == "bars") {
+        const thick = f.counts ? {} : width, cap = uses("profile.capsize") ? {size: 2 * px(s["profile.capsize"])} : {}, seen = {line_alpha: bars ? 1 : 0}
+        let changed = false
+        for (const head of [model.lower_head, model.upper_head]) {
+          changed = set(head, {...paint, ...thick, ...cap, ...seen, ...(uses("profile.markersize") ? {marker_size: px(s["profile.markersize"])} : {})}) || changed
+        }
+        // Bokeh reads the caps again only when the error bars themselves tell a change
+        if (!set(model, {...paint, ...thick, ...seen}) && changed) model.change.emit()
+      } else if (what == "reach" && uses("profile.error_bars")) {
+        // the ends of the error bars count for the range of Y only while they are shown
+        const ends: any = this._ends.get(model) ?? {y0: glyph.y0, y1: glyph.y1}
+        this._ends.set(model, ends)
+        const want = bars ? ends : {y0: {field: y}, y1: {field: y}}
+        if (!same(glyph.y0, want.y0) || !same(glyph.y1, want.y1)) glyph.setv(want)
+      } else if (what == "outline") {
+        const edge = s["hist.edgecolor"]
+        set(glyph, {line_color: step ? own : none(edge) ? null : edge, line_width: px(s["hist.linewidth"]), line_alpha: s["hist.alpha"]})
+      } else if (what == "area") set(glyph, {fill_color: own, fill_alpha: step ? 0 : s["hist.alpha"]})
+    }
+    const {look} = grid
+    for (const cell of look.cells.flat()) {
+      const white = s["figure.facecolor"] == "white"
+      if (!white || cell.border_fill_color != "white") set(cell, {border_fill_color: white ? "white" : s["figure.facecolor"]})
+      for (const g of cell.center) {
+        if (g.type == "Grid") set(g, {grid_line_color: s["axes.grid"] ? "#b0b0b0" : null, grid_line_alpha: s["grid.alpha"],
+                                      grid_line_dash: f.dashes[s["grid.linestyle"]] ?? g.grid_line_dash})
+        else if (g.type == "Legend" && f.inside != null) {
+          const frame = s["legend.frameon"]
+          set(g, {visible: s["legend.position"] == "inside", location: PLACES[s["legend.loc"]] ?? g.location, border_line_color: frame ? "#cccccc" : null,
+                  background_fill_alpha: frame ? 0.8 : 0})
+        }
+      }
+    }
+    this._legends(f, s, colors, markers, step)
+    const next = {...look, x: s["xtick.labelsize"], y: s["ytick.labelsize"], heading: s["axes.titlesize"] * (f.facets == 2 ? 10 / 14 : 1),
+                  label: 1.2 * s["font.size"], own_label: s["axes.labelsize"], smallest: s["page.min_fontsize"],
+                  background: s["figure.facecolor"]} as any
+    next.row_font = look.row_letters > 0 ? next.heading : Math.min(next.heading, 9)
+    const fonts = (l: any) => [l.x, l.y, l.heading, l.label, l.own_label, l.smallest, l.background]
+    if (!same(fonts(next), fonts(look))) grid.look = next
+    // Python's own limit of the grid stays until the user moves the control
+    if (!same(s["page.max_plot_height"], f.start["page.max_plot_height"]) || this._heights.has(f.name)) {
+      if (!this._heights.has(f.name)) this._heights.set(f.name, grid.max_plot_height)
+      const height = same(s["page.max_plot_height"], f.start["page.max_plot_height"]) ? this._heights.get(f.name)! : s["page.max_plot_height"]
+      if (grid.max_plot_height !== height) grid.max_plot_height = height
+    }
+  }
+  // the dashes are as long as the line is wide, as in dfdraw and in Python (styleTable.lineDash)
+  private _dash(f: Figure, start: any, width: number): any {
+    if (!Array.isArray(start) || same(width, f.start["lines.linewidth"])) return start
+    const at = (pattern: number[], w: number) => pattern.map((v) => Math.max(1, Math.round(v * w * PT)))
+    const pattern = f.patterns.find((x) => same(at(x, f.start["lines.linewidth"]), start))
+    return pattern == null ? start : at(pattern, width)
+  }
+  private _dashes: Map<any, any> = new Map()
+  private _ends: Map<any, any> = new Map()
+  private _heights: Map<string, number | null> = new Map()
+
+  // title and legend: above the plots (GridDescription) or inside them (FitGrid gives them their fonts)
+  private _legends(f: Figure, s: Style, colors: {groups: string[], curves: string[]}, markers: [string, number][] | null, step: boolean): void {
+    const {description, grid} = f
+    if (description == null) return
+    const entry = (e: any, group: number, curve: number): any => {
+      const out = {...e, dash: f.used.includes("lines.linewidth") ? this._dash(f, e.dash, s["lines.linewidth"]) : e.dash}
+      if (group >= 0) {
+        if (f.used.includes("colors.palette")) out.color = colors.groups[group]
+        if (markers != null && e.marker != null) [out.marker, out.angle] = markers[group]
+        if (f.used.includes("hist.histtype")) {
+          if (step) Object.assign(out, {dash: "solid", marker: null})
+          else Object.assign(out, {dash: "none", marker: "square", angle: 0})
+        }
+      } else if (curve >= 0 && f.used.includes("colors.palette") && f.pairs == null) out.color = colors.curves[curve] ?? e.color
+      return out
+    }
+    // without a size of its own the heading has in Python the size of the names; here it keeps the size that its control shows
+    const as_built = ["legend.facet_fontsize", "legend.title_fontsize"].every((n) => same(s[n], f.start[n]))
+    const sizes = {fontsize: s["legend.facet_fontsize"], title_fontsize: as_built ? f.legends[0]?.title_fontsize ?? null : s["legend.title_fontsize"]}
+    const above = f.legends.map((g, i) => ({...g, ...sizes, entries: g.entries.map((e: any, k: number) => entry(e, i == 0 && f.groups > 0 ? k : -1, i == 0 && f.groups > 0 ? -1 : k))}))
+    const place = s["legend.position"], size = f.used.includes("profile.markersize") ? px(s["profile.markersize"]) : description.marker_size
+    const texts = s["auto_title"] === false ? [] : f.texts.map((t) => same(s["auto_title.facet_fontsize"], f.start["auto_title.facet_fontsize"]) ? t
+      : {...t, fontsize: s["auto_title.facet_fontsize"]})
+    if (f.inside != null) {
+      for (const legend of f.inside.legends) for (const [n, item] of legend.items.entries()) {
+        const e = entry(f.legends.flatMap((g) => g.entries)[n] ?? {}, n < f.groups ? n : -1, n < f.groups ? -1 : n - f.groups)
+        for (const r of item.renderers) {
+          if (e.color != null) set(r.glyph, {line_color: e.color, ...(r.glyph.type == "Scatter" ? {fill_color: e.color} : {})})
+          if (r.glyph.type == "Scatter" && e.marker != null) {
+            const diamond = e.marker == "square" && e.angle != 0                      // Bokeh's legend does not turn a marker
+            set(r.glyph, {marker: diamond ? "diamond" : e.marker, angle: diamond ? 0 : e.angle, ...(f.used.includes("profile.markersize") ? {size} : {})})
+          }
+          if (f.used.includes("lines.linewidth") && r.glyph.type == "Line") {
+            set(r.glyph, {line_width: px(s["lines.linewidth"]), ...(e.dash != null && e.dash != "none" ? {line_dash: e.dash} : {})})
+          }
+        }
+      }
+      const inside = place != "inside" ? null : {...f.inside, above, ...sizes, frame: s["legend.frameon"]}
+      if (!same(this._plain(grid.inside), this._plain(inside))) grid.inside = inside
+    }
+    const legends = f.inside == null ? description.legends : place == "above" ? above : place == "none" ? [] : description.legends
+    const values: any = {marker_size: Math.max(1, size)}
+    if (!same(texts, description.texts)) values.texts = texts
+    if (!same(legends, description.legends)) values.legends = legends
+    description.setv(values)
+  }
+
+  private _plain(inside: any): any {
+    if (inside == null) return null
+    const {legends, ...rest} = inside
+    return rest
+  }
+
+  static __name__ = "StyleTab"
+
+  static {
+    this.prototype.default_view = StyleTabView
+    this.define<StyleTab.Props>(({Any, Array, String}) => ({
+      value: [String, "{}"],
+      figures: [Array(Any), []],
+      controls: [Any, {}],
+      subtabs: [Any, {}],
+      tabs: [Any, null],
+    }))
+  }
+}

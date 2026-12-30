@@ -202,17 +202,17 @@ _CHAN = "what shows which variable is decided by the figure's options"
 DFDRAW = [
     ("figure.figsize", (8, 6), ("two numbers > 0", lambda v: PAIR[1](v) and min(v) > 0), NO_MEANING, "size in inches; the size of a page follows the window"),
     ("figure.dpi", 100, number(0, above=True), NO_MEANING, "resolution; the browser decides it"),
-    ("figure.facecolor", "white", COLOR, LATER, "background"),
+    ("figure.facecolor", "white", COLOR, USED, "background"),
     ("figure.margin_fraction", .035, number(0, .2), NO_MEANING, "margin around everything; the page has facet.figure_margins"),
-    ("font.size", 12, number(0, above=True), LATER, "font of texts without an own setting"),
-    ("axes.titlesize", 14, SIZE, LATER, "font of the titles and of the headings of the plots"),
-    ("axes.labelsize", 12, SIZE, LATER, "font of the names of the axes"),
-    ("xtick.labelsize", 10, SIZE, LATER, "font of the numbers at the X axis"),
-    ("ytick.labelsize", 10, SIZE, LATER, "font of the numbers at the Y axis"),
+    ("font.size", 12, number(0, above=True), USED, "font of texts without an own setting; the common names of the axes have 1.2 of it, as in dfdraw"),
+    ("axes.titlesize", 14, SIZE, USED, "font of the titles and of the headings of the plots"),
+    ("axes.labelsize", 12, SIZE, USED, "font of the names of the axes of a single plot"),
+    ("xtick.labelsize", 10, SIZE, USED, "font of the numbers at the X axis"),
+    ("ytick.labelsize", 10, SIZE, USED, "font of the numbers at the Y axis"),
     ("legend.fontsize", 10, SIZE, USED, "legend: normal font in a single plot"),
-    ("axes.grid", True, SWITCH, LATER, "grid lines"),
-    ("grid.alpha", .3, PART, LATER, "grid lines: transparency"),
-    ("grid.linestyle", "--", choice(*LINE_CODES, "none", "None", "", " "), LATER, "grid lines: line style"),
+    ("axes.grid", True, SWITCH, USED, "grid lines"),
+    ("grid.alpha", .3, PART, USED, "grid lines: transparency"),
+    ("grid.linestyle", "--", choice(*LINE_CODES, "none", "None", "", " "), USED, "grid lines: line style"),
     ("scatter.alpha", .7, PART, LATER, "points: transparency"),
     ("scatter.edgecolors", "black", COLOR, LATER, "points: colour of the edges"),
     ("scatter.linewidths", .5, number(0), LATER, "points: width of the edges"),
@@ -259,23 +259,23 @@ DFDRAW = [
     ("auto_title.facet_fontsize", None, _orNone(POINTS), USED, "title and selection over facets: normal font; None: as axes.titlesize"),
     ("facet.label_format", "auto", ("'auto', None or a format such as '.1f'", lambda v: v is None or isinstance(v, str)), USED,
      "numbers in the headings of the plots"),
-    ("facet.names", "axis", choice("axis", "heading"), LATER, "place of the names of two facet variables"),
-    ("facet.row_position", "right", choice("right", "left"), LATER, "place of the names of the rows"),
-    ("facet.row_orientation", "vertical", choice("vertical", "horizontal"), LATER, "direction of the names of the rows"),
+    ("facet.names", "axis", choice("axis", "heading"), USED, "place of the names of two facet variables"),
+    ("facet.row_position", "right", choice("right", "left"), USED, "place of the names of the rows"),
+    ("facet.row_orientation", "vertical", choice("vertical", "horizontal"), USED, "direction of the names of the rows"),
     ("facet.sharex", True, SHARE, USED, "common X range of the plots"),
     ("facet.sharey", True, SHARE, USED, "common Y range of the plots"),
     ("facet.shared_xlabel", True, LABEL, USED, "one name of the X axis for the grid"),
     ("facet.shared_ylabel", True, LABEL, USED, "one name of the Y axis for the grid"),
     ("text_fit.strategy", ("wrap", "shrink"), ("a list of 'wrap', 'shrink', 'shorten', each at most once, 'shorten' as the last", _isSteps), LATER,
      "long texts of the plots: steps, in this order"),
-    ("text_fit.min_fontsize", 7., number(0, above=True), LATER, "long texts of the plots: smallest font"),
+    ("text_fit.min_fontsize", 7., number(0, above=True), USED, "headings and names of the axes that are too long: smallest font"),
     ("text_fit.max_lines", 3, count(1), LATER, "long texts of the plots: largest number of lines"),
     ("text_fit.break_chars", "/*+-, ", TEXT, LATER, "long texts of the plots: where a line may break"),
     ("text_fit.min_fragment_chars", 3, count(1), LATER, "long texts of the plots: smallest piece"),
     ("colors.palette", "tab10", (PALETTE_TEXT, _isPalette), USED, "colours of the curves"),
-    ("colors.shades", True, SWITCH, LATER, "shades of the group's colour for several selections or weights"),
-    ("colors.shades_max", 4, count(2), LATER, "shades: with more curves there are none"),
-    ("colors.shades_lightest", .5, number(0, .8), LATER, "shades: part of white in the lightest one"),
+    ("colors.shades", True, SWITCH, USED, "shades of the group's colour for several selections or weights"),
+    ("colors.shades_max", 4, count(2), USED, "shades: with more curves there are none"),
+    ("colors.shades_lightest", .5, number(0, .8), USED, "shades: part of white in the lightest one"),
     ("colors.categorical_palette", "tab20", ANY, NOWHERE, "colours; dfdraw uses colors.palette"),
     ("markers.cycle", ["o", "s", "^", "D", "P", "X", "v", "<", ">", "h"], listOf(_isMarker, "marker codes"), USED, "markers of the groups"),
     ("stats.show", False, SWITCH, LATER, "statistics box"),
@@ -304,10 +304,10 @@ DFDRAW = [
     ("legend.outside", False, ANY, NOWHERE, "legend; " + _OLD),
     ("legend.loc", "best", ("a place such as 'upper right', a number from 0 to 10, or a pair of numbers", lambda v: isinstance(v, str) and (
         v in LEGEND_LOCS or v.startswith("outside ")) or _isCount(v, 0) and v <= 10 or PAIR[1](v)), USED, "legend inside a plot: place"),
-    ("legend.ncol", 1, count(1), LATER, "legend inside a plot: smallest number of columns"),
-    ("legend.frameon", True, SWITCH, LATER, "legend inside a plot: frame"),
-    ("legend.figure_title_gap_pt", 6., number(0), LATER, "gap between title and legend"),
-    ("legend.position", "above", choice("above", "inside"), USED, "legend: position in a single plot"),
+    ("legend.ncol", 1, count(1), USED, "legend inside a plot: smallest number of columns"),
+    ("legend.frameon", True, SWITCH, USED, "legend inside a plot: frame"),
+    ("legend.figure_title_gap_pt", 6., number(0), USED, "gap between title and legend"),
+    ("legend.position", "above", choice("above", "inside"), USED, "legend: above the plots or inside them; the option legend of the figure wins"),
     ("legend.facet_fontsize", 9, POINTS, USED, "legend: normal font with facets"),
     ("legend.title_fontsize", None, _orNone(POINTS), USED, "legend: font of the heading; None: as the entries"),
     ("legend.min_fontsize", 6, POINTS, USED, "legend: smallest font"),
@@ -364,12 +364,14 @@ DFDRAW = [
 # RootInteractive's own names. lines.linewidth has matplotlib's name and default: dfdraw draws with it and has no name for it
 OWN = [
     ("lines.linewidth", 1.5, number(0), USED, "width of the lines and error bars of a profile"),
+    ("profile.error_bars", True, SWITCH, USED, "error bars of a profile: shown or hidden"),
     ("facet.subplot_spacing", None, ("None or [between columns, between rows], two numbers >= 0", lambda v: v is None or PAIR[1](v) and min(v) >= 0),
      USED, "space between the plots, as parts of a plot; None: only the room that the texts need"),
     ("facet.figure_margins", None, MARGINS, USED, "place of the plots, as parts of the grid; None: only the room that the texts need"),
     ("page.scroll", "auto", choice("auto", "never"), USED, "page_layout: whether a tab of figures scrolls as the last resort"),
     ("page.min_plot_height", 40, ("a number >= 10 (px)", lambda v: _isNumber(v) and v >= 10), USED, "page_layout: smallest height of a plot"),
     ("page.max_plot_height", 333, ("a number >= 10 (px)", lambda v: _isNumber(v) and v >= 10), USED, "page_layout: largest height of a plot"),
+    ("page.min_fontsize", 8, number(1), USED, "smallest font of numbers, headings and names of the axes in plots lower than 200 px"),
     ("page.max_cells", 100, count(1), USED, "largest number of plots in one grid"),
     ("page.max_lines", None, _orNone(count(1)), USED, "largest number of curves in one grid, over all its plots; None: no limit"),
     ("page.many_groups", None, choice(None, "tab20", "repeat"), USED,
@@ -489,6 +491,19 @@ def joinStyles(*styles):
     return out
 
 
+def mixWithWhite(color, white):
+    """A colour with this part of white (dfdraw's shades): 0 the colour itself, 1 white."""
+    from bokeh.colors import named
+    if not white:
+        return color
+    c = cssColor(color)
+    if c is None:
+        return color
+    c = c if c.startswith("#") else getattr(named, c).to_hex()
+    c = "#" + "".join(x * 2 for x in c[1:4]) if len(c) in (4, 5) else c[:7]
+    return "#" + "".join(f"{round(v + (255 - v) * white):02x}" for v in (int(c[i:i + 2], 16) for i in (1, 3, 5)))
+
+
 def fontPoints(value, font_size=12):
     """A font size in points: a number, or one of matplotlib's names, which are parts of font.size."""
     return value * 1. if not isinstance(value, str) else font_size * SIZE_NAMES[value.lower()]
@@ -569,6 +584,7 @@ bokehDrawSA.fromArray(df, None, figures, widgets, layout=layout, histogramArray=
 - **A complete style file of dfdraw is accepted.** A name that does not exist and a wrong value are refused, for every kind of figure.
 - **A name without an effect** on this page is told in one line, if its value was changed. Today only the grids of facets and groups use a style.
 - The style changes the look only, never the rows, the bins or the numbers.
+- **On the page:** the page option `style_controls=True` adds the control tab **Style**, see [the facet grid](READMEfacetGrid.md), chapter 4.
 
 ## 2. The settings
 """

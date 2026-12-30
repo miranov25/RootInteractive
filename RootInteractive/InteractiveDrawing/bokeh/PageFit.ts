@@ -35,6 +35,7 @@ export class PageFitView extends ColumnView {
   private _leaves: Map<any, number> = new Map()        // measured heights of texts, tables, ...
   private _observer: ResizeObserver
   private _on_resize = () => this.fit()
+  private _waiting = false
   private _controls_were = -1
   private _timer = 0
   private _told: string[] = []
@@ -43,6 +44,14 @@ export class PageFitView extends ColumnView {
     super.connect_signals()
     for (const tabs of this._all_tabs(this.child_views[0])) {
       this.connect(tabs.model.properties.active.change, () => this.fit())
+    }
+    // PHASE_5_7: another style can need other rooms; several changes at once are one layout
+    for (const {model} of this._grids(this.child_views[0])) {
+      for (const property of [model.properties.look, model.properties.inside, model.properties.max_plot_height]) {
+        this.connect(property.change, () => this._soon())
+      }
+      const above = model.description                               // title and legend above the plots
+      if (above != null) for (const property of [above.properties.texts, above.properties.legends]) this.connect(property.change, () => this._soon())
     }
   }
 
@@ -65,6 +74,12 @@ export class PageFitView extends ColumnView {
     super._after_render()
     if (this.child_views.length > 1) this._observer.observe(this.child_views[1].el)
     this.fit()
+  }
+
+  private _soon(): void {
+    if (this._waiting) return
+    this._waiting = true
+    requestAnimationFrame(() => { this._waiting = false; this.fit() })
   }
 
   private _all_tabs(view: any): any[] {

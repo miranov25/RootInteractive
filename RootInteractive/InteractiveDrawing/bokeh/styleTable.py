@@ -40,7 +40,9 @@ AXES_TITLESIZE = STYLE_DEFAULTS["axes.titlesize"]       # dfdraw's normal font o
 MANY_GROUPS = ("tab20", "repeat")
 
 # the keys of the layout around the cells; giving one asks for the grid's layout by dfdraw's common rule
-LAYOUT_KEYS = tuple(k for k, s in SETTINGS.items() if k.split(".")[0] in ("auto_title", "legend", "facet") and s["state"] == USED) + (
+LOOK_KEYS = ("figure.facecolor", "font.size", "axes.titlesize", "axes.labelsize", "xtick.labelsize", "ytick.labelsize", "axes.grid", "grid.alpha",
+             "grid.linestyle", "text_fit.min_fontsize", "page.min_fontsize")
+LAYOUT_KEYS = LOOK_KEYS + tuple(k for k, s in SETTINGS.items() if k.split(".")[0] in ("auto_title", "legend", "facet") and s["state"] == USED) + (
     "page.max_cells",)
 
 PT_TO_PX = 4.0 / 3.0           # 1 pt = 1/72 inch, 1 CSS px = 1/96 inch
@@ -112,6 +114,32 @@ def styleValue(key, given=NOT_GIVEN, *styles):
             if style and name in style:
                 return copy.deepcopy(style[name])
     return copy.deepcopy(STYLE_DEFAULTS[key])
+
+
+# ---------------------------------------------------------------- the look of the grid (PHASE_5_7, delivery 2)
+LOW_PLOT = 200                 # px: in lower plots the texts become smaller, in proportion to the height
+GRID_LINE_COLOR = "#b0b0b0"    # matplotlib's grid.color; its lines, frames and ticks are 0.8 pt wide
+
+
+def textSize(points, smallest, plot):
+    """The size in points of a text beside a plot of this height in px (the Architect's decision of 2026-12-30): dfdraw's size, smaller
+    in plots lower than LOW_PLOT, not smaller than `smallest`; a size given below that stays. FitGrid.ts has the same rule."""
+    return max(min(points, smallest), points * min(1., plot / LOW_PLOT))
+
+
+def gridLook(style, facets):
+    """What the frames, axes and texts of a grid look like, from its style: dfdraw's defaults as its figures have them (sizes in pt).
+    With two facet variables dfdraw's headings are 10 pt, 10/14 of axes.titlesize; the common names of the axes are 1.2 of font.size."""
+    def value(key):
+        return styleValue(key, NOT_GIVEN, style)
+    base = value("font.size")
+    code = value("grid.linestyle")
+    return {"x": fontPoints(value("xtick.labelsize"), base), "y": fontPoints(value("ytick.labelsize"), base),
+            "heading": fontPoints(value("axes.titlesize"), base) * (10 / 14 if facets == 2 else 1), "label": 1.2 * base,
+            "own_label": fontPoints(value("axes.labelsize"), base), "smallest": value("page.min_fontsize"),
+            "fit_smallest": value("text_fit.min_fontsize"), "background": cssColor(value("figure.facecolor")),
+            "lines": value("axes.grid") and code not in ("none", "None", "", " "), "alpha": value("grid.alpha"),
+            "dash": lineDash(code, .8) if code in LINE_STYLES else "solid"}
 
 
 def entryValue(entry, option, key, *styles):
