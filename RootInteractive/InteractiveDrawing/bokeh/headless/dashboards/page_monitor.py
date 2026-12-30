@@ -269,12 +269,15 @@ def compare(old: dict, new: dict) -> tuple[list, list, list]:
 
 
 def per_row(small: dict, large: dict) -> dict:
-    """Bytes per row, from the same page with two numbers of rows."""
+    """Bytes per row, from the same page with two numbers of rows. "In use": state by state, the largest; the smallest value of the rounds
+    counts, because the browser can keep about 1 MB for a moment. That is 10 bytes per row for 100000 rows: use 1000000 rows for exact numbers."""
     n = large["rows"] - small["rows"]
     if n <= 0:
         raise SystemExit("rows: the second file must have more rows than the first")
-    most = lambda o: max(max(s["memory_MB"]) for s in o["snapshots"] if s["memory_MB"])
-    return {"after opening": round((large["memory_opened_MB"] - small["memory_opened_MB"]) * 1e6 / n, 1), "in use": round((most(large) - most(small)) * 1e6 / n, 1)}
+    a, b = ({(s["tab"], s["name"]): min(s["memory_MB"]) for s in o["snapshots"] if s["memory_MB"]} for o in (small, large))
+    if not a.keys() & b.keys():
+        raise SystemExit("rows: the two files have no state in common")
+    return {"after opening": round((large["memory_opened_MB"] - small["memory_opened_MB"]) * 1e6 / n, 1), "in use": round(max(b[k] - a[k] for k in a.keys() & b.keys()) * 1e6 / n, 1)}
 
 
 def text(o: dict) -> str:

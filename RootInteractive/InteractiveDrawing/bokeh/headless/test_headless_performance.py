@@ -415,4 +415,9 @@ def test_p3_the_standard_page(headless_session, tmp_path):
         nothing = next(s for s in r["snapshots"] if s["name"] == "nothing left")
         assert nothing["selected"][0][0] == 0 and "same every time" in monitor.text(r)
     use = monitor.per_row(*results)
-    assert 20 < use["after opening"] <= use["in use"] < 80, use
+    # 100000 rows more: 1 MB that the browser keeps for a moment is 10 bytes per row
+    assert 20 < use["after opening"] < 60 and use["after opening"] - 10 < use["in use"] < 80, (use, [[s["memory_MB"] for s in r["snapshots"]] for r in results])
+    # one value that is 1 MB too high in the small page does not change the result
+    one = copy.deepcopy(results[0])
+    max(one["snapshots"], key=lambda s: max(s["memory_MB"] or [0]))["memory_MB"][0] += 1
+    assert abs(monitor.per_row(one, results[1])["in use"] - use["in use"]) <= 3
