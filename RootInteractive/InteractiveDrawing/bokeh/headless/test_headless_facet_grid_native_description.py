@@ -390,10 +390,6 @@ REFUSED = {
     "title twice": ({"title": "a", "facetGrid": {"title": "b"}}, GRID, "title and facetGrid title"),
     "legend twice": ({"legend": "shared", "facetGrid": {"legend": "none"}}, GRID, "legend and facetGrid legend"),
     "legend without groups": ({"legend": "shared"}, ONE_SIDE.GRIDS["4 facets only"], "legend is used with group_by"),
-    "a font of single plots in facets": ({"title": "t", "style": {"legend.fontsize": 12}}, GRID,
-                                         "the style key(s) ['legend.fontsize'] are not used"),
-    "the font of facets without facets": ({"title": "t", "style": {"legend.facet_fontsize": 12}}, SINGLE,
-                                          "the style key(s) ['legend.facet_fontsize'] are not used"),
 }
 
 
@@ -416,7 +412,7 @@ def test_t6_at_most_max_cells():
     """grid.max_cells (the Architect: at most 100 cells in one grid), a style value: 12 cells with a limit of 10."""
     err = F.build_error(_table(ROWS_SMALL), _arrays(F.GRIDS["12cells"], extra={"ncols": 4, "style": {"grid.max_cells": 10}}))
     _absent(err)
-    assert err is not None and "12 cells" in err[1] and "grid.max_cells" in err[1] and "10" in err[1], err
+    assert err is not None and "12 cells" in err[1] and "page.max_cells" in err[1] and "10" in err[1], err
 
 
 # ========================================================================= t7: the page in Chromium

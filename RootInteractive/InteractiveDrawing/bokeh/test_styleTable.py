@@ -58,15 +58,9 @@ def test_defaults_equal_dfdraw(record_property):
     print(f"DFDRAW_COMPARED {dfdraw_style.__file__} md5 "
           f"{hashlib.md5(open(dfdraw_style.__file__, 'rb').read()).hexdigest()}")
     theirs = dfdraw_style.DEFAULT_STYLE
-    missing = sorted(k for k in S.DFDRAW_DEFAULTS if k not in theirs)
-    assert not missing, f"keys not in dfdraw's DEFAULT_STYLE ({dfdraw_style.__file__}): {missing}"
-    differ = {k: (S.DFDRAW_DEFAULTS[k], theirs[k]) for k in S.DFDRAW_DEFAULTS
-              if plain(S.DFDRAW_DEFAULTS[k]) != plain(theirs[k])}
+    # PHASE_5_7: every name of the page that dfdraw has, old names too; that no name is missing: test_styleSettings.py
+    differ = {k: (v, theirs[k]) for k, v in S.STYLE_DEFAULTS.items() if k in theirs and plain(v) != plain(theirs[k])}
     assert not differ, f"defaults differ from dfdraw's ({dfdraw_style.__file__}), ours / dfdraw's: {differ}"
-    same_name = {k: (S.RI_DEFAULTS[k], theirs[k]) for k in S.RI_DEFAULTS
-                 if k in theirs and plain(S.RI_DEFAULTS[k]) != plain(theirs[k])}
-    assert not same_name, f"RootInteractive's own keys have other defaults in dfdraw ({dfdraw_style.__file__}): " \
-                          f"{same_name}"
 
 
 @pytest.mark.feature("DISPLAY.nd_grid_style")
@@ -153,7 +147,7 @@ def test_colours_of_many_groups_are_an_option():
     import inspect
     S = table()
     known_defect("many" not in inspect.signature(S.groupColors).parameters, "no option colors.many_groups (group B)")
-    assert S.RI_DEFAULTS["colors.many_groups"] is None and S.MANY_GROUPS == ("tab20", "repeat")
+    assert S.STYLE_DEFAULTS["colors.many_groups"] is S.STYLE_DEFAULTS["page.many_groups"] is None and S.MANY_GROUPS == ("tab20", "repeat")
     assert S.groupColors("tab10", 12, "tab20") == S.paletteColors("tab20")
     assert S.groupColors("tab10", 12, "repeat") == GRID_COLOURS_TODAY
     assert S.groupColors("tab10", 10, "tab20") == GRID_COLOURS_TODAY
@@ -183,8 +177,7 @@ def test_matplotlib_defaults_equal_matplotlib():
     known_defect("lines.linewidth" not in S.STYLE_DEFAULTS, "no line width in the table (before group B)")
     assert S.styleValue("lines.linewidth") == 1.5 and S.ptToPx(1.5) == pytest.approx(2.0)
     mpl = pytest.importorskip("matplotlib", reason="matplotlib is not installed here")
-    for key, value in S.MATPLOTLIB_DEFAULTS.items():
-        assert mpl.rcParamsDefault[key] == value, key
+    assert mpl.rcParamsDefault["lines.linewidth"] == S.STYLE_DEFAULTS["lines.linewidth"]
 
 
 @pytest.mark.feature("DISPLAY.nd_grid_style")
@@ -197,8 +190,8 @@ def test_unknown_and_wrong_refused_by_name():
     with pytest.raises(TypeError, match="a dictionary of style keys, not list"):
         S.checkStyle([("legend.fontsize", 9)])
     assert S.checkStyle(None) == {}
-    with pytest.raises(ValueError, match="colors.palette 'viridis'"):
-        S.paletteColors("viridis")
+    with pytest.raises(ValueError, match="colors.palette 'Tab10'"):
+        S.paletteColors("Tab10")
     with pytest.raises(ValueError, match="non-empty list of colour strings"):
         S.paletteColors([])
     with pytest.raises(ValueError, match="marker 'Q'"):
@@ -249,7 +242,7 @@ def test_palettes_equal_matplotlib():
     S = table()
     mpl = pytest.importorskip("matplotlib", reason="matplotlib is not installed here")
     import matplotlib.colors as mcolors
-    for name in S.PALETTES:
+    for name in ("tab10", "tab20"):              # the others: test_styleSettings.py
         theirs = [mcolors.to_hex(c) for c in mpl.colormaps[name].colors]
         assert S.paletteColors(name) == theirs, f"{name}: Bokeh's palette differs from matplotlib's"
 
@@ -307,7 +300,8 @@ def test_the_common_rules_names_and_values():
     """PHASE_5_6 group C: the names of dfdraw's common rule (specification v0.8, section 3) with its default values.
     dfdraw's code gets them later: each name that the installed dfdraw has must have the same default."""
     S = table()
-    rule = S.DFDRAW_RULE_DEFAULTS
+    rule = {k: S.STYLE_DEFAULTS[k] for k in S.LAYOUT_KEYS if k.split(".")[0] in ("auto_title", "legend", "facet") and k not in (
+        "legend.fontsize", "facet.subplot_spacing", "facet.figure_margins")}
     assert {k: rule[k] for k in ("auto_title.fontsize", "auto_title.sel_fontsize", "auto_title.max_rows",
                                  "auto_title.sel_max_rows", "auto_title.max_chars", "auto_title.min_fontsize")} == \
         {"auto_title.fontsize": 10, "auto_title.sel_fontsize": 8, "auto_title.max_rows": 2, "auto_title.sel_max_rows": 2,
@@ -319,7 +313,6 @@ def test_the_common_rules_names_and_values():
     assert {k: v for k, v in rule.items() if k.startswith("facet.")} == {
         "facet.sharex": True, "facet.sharey": True, "facet.shared_xlabel": True, "facet.shared_ylabel": True,
         "facet.label_format": "auto"}
-    assert set(rule) <= set(S.LAYOUT_KEYS) and not set(rule) & set(S.DFDRAW_DEFAULTS)
     dfdraw_style = pytest.importorskip("dfextensions.dfdraw.style", reason="dfdraw is not installed here")
     theirs = dfdraw_style.DEFAULT_STYLE
     print(f"COMMON_RULE_NAMES in dfdraw: {sorted(k for k in rule if k in theirs)}")

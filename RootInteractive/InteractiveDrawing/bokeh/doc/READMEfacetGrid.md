@@ -60,7 +60,7 @@ The first group variable is the colour, several Y are the line style, several se
 | Groups and curves | `group_labels`, `group_colors`, `group_shown`, `curve_shown`, `curve_labels`, `selection_labels`, `weights_labels`, `vector_style` |
 | Arrangement | `ncols`, `sharex`, `sharey`, `subplot_spacing`, `figure_margins` |
 | Texts | `title`, `xlabel`, `ylabel`, `facet_label_format`, `legend` |
-| Look | `style`: a dictionary with the names of dfdraw's style |
+| Look | `style`: a dictionary with the names of dfdraw, a style file or a ready style of dfdraw; also for the whole page. All names: [style settings](RootInteractive_STYLE_SETTINGS.md) |
 
 `group_shown` and `curve_shown` take the name of a parameter; a multiSelect on it chooses what is drawn. An unknown option is refused by name.
 

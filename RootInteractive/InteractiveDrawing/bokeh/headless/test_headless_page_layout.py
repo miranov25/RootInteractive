@@ -143,7 +143,7 @@ WRONG = {
     "negative": ({"entry": {"subplot_spacing": [0.1, -0.1]}}, "subplot_spacing must be None or"),
     "margins": ({"entry": {"figure_margins": [0.9, 0.1, 0.9, 0.1]}}, "figure_margins must be None or"),
     "two values": ({"entry": {"subplot_spacing": [0, 0], "facetGrid": {"subplot_spacing": [0.1, 0.1]}}}, "are two values"),
-    "style": ({"entry": {"style": {"page.scroll": "auto"}}}, r"the style key\(s\) \['page.scroll'\] are not used"),
+    "style": ({"style": {"page.scroll": "yes"}}, "page.scroll must be one of 'auto', 'never'"),
 }
 
 

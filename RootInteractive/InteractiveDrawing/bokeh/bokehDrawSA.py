@@ -2,6 +2,7 @@ from bokeh.models import *
 from RootInteractive.InteractiveDrawing.bokeh.bokehTools import *
 from RootInteractive.InteractiveDrawing.bokeh.PageStates import PageStates, addSnapshotsTab, controlTabs, fillPageStates, pageOption
 from RootInteractive.InteractiveDrawing.bokeh.PagePerformance import PagePerformance, showPerformance
+from RootInteractive.InteractiveDrawing.bokeh.styleSettings import PAGE_FIT, StyleReport, joinStyles, readStyle
 import logging
 
 
@@ -134,6 +135,9 @@ class bokehDrawSA(object):
 
         The page option snapshots (PHASE_5_6_1): True adds the tab "Snapshots", where the state of all controls is saved under a
         name and restored; a path or a dictionary gives saved states to the page. See PageStates.py.
+        The page option style (PHASE_5_7): the look, with dfdraw's names: {"profile.markersize": 8}, a file of dfdraw's save_style, or
+        a ready style ("presentation"). A figure's own option style changes only the names it gives. All names:
+        doc/RootInteractive_STYLE_SETTINGS.md.
         The page option show_performance: the time of the last change and the memory of the data at the right end of the bar with the
         tabs of the controls; not given: as snapshots. See PagePerformance.py.
 
@@ -148,6 +152,9 @@ class bokehDrawSA(object):
         options.update(kwargs)
         snapshots = pageOption(options.pop("snapshots", None))
         withPerformance = showPerformance(options.pop("show_performance", None), snapshots)
+        if options.get("style") is not None:                   # PHASE_5_7: a dictionary, a file of dfdraw or a ready style
+            options["style"] = joinStyles(readStyle(options["style"]))
+        options["style_report"] = styleReport = StyleReport()
         options["page_controls"] = pageControls = []          # filled by the page builder: every control with its name
         kwargs=options
         tmp=""
@@ -200,6 +207,11 @@ class bokehDrawSA(object):
             widgetList = controlTabs(widgetList)
             widgetList.performance = performance
         page_fit = pageFit(options)
+        styleReport.page = joinStyles(options.get("style"), *(readStyle(f["style"]) for f in figureArray if isinstance(f, dict) and
+                                                              f.get("style") is not None))
+        if page_fit is not None:
+            styleReport.used |= set(PAGE_FIT)
+        styleReport.tell()                          # the names that were changed and do nothing here, in one line
         if page_fit is not None:                    # PHASE_5_6 group C: figures and controls on one screen
             self.pAll = fitPage(self.figure, widgetList, page_fit)
         else:

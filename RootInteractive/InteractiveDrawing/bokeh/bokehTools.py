@@ -44,9 +44,10 @@ from RootInteractive.InteractiveDrawing.bokeh.KeptDataRange1d import KeptDataRan
 from RootInteractive.InteractiveDrawing.bokeh.RowsColorMapper import RowsColorMapper
 from RootInteractive.InteractiveDrawing.bokeh.HistogramOutline import HistogramOutline
 from RootInteractive.InteractiveDrawing.bokeh.styleTable import (AXES_TITLESIZE, LAYOUT_KEYS, MANY_GROUPS, NOT_GIVEN,
-                                                                   bokehMarker, checkLayoutValue, checkStyle, fontSize,
+                                                                   bokehMarker, checkLayoutValue, cssColor, fontPoints, fontSize,
                                                                    groupColors, lineDash, paletteColors, ptToPx,
                                                                    styleValue)  # PHASE_5_6
+from RootInteractive.InteractiveDrawing.bokeh.styleSettings import StyleReport, isDefault, joinStyles, readStyle  # PHASE_5_7
 from RootInteractive.InteractiveDrawing.bokeh.GridDescription import GridDescription  # PHASE_5_6 group C
 from RootInteractive.InteractiveDrawing.bokeh.GridLabels import GridLabels
 from RootInteractive.InteractiveDrawing.bokeh.FitGrid import FitGrid
@@ -651,13 +652,14 @@ def _gridLegend(figures, sizing_mode):
     return strip, len(items)
 
 
-def _cellText(fig, text):
+def _cellText(fig, text, style=None):
     """Stage 11 (request PH3-5): a text in the middle of a cell's plot area. A Label in screen units (relative to the
     plot area), set to the middle of the plot area when the cell's size changes (inner_width, inner_height): the
     middle of the data range is not the middle on a log axis, and a zoom or pan must not move it (finding S11-F1)."""
     from bokeh.models import CustomJS, Label
     label = Label(x=0, y=0, x_units="screen", y_units="screen", text=text, text_align="center", text_baseline="middle",
-                  text_color="gray", text_font_size="11pt", name="facet_cell_text")
+                  text_color=cssColor(styleValue("page.no_data.color", NOT_GIVEN, style)),
+                  text_font_size=f"{styleValue('page.no_data.fontsize', NOT_GIVEN, style):g}pt", name="facet_cell_text")
     fig.add_layout(label)
     centre = CustomJS(args={"label": label, "fig": fig},
                       code="label.x = fig.inner_width / 2; label.y = fig.inner_height / 2;")
@@ -721,7 +723,7 @@ def _legendInside(fig, legend, options, plot_height):
     fig.add_layout(legend)
 
 
-def _noDataText(fig, sources, y_names, profiles=(), curves=(), counts=False):
+def _noDataText(fig, sources, y_names, profiles=(), curves=(), counts=False, style=None):
     """PHASE_5_6 group C (the Architect's decision of 2026-12-23): a cell that a cut empties stays in its place and says
     "(no data)", as dfdraw does. The text is shown while none of the cell's curves has a point; it is checked when their
     rows change and when the cell gets its size. y_names: the Y column of each source.
@@ -731,10 +733,11 @@ def _noDataText(fig, sources, y_names, profiles=(), curves=(), counts=False):
     counts: y_names are the numbers of rows; a bin without rows has the count 0, which is no point. (Not the heights: they are
     0 also where the weights of a bin's rows cancel.)"""
     from bokeh.models import CustomJS
-    label = _cellText(fig, "(no data)")
+    no_data = styleValue("page.no_data.text", NOT_GIVEN, style)
+    label = _cellText(fig, no_data, style)
     label.visible = False
     check = CustomJS(args={"label": label, "sources": sources, "columns": y_names, "profiles": list(profiles),
-                           "curves": list(curves), "counts": counts}, code="""
+                           "curves": list(curves), "counts": counts, "no_data": no_data}, code="""
         // whether any curve of the cell has a point: the first finite Y ends the search
         let empty = true
         const all = curves.every(c => !c.visible)
@@ -746,7 +749,7 @@ def _noDataText(fig, sources, y_names, profiles=(), curves=(), counts=False):
         const wrong = []
         for (const p of profiles) { p.get_column("mean"); wrong.push(...p.not_conditions.filter(n => !wrong.includes(n))) }
         if (profiles.length > 0) {
-            const text = wrong.length > 0 ? ["not drawn, not a condition:", ...wrong].join("\\n") : "(no data)"
+            const text = wrong.length > 0 ? ["not drawn, not a condition:", ...wrong].join("\\n") : no_data
             if (label.text !== text) {
                 label.text = text
                 label.background_fill_color = wrong.length > 0 ? "white" : null
@@ -1315,6 +1318,8 @@ def _gridTexts(entry, style, facets, groups, old):
     def value(option, key, given, name):
         """One value: `given` (a dictionary of the call) before the style, before the default."""
         v = given[option] if option in given else styleValue(key, NOT_GIVEN, style)
+        if isinstance(v, str) and key == "legend.fontsize" and option not in given:          # a size name, such as "large"
+            v = fontPoints(v, styleValue("font.size", NOT_GIVEN, style))
         return checkLayoutValue(f"{name} {option}" if option in given else key, key.split(".")[1], v)
 
     title = {}
@@ -1392,11 +1397,7 @@ def _gridTexts(entry, style, facets, groups, old):
         mode = "none"
     size_key = "legend.fontsize"
     if in_facets:
-        old_name, new_name = "legend.facet_figure_fontsize", "legend.facet_fontsize"
-        if old_name in style and new_name in style and style[old_name] != style[new_name]:
-            raise ValueError(f"{new_name} and its old name {old_name} have two values: {style[new_name]!r}, "
-                             f"{style[old_name]!r}")
-        size_key = old_name if old_name in style else new_name
+        size_key = "legend.facet_fontsize"          # its old name is replaced when the style is read
     place = loc if loc is not None else styleValue("legend.loc", NOT_GIVEN, style)
     if place not in LEGEND_PLACES:
         raise ValueError(f"legend.loc {place!r}; one of {list(LEGEND_PLACES)}")
@@ -1433,7 +1434,7 @@ def _gridStructure(entry, facets, style=None):
         return {}
     old = entry.get("facetGrid") or {}
     out = {"compact": True, **_gridTexts(entry, style, facets, entry.get("group_by") or entry.get("curve_labels"), old)}
-    checkLayoutValue("grid.max_cells", "max_cells", styleValue("grid.max_cells", NOT_GIVEN, style))
+    checkLayoutValue("page.max_cells", "max_cells", styleValue("page.max_cells", NOT_GIVEN, style))
     entry = {**{option: style[key] for option, key in (
         ("sharex", "facet.sharex"), ("sharey", "facet.sharey"), ("shared_xlabel", "facet.shared_xlabel"),
         ("shared_ylabel", "facet.shared_ylabel"), ("facet_label_format", "facet.label_format"),
@@ -1972,6 +1973,7 @@ def _checkSeveralCurves(variables, entry, cdsDict, paramDict):
             one = {**one, "source": of_series, "weight": series[(selections[j], weights[k])]}
         curves.append(one)
     first = curves[0]
+    checkNumberOfLines(first["style"], n * first["n_groups"] * int(np.prod([a["nbins"] for a in first["facets"]] or [1])))
     for (i, _, _), other in list(zip(order, curves))[1:]:
         for what, a, b in [("X", first["x_label"], other["x_label"])] + [
                 (f"the {name}", [(x["name"], x["nbins"], list(x["edges"])) for x in first[key]],
@@ -2089,7 +2091,7 @@ def _twoGroupsLook(entry, style, group_axes, vtype, used, histtype=None):
               for v, a in zip(labels, group_axes)]
     colors, markers = entry.get("group_colors"), entry.get("group_markers")
     if colors is None:
-        many = styleValue("colors.many_groups", NOT_GIVEN, style)
+        many = styleValue("page.many_groups", NOT_GIVEN, style)
         colors = paletteColors(style["colors.palette"]) if "colors.palette" in style else \
             groupColors(styleValue("colors.palette"), n0, "tab20" if many is None else many)
         colors = list(dict.fromkeys(colors))
@@ -2123,6 +2125,14 @@ def _twoGroupsLook(entry, style, group_axes, vtype, used, histtype=None):
     return {"colors": list(colors[:n0]), "markers": markers[:n1] if "markers" in free else None,
             "dashes": [dashes[k % len(dashes)] for k in range(n1)] if "dashes" in free else None, "labels": labels,
             "titles": [f"Colors: {names[0]}{bins(first, given[0])}", f"{word}: {names[1]}{bins(second, given[1])}"]}
+
+
+def checkNumberOfLines(style, n):
+    """The safeguard page.max_lines (its old name: grid.max_lines): a grid with more curves in all its plots is refused."""
+    most = styleValue("page.max_lines", NOT_GIVEN, style)
+    if most is not None and n > most:
+        raise ValueError(f"facet_by / group_by: the grid has {n} curves in all its plots; at most {most} are drawn (the style's "
+                         f"page.max_lines)")
 
 
 def checkFacetGridEntry(variables, entry, cdsDict, paramDict, several=False):
@@ -2161,7 +2171,7 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict, several=False):
                 and not isinstance(entry[key], list):
             raise ValueError(f"{key} must be a list, one per group; got {entry[key]!r}")
     # PHASE_5_6 group B: the entry's style (dfdraw's key names), its error bars and markers, each refused by name
-    style = checkStyle(entry.get("style"))
+    style = readStyle(entry.get("style"))
     histtype = _histogramType(own, entry, counts, vtype, style)
     error = entry.get("error", "none")
     if counts:
@@ -2178,12 +2188,13 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict, several=False):
     if not marked and own.get("group_markers") is not None:
         raise ValueError(f"facet_by / group_by: ['group_markers'] are used only with visualization_type "
                          f"'scatter+line', not {vtype!r}")
-    used_keys = {"colors.palette", "colors.many_groups"}
+    used_keys = {"colors.palette", "page.many_groups", "page.max_lines", "page.no_data.text", "page.no_data.fontsize",
+                 "page.no_data.color"}
     # group C: the layout's keys; a font of single plots does nothing in facets, and the other way round
     in_facets = entry.get("facet_by") is not None
     used_keys |= {k for k in LAYOUT_KEYS if k not in (
         ("auto_title.fontsize", "auto_title.sel_fontsize", "legend.fontsize", "legend.position") if in_facets else
-        ("auto_title.facet_fontsize", "legend.facet_fontsize", "legend.facet_figure_fontsize", "facet.sharex", "facet.sharey",
+        ("auto_title.facet_fontsize", "legend.facet_fontsize", "facet.sharex", "facet.sharey",
          "facet.label_format"))}
     if marked or error != "none":
         used_keys.add("lines.linewidth")                 # the line's and the error bars' width
@@ -2204,20 +2215,20 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict, several=False):
             used_keys.add("channels.cycles.marker")
         if vtype != "scatter":
             used_keys |= {"channels.cycles.linestyle", "lines.linewidth"}
-    own_style = own.get("style") or {}
-    unused_keys = sorted(k for k in own_style if k not in used_keys)
-    if unused_keys:
-        raise ValueError(f"facet_by / group_by: the style key(s) {unused_keys} are not used by this grid "
-                         f"(visualization_type {vtype!r}, error {error!r}); it uses {sorted(used_keys)}")
+    if marked and not entry.get("group_by"):
+        used_keys.add("profile.marker")
+    # PHASE_5_7: a name that this grid does not use is reported (StyleReport), no longer refused: a complete style file of
+    # dfdraw, or one style for all figures, holds names for other kinds of figures
+    own_style = readStyle(own.get("style"))
     cycle = style.get("markers.cycle", ["o"])
     if not isinstance(cycle, (list, tuple)) or not cycle:
         raise ValueError(f"markers.cycle must be a non-empty list of marker codes; got {cycle!r}")
-    if style.get("colors.many_groups") is not None:          # None, the default of the style table: as left out
-        if style["colors.many_groups"] not in MANY_GROUPS:
-            raise ValueError(f"colors.many_groups {style['colors.many_groups']!r}: one of "
+    if style.get("page.many_groups") is not None:          # None, the default of the style table: as left out
+        if style["page.many_groups"] not in MANY_GROUPS:
+            raise ValueError(f"page.many_groups {style['page.many_groups']!r}: one of "
                              f"{list(MANY_GROUPS)}")
-        if "colors.palette" in style and own_style.get("colors.many_groups") is not None:
-            raise ValueError("colors.many_groups applies to the default palette only; a colors.palette written in "
+        if "colors.palette" in style and own_style.get("page.many_groups") is not None:
+            raise ValueError("page.many_groups applies to the default palette only; a colors.palette written in "
                              "the style is used as it is (its colours repeat beyond its length)")
     markers = [bokehMarker(m) for m in entry["group_markers"]] if marked and entry.get("group_markers") is not None \
         else None
@@ -2366,9 +2377,9 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict, several=False):
 
     facet_axes, group_axes = axes_of(facets), axes_of(groups)
     n_cells = int(np.prod([a["nbins"] for a in facet_axes])) if facet_axes else 1
-    if structure and n_cells > styleValue("grid.max_cells", NOT_GIVEN, style):
+    if structure and n_cells > styleValue("page.max_cells", NOT_GIVEN, style):
         raise ValueError(f"facet_by / group_by: the grid has {n_cells} cells; at most "
-                         f"{styleValue('grid.max_cells', NOT_GIVEN, style)} are drawn (the style's grid.max_cells)")
+                         f"{styleValue('page.max_cells', NOT_GIVEN, style)} are drawn (the style's page.max_cells)")
     n_groups = int(np.prod([a["nbins"] for a in group_axes])) if group_axes else 1
     weights = projection.get("weights")
     if isinstance(weights, str) and weights in paramDict and isinstance(paramDict[weights]["value"], list) \
@@ -2396,6 +2407,7 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict, several=False):
     shown_curves = set(series)
     if entry.get("curve_shown") is not None:
         shown_curves = _shownValues(paramDict, "curve_shown", entry["curve_shown"], series, "curves")
+    checkNumberOfLines(style, n_cells * n_groups * len(series))
     if len(series) > len(CURVE_DASHES):
         raise ValueError(f"facet_by / group_by: {len(series)} curves; at most {len(CURVE_DASHES)} have dashes that "
                          f"differ")
@@ -2409,7 +2421,7 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict, several=False):
             "x_bins": (nbins[x_axis] if isinstance(nbins, list) else nbins, list(ranges[x_axis])),
             "y_label": "Count" if counts else f"<{hvars[y_axis]}>" if y_names[0] == "mean" else f"{y_names[0]}({hvars[y_axis]})",
             # PHASE_5_6 group B
-            "style": style, "error": error, "markers": markers, "min_entries": min_entries,
+            "style": style, "used_style": used_keys, "own_style": own_style, "error": error, "markers": markers, "min_entries": min_entries,
             "count_column": "count" if dfdraw or counts else "entries"}
 
 
@@ -2443,7 +2455,7 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
       - min_entries (a number, or a parameter for a slider): a point of a bin with fewer rows is not drawn (dfdraw's
         rule on rows: the column count with dfdraw's statistics, else entries), joined to the entry's filter by a
         logical "and" (v0.2);
-      - the colours: more than 10 groups switch tab10 to tab20 as colors.many_groups says (v0.2: left out, "tab20"
+      - the colours: more than 10 groups switch tab10 to tab20 as page.many_groups says (v0.2: left out, "tab20"
         for the new drawing and "repeat" for the older grids); a colors.palette written in the style is used as it
         is; a size that names a parameter follows its slider (v0.2);
       - a style key that changes nothing in this grid is refused by name (v0.2);
@@ -2463,6 +2475,8 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
     from bokeh.models import LegendItem, Whisker
     desc = checkFacetGridEntry(variables, entry, cdsDict, paramDict)
     style, structure = desc["style"], desc["structure"]
+    if options.get("style_report") is not None:
+        options["style_report"].figure(f"figure {entry.get('name') or desc['source']!r}", desc["own_style"], desc["used_style"])
     source, x_name, y_name = desc["source"], desc["x"], desc["y"]
     facet_axes, group_axes, series = desc["facets"], desc["groups"], desc["series"]
     # PHASE_5_6 delivery 2: with several Y, selections or weights, each curve is a profile, or one series of it, with its
@@ -2589,10 +2603,10 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
     group_bins = [tuple(int(x) for x in idx) for idx in np.ndindex(*[a["nbins"] for a in group_axes])] \
         if group_axes else [()]
     # PHASE_5_6: the default colours come from the style table (colors.palette, dfdraw's tab10 = Category10). With more
-    # than 10 groups, tab10 becomes tab20 (the Architect, 2026-12-23) as colors.many_groups says (D2, 2026-12-24): left
+    # than 10 groups, tab10 becomes tab20 (the Architect, 2026-12-23) as page.many_groups says (D2, 2026-12-24): left
     # out, "tab20" for the new drawing (markers joined by lines, or error bars) and "repeat" for the older grids. A
     # palette written in the style is used as it is (group B v0.2, review summary 3.5)
-    many = styleValue("colors.many_groups", NOT_GIVEN, style)
+    many = styleValue("page.many_groups", NOT_GIVEN, style)
     if many is None:
         many = "tab20" if entry.get("visualization_type") == "scatter+line" or desc["error"] != "none" or counts else "repeat"
     palette = entry.get("group_colors") or (paletteColors(style["colors.palette"]) if "colors.palette" in style
@@ -2611,6 +2625,10 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
         # PHASE_5_6 group B: dfdraw's marker by group rank, its size in points (a given size is in pixels, as in
         # every RootInteractive figure), the line's and error bars' width, the caps (full width = 2 x capsize)
         group_markers = desc["markers"] or [bokehMarker(m) for m in styleValue("markers.cycle", NOT_GIVEN, style)]
+        # one curve without groups has dfdraw's profile.marker; a list of markers written in the style stays valid
+        if not group_axes and desc["markers"] is None and (
+                "markers.cycle" not in style or not isDefault("profile.marker", style.get("profile.marker", "o"))):
+            group_markers = [bokehMarker(styleValue("profile.marker", NOT_GIVEN, style))]
         # the entry's own options (the merged options hold the page's default size 2 for every figure)
         own = variables[-1] if isinstance(variables[-1], dict) else {}
         size = own["size"] if "size" in own else ptToPx(styleValue("profile.markersize", NOT_GIVEN, style))
@@ -2626,7 +2644,7 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
     if histtype:
         line_px = ptToPx(styleValue("hist.linewidth", NOT_GIVEN, style))
         hist_alpha = styleValue("hist.alpha", NOT_GIVEN, style)
-        hist_edge = styleValue("hist.edgecolor", NOT_GIVEN, style)
+        hist_edge = cssColor(styleValue("hist.edgecolor", NOT_GIVEN, style))
         size, size_name = 10, None           # the coloured square in the legend
     group_dashes = None
     if two:                                  # group k = k1 * n2 + k2: colour k1, marker and line style k2
@@ -2726,7 +2744,8 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
                 cell_columns.append(y_name)
                 cell_curves.append(drawn[0])
         if structure:
-            _noDataText(fig, cell_sources, ["count"] * len(cell_sources) if counts else cell_columns, profiles, cell_curves, counts)
+            _noDataText(fig, cell_sources, ["count"] * len(cell_sources) if counts else cell_columns, profiles, cell_curves, counts,
+                        style)
         if not figures:                      # the first cell; only where the quantiles may be counted
             counted = {}
             for one in several or [desc]:
@@ -3373,21 +3392,23 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
 
     plotDict = {}
 
+    # PHASE_5_7: the style of the page, then the one given once for a list of figures, then the one of a figure
+    if options.get("style") is not None:
+        options["style"] = joinStyles(readStyle(options["style"]))
+
+    def groupOptions(own):
+        group = {**options, **own}
+        if own.get("style") is not None:
+            group["style"] = joinStyles(options.get("style"), readStyle(own["style"]))
+        return group
     optionsIndex = 0
-    if len(optionsChangeList) != 0:
-        optionGroup = options.copy()
-        optionGroup.update(figureArray[optionsChangeList[0]])
-    else:
-        optionGroup = options
+    optionGroup = groupOptions(figureArray[optionsChangeList[0]]) if len(optionsChangeList) != 0 else options
     for i, variables in enumerate(figureArray):
         logging.info("%d\t%s", i, variables)
         if isinstance(variables, dict):
             optionsIndex = optionsIndex + 1
-            if optionsIndex < len(optionsChangeList):
-                optionGroup = options.copy()
-                optionGroup.update(figureArray[optionsChangeList[optionsIndex]])
-            else:
-                optionGroup = options
+            optionGroup = groupOptions(figureArray[optionsChangeList[optionsIndex]]) if optionsIndex < len(optionsChangeList) \
+                else options
             continue
         optionLocal = optionGroup.copy()
         nvars = len(variables)
@@ -3798,8 +3819,8 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
             # PHASE_5_3 stage 2 (proposal v0.9, section 4): a facet grid drawn from one histogram's profile
             # PHASE_5_6 group C: the entry's style changes only the keys it gives; the others come from the style given
             # once for all figures of the page
-            if isinstance(optionLocal.get("style"), dict) and optionLocal["style"] is not optionGroup.get("style"):
-                optionLocal["style"] = {**checkStyle(optionGroup.get("style")), **optionLocal["style"]}
+            if isinstance(variables[-1], dict) and variables[-1].get("style") is not None:
+                optionLocal["style"] = joinStyles(optionGroup.get("style"), readStyle(variables[-1]["style"]))
             grid, memoized_columns = drawFacetGridEntry(variables, optionLocal, options, cdsDict, paramDict, jsFunctionDict,
                                                         memoized_columns, aliasDict, sources, colorAll)
             plotArray.append(grid)
@@ -3809,6 +3830,9 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
             if isinstance(cds_name, list):
                 cds_name = cds_name[0]              # several Y (PHASE_5_6 delivery 2)
             continue
+        # PHASE_5_7: the older kinds of figures do not use a style yet; a wrong name or value is refused all the same
+        if isinstance(variables[-1], dict) and variables[-1].get("style") is not None and options.get("style_report") is not None:
+            options["style_report"].figure(f"figure {variables[-1].get('name') or variables[1]!r}", readStyle(variables[-1]["style"]), ())
 
         x_transform = optionLocal.get("x_transform", None)
         x_transform_parsed, x_transform_customjs = make_transform(x_transform, paramDict, aliasDict, cdsDict, jsFunctionDict)

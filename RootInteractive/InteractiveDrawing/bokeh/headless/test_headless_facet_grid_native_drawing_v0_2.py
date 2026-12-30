@@ -262,18 +262,11 @@ REFUSED = {
                                    "min_entries 'minN' must be a whole number", None),
     "min_entries slider to a fraction": ({"min_entries": "minN"}, [{"name": "minN", "value": 1, "range": [0, 7.5]}],
                                          "min_entries 'minN' must be a whole number", None),
-    "a style key the grid does not use": ({"style": {"legend.fontsize": 12}}, [],
-                                          "the style key(s) ['legend.fontsize'] are not used", None),
-    "a limit not used yet": ({"style": {"grid.max_lines": 50}}, [], "the style key(s) ['grid.max_lines'] are not used",
-                             None),
-    "line width of a plain line grid": ({"visualization_type": "line", "style": {"lines.linewidth": 3}}, [],
-                                        "the style key(s) ['lines.linewidth'] are not used", None),
-    "cap size without error bars": ({"style": {"profile.capsize": 5}}, [],
-                                    "the style key(s) ['profile.capsize'] are not used", None),
+    # PHASE_5_7: a style name that this grid does not use is told in one line, no longer refused (test_styleSettings.py)
     "colors.many_groups unknown value": ({"style": {"colors.many_groups": "tab30"}}, [],
-                                         "colors.many_groups 'tab30'", "unknown keys ['colors.many_groups']"),
+                                         "colors.many_groups must be one of None, 'tab20', 'repeat'; got 'tab30'", "unknown keys ['colors.many_groups']"),
     "colors.many_groups with a given palette": ({"style": {"colors.many_groups": "tab20", "colors.palette": "tab10"}},
-                                                [], "colors.many_groups applies to the default palette only",
+                                                [], "page.many_groups applies to the default palette only",
                                                 "unknown keys ['colors.many_groups']"),
 }
 
