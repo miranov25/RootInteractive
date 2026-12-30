@@ -2,99 +2,23 @@ import {ColumnarDataSource} from "models/sources/columnar_data_source"
 import {Model} from "model"
 import * as p from "core/properties"
 import { quantile, weighted_kth_value, sorted_with_weights, quantile_of_sorted } from "./MathUtils"
-
-// PHASE_5_3 stage 2 (proposal v0.9, sections 2 and 3.3): dfdraw's statistics of one cell of one weight series, over
-// the rows ranges[2k] <= i < ranges[2k+1] of the arrays sorted by bin (values, and the series' weights or null).
-// - The rows of the series: finite value, finite weight, weight not 0 (decision F2 a); count = their number.
-// - Unweighted: entries = count; mean = sum v / n, as dfdraw and numpy (the review of step 2, finding C1, and the
-//   Architect's decision of 2026-12-07: the running mean of part 8 lost digits when large values cancel); std with
-//   n - 1; sem = std / sqrt(n); one row: std 0 and sem 0 (decision A1).
-// - Weighted: entries = W = sum w; mean = sum w v / W; std = sqrt(sum w (v - mean)^2 / W); sem = std / sqrt(n_eff),
-//   n_eff = W^2 / sum w^2; signed weights accepted (decision F5 a). In this order (review C7): W <= 0 gives NaN mean,
-//   std and sem, even for one row; one row with W > 0 gives 0; a negative variance gives NaN, not 0.
-// - The quantiles by `rule` ("linear" or "inverted_cdf", MathUtils.quantile_of_sorted); a weighted series with a
-//   negative weight in the cell has NaN quantiles (dfdraw's weighted quantile needs w >= 0). Equal values are ordered
-//   by weight, as dfdraw orders them (review R2). The caller never gives "subbin" (refused with dfdraw, review R3).
-// Two passes (the mean, then the squares), as numpy and dfdraw compute them. finite(x) is isFinite(x), written as
-// x - x === 0 because isFinite is about 15 times slower in the Node test harness (not in Chromium; review R6).
-const finite = (x: number): boolean => x - x === 0
-export function dfdraw_cell(values: ArrayLike<number>, weights: ArrayLike<number> | null, ranges: number[],
-                            weighted: boolean, quantiles: number[], rule: string) {
-  let n = 0
-  let W = 0
-  let W2 = 0
-  let S = 0
-  let negative = false
-  for (let r = 0; r < ranges.length; r += 2) {
-    for (let i = ranges[r]; i < ranges[r + 1]; i++) {
-      const v = values[i]
-      const w = weights == null ? 1 : weights[i]
-      if (!finite(v) || !finite(w) || w === 0) continue
-      n++
-      W2 += w * w
-      if (weighted) {
-        W += w
-        S += w * v
-        if (w < 0) negative = true
-      } else {
-        S += v
-      }
-    }
-  }
-  const out = {entries: weighted ? W : n, count: n, sum_w2: W2, mean: NaN, std: NaN, sem: NaN,
-               quantiles: quantiles.map(() => NaN), ok: false}
-  if (n === 0) {
-    out.entries = 0
-    return out
-  }
-  const norm = weighted ? W : n
-  if (!weighted || W > 0) {
-    // sum v / n, or sum w v / W (review C1: not the running mean; a running mean of signed weights would also divide
-    // by a partial sum of weights that can be 0)
-    const mean = S / norm
-    let ss = 0
-    for (let r = 0; r < ranges.length; r += 2) {
-      for (let i = ranges[r]; i < ranges[r + 1]; i++) {
-        const v = values[i]
-        const w = weights == null ? 1 : weights[i]
-        if (!finite(v) || !finite(w) || w === 0) continue
-        ss += (weighted ? w : 1) * (v - mean) * (v - mean)
-      }
-    }
-    out.mean = mean
-    out.ok = true
-    if (n === 1) {
-      out.std = 0
-      out.sem = 0
-    } else if (weighted) {
-      const variance = ss / W
-      out.std = variance >= 0 ? Math.sqrt(variance) : NaN
-      out.sem = out.std / Math.sqrt(W * W / W2)
-    } else {
-      out.std = Math.sqrt(ss / (n - 1))
-      out.sem = out.std / Math.sqrt(n)
-    }
-  }
-  if (quantiles.length > 0 && rule !== "subbin" && !(weighted && negative)) {
-    const indices: number[] = []
-    for (let r = 0; r < ranges.length; r += 2) {
-      for (let i = ranges[r]; i < ranges[r + 1]; i++) {
-        const w = weights == null ? 1 : weights[i]
-        if (finite(values[i]) && finite(w) && w !== 0) indices.push(i)
-      }
-    }
-    const cell = sorted_with_weights(values, weighted ? weights : null, indices, true)    // review R2: ties as dfdraw
-    for (let k = 0; k < quantiles.length; k++) {
-      out.quantiles[k] = cell == null ? NaN : quantile_of_sorted(cell.xs, cell.ws, quantiles[k], rule)
-    }
-  }
-  return out
-}
+import { CellRows, cell_moments, cell_quantiles } from "./CellStatistics"
 
 // the value of `key` in a dict property (a Map or a plain object in BokehJS), or undefined
 function dict_get(d: any, key: string): any {
   if (d == null || typeof d === "string") return undefined
   return d instanceof Map ? d.get(key) : d[key]
+}
+
+// the sum of the bins up to a value of the axis, linear within a bin; up_to: the sums up to the end of each bin
+function sum_up_to(up_to: number[], value: number, low: number, high: number): number {
+  const scale = up_to.length / (high - low)
+  const index = value * scale - low * scale
+  if(index < 0) return 0
+  if(index < 1) return index * up_to[0]
+  if(index >= up_to.length) return up_to[up_to.length-1]
+  const part = index % 1
+  return up_to[(index|0)-1] * (1-part) + up_to[index|0] * part
 }
 
 export namespace HistoNdProfile {
@@ -111,6 +35,11 @@ export namespace HistoNdProfile {
     quantile_method: p.Property<string | {[key: string]: string}>
     statistics: p.Property<string>
     series_kind: p.Property<{[key: string]: string} | null>
+    conditions: p.Property<any[]>
+    unweighted_entries: p.Property<any[]>
+    chosen: p.Property<any[]>
+    quantile_algorithm: p.Property<string>
+    quantile_steps: p.Property<number>
   }
 }
 
@@ -129,9 +58,9 @@ export class HistoNdProfile extends ColumnarDataSource {
 
   static {
 
-    this.define<HistoNdProfile.Props>(({Ref, Array, Number, Int, Boolean, String, Nullable, Or, Dict})=>({
+    this.define<HistoNdProfile.Props>(({Any, Ref, Array, Number, Int, Boolean, String, Nullable, Or, Dict})=>({
       source:  [Ref(Model)],
-      axis_idx: [Int, 0],
+      axis_idx: [Int, 0], // the averaged axis; -1: none, the counts of the histogram's own bins (dfdraw's statistics only)
       quantiles: [Array(Number), []], // This is the list of all quantiles to compute, length is NOT equal to CDS length
       sum_range: [Array(Array(Number)), []],
       unbinned: [Boolean, false],
@@ -142,11 +71,22 @@ export class HistoNdProfile extends ColumnarDataSource {
       // method per weight series {series: method} (the series "None" for no weight)
       quantile_method: [Or(String, Dict(String)), "subbin"],
       // PHASE_5_3 stage 2 (proposal v0.9, section 3.3): "classic" keeps RootInteractive's numbers; "dfdraw" gives
-      // dfdraw's statistics, see dfdraw_cell below
+      // dfdraw's statistics, see CellStatistics.ts
       statistics: [String, "classic"],
       // the kind of each weight series, {series: "unweighted" | "weighted"}; not listed: "unweighted" without a weight,
       // "weighted" with one
-      series_kind: [Nullable(Dict(String)), null]
+      series_kind: [Nullable(Dict(String)), null],
+      // PHASE_5_6 delivery 2 v0.2, the grid's selections and weights: the columns that must hold a condition, checked at
+      // each calculation, [[series, column, the selection's name, menu or null, entry of the menu or null], ...]; the
+      // entries of a menu of weights that mean "no weight", [[series, menu, [entry, ...]], ...]; and the chosen entry of
+      // each menu, [[menu, entry], ...]
+      conditions: [Array(Any), []],
+      unweighted_entries: [Array(Any), []],
+      chosen: [Array(Any), []],
+      // PHASE_5_6, the memory work: how the quantiles of dfdraw's statistics are found (CellStatistics.cell_quantiles):
+      // "automatic" (always exact), "exact", or "counted" in quantile_steps steps of the range of Y
+      quantile_algorithm: [String, "automatic"],
+      quantile_steps: [Int, 1000]
     }))
   }
 
@@ -169,10 +109,47 @@ export class HistoNdProfile extends ColumnarDataSource {
       this._stale = true
       this.change.emit()
     })
+    for(const property of [this.properties.quantile_algorithm, this.properties.quantile_steps]){
+      this.connect(property.change, () => {
+        this._forget_quantiles()
+        this.change.emit()
+      })
+    }
+  }
+
+  // the names of the selections that are not a condition, of the last calculation
+  not_conditions: string[] = []
+
+  private _is_chosen(menu: string, entries: string[]): boolean {
+    return this.chosen.some(([m, entry]: any[]) => m === menu && entries.includes(entry))
+  }
+
+  // PHASE_5_6 delivery 2 v0.2: whether a selection of this series holds something else than true, false, 1, 0 or a missing
+  // value; its curve is then not drawn, and its name is kept for the cells
+  private _is_refused(series: string): boolean {
+    let refused = false
+    for(const [of_series, column, name, menu, entry] of this.conditions){
+      if(of_series !== series || (menu != null && !this._is_chosen(menu, [entry]))) continue
+      const values = this.source.source.get_column(column) as ArrayLike<any>
+      let ok = true
+      for(let i = 0; ok && i < values.length; i++){
+        const v = values[i]
+        ok = v === 1 || v === 0 || v === true || v === false || v == null || v !== v
+      }
+      if(ok) continue
+      refused = true
+      if(!this.not_conditions.includes(name)) this.not_conditions.push(name)
+    }
+    return refused
   }
 
   update(): void {
+        this.not_conditions = []
         const {source, axis_idx, unbinned, quantiles, sum_range, weights} = this
+        if(this.statistics === "dfdraw" && unbinned){
+          this.update_dfdraw()
+          return
+        }
         // PHASE_5_3 stage 2, focused review C2 (the Architect's decision of 2026-12-06: option a): dfdraw's statistics
         // read the rows of a cell, so they need the unbinned projections; a profile switched to binned by JavaScript
         // stops here, by name, instead of giving a mean of 0 (Python refuses this combination when the page is built)
@@ -186,12 +163,7 @@ export class HistoNdProfile extends ColumnarDataSource {
         const std_column = []
         const entries_column = []
         const isOK_column = []
-        // PHASE_5_3 stage 2 (proposal v0.9, section 4.2): count (rows of the series with a weight not 0), sum_w2 and
-        // sem in both statistics; bin_index_j, the histogram's own bin number along each other axis j
-        const count_column: number[] = []
-        const sum_w2_column: number[] = []
-        const sem_column: number[] = []
-        const dfdraw = this.statistics === "dfdraw"
+        // PHASE_5_3 stage 2 (proposal v0.9, section 4.2): bin_index_j, the histogram's own bin number along each other axis j
         const cumulative_column: number[] = []
         const cdf_column = []
         let quantile_columns:Array<Array<number>> = []
@@ -267,19 +239,13 @@ export class HistoNdProfile extends ColumnarDataSource {
           }
           first_series = false
           const sorted_weights = unbinned && current_weights != null? source.sorted_column_orig(current_weights) : null
-          // PHASE_5_3 stage 2: this series' kind and median rule
-          const series_key = current_weights == null || current_weights === "None" ? "None" : current_weights
-          const kind = dict_get(this.series_kind, series_key) ?? (series_key === "None" ? "unweighted" : "weighted")
-          const qm: any = this.quantile_method
-          const given: string = typeof qm === "string" ? qm : (dict_get(qm, series_key) ?? "subbin")
-          // with dfdraw's statistics the median is exact (review R3: Python refuses "subbin" with dfdraw; a model made
-          // without Python, whose default is "subbin", gets the kind's rule: numpy's "linear" or "inverted_cdf")
-          const rule: string = dfdraw && given === "subbin" ? (kind === "unweighted" ? "linear" : "inverted_cdf") : given
+          const {refused, rule} = this._series(current_weights)
+          if(refused && sorted_weights != null) sorted_weights.fill(0)
 
           let entries_total = 0
           const offset: number = cdf_column.length
 
-          const bin_count = source.histogram(current_weights) as number[]
+          const bin_count = refused ? Array(nbins_total).fill(0) : source.histogram(current_weights) as number[]
   
           for(let x = 0; x < nbins_total; x += stride_high){
             for(let z = 0; z < stride_low; z ++){
@@ -299,11 +265,6 @@ export class HistoNdProfile extends ColumnarDataSource {
                 entries_column.push(NaN)
                 isOK_column.push(false)
                 cumulative_column.push(NaN)
-                if(dfdraw){
-                  count_column.push(NaN)
-                  sum_w2_column.push(NaN)
-                  sem_column.push(NaN)
-                }
                 continue
               }
               let cumulative_histogram = []
@@ -318,8 +279,7 @@ export class HistoNdProfile extends ColumnarDataSource {
                 let mean = 0
 		let std = 0
 		let entries_ = 0
-                // PHASE_5_3 stage 2: with dfdraw's statistics, dfdraw_cell computes the moments from the rows (below)
-                if(unbinned && !dfdraw){
+                if(unbinned){
 		  let old_mean = 0
                   for (let y = 0; y < stride_high; y+= stride_low) {
                     const index_low = x+y+z ? global_cumulative_histogram![x+y+z-1] : 0
@@ -346,8 +306,7 @@ export class HistoNdProfile extends ColumnarDataSource {
                       }
                     }
                   }
-                } else if(!dfdraw)    // review R6: with dfdraw's statistics dfdraw_cell gives the moments
-                {
+                } else {
                   for (let y = 0; y < stride_high; y+= stride_low) {
                     mean += bin_count[x+y+z] * bin_centers[x+y+z]
                   }
@@ -373,19 +332,16 @@ export class HistoNdProfile extends ColumnarDataSource {
                   iq++
                 }
                 if(unbinned && rule !== "subbin"){
-                  if(!dfdraw){
-                    // PHASE_5_2 stage 3: dfdraw's estimator over all the rows of the cell (finite values, weight > 0)
-                    const indices: number[] = []
-                    for (let y = 0; y < stride_high; y += stride_low) {
-                      const index_low = x+y+z ? global_cumulative_histogram![x+y+z-1] : 0
-                      for (let i = index_low; i < global_cumulative_histogram![x+y+z]; i++) indices.push(i)
-                    }
-                    const cell = sorted_with_weights(sorted_entries!, sorted_weights, indices)
-                    for (let i = 0; i < quantiles.length; i++) {
-                      cell_quantiles[i] = cell == null ? NaN : quantile_of_sorted(cell.xs, cell.ws, quantiles[i], rule)
-                    }
+                  // PHASE_5_2 stage 3: dfdraw's estimator over all the rows of the cell (finite values, weight > 0)
+                  const indices: number[] = []
+                  for (let y = 0; y < stride_high; y += stride_low) {
+                    const index_low = x+y+z ? global_cumulative_histogram![x+y+z-1] : 0
+                    for (let i = index_low; i < global_cumulative_histogram![x+y+z]; i++) indices.push(i)
                   }
-                  // with dfdraw's statistics, dfdraw_cell gives the quantiles below
+                  const cell = sorted_with_weights(sorted_entries!, sorted_weights, indices)
+                  for (let i = 0; i < quantiles.length; i++) {
+                    cell_quantiles[i] = cell == null ? NaN : quantile_of_sorted(cell.xs, cell.ws, quantiles[i], rule)
+                  }
                   iq = order.length
                 }
                 for (let j = 0; j < cumulative_histogram.length && iq < order.length; j++) {
@@ -454,26 +410,6 @@ export class HistoNdProfile extends ColumnarDataSource {
                   quantile_columns[iQuantile].push(NaN)
                 }
               }
-              // PHASE_5_3 stage 2: with dfdraw's statistics, the cell's numbers by dfdraw_cell, with the new columns;
-              // the classic statistics give the new columns only when a page reads them (update_classic_extra)
-              const last: number = mean_column.length - 1
-              if(dfdraw && unbinned){
-                const ranges: number[] = []
-                for (let y = 0; y < stride_high; y += stride_low) {
-                  ranges.push(x+y+z ? global_cumulative_histogram![x+y+z-1] : 0, global_cumulative_histogram![x+y+z])
-                }
-                const cell = dfdraw_cell(sorted_entries!, sorted_weights, ranges, kind === "weighted", quantiles, rule)
-                mean_column[last] = cell.mean
-                std_column[last] = cell.std
-                entries_column[last] = cell.entries
-                isOK_column[last] = cell.ok
-                count_column.push(cell.count)
-                sum_w2_column.push(cell.sum_w2)
-                sem_column.push(cell.sem)
-                for (let i = 0; i < quantiles.length; i++) {
-                  quantile_columns[i][quantile_columns[i].length - 1] = cell.quantiles[i]
-                }
-              }
               // XXX: This assumes uniform binning
               const low = edges_left[0]
               const high = edges_right[edges_right.length-1]
@@ -523,16 +459,10 @@ export class HistoNdProfile extends ColumnarDataSource {
         this.data["std"] = std_column
         this.data["entries"] = entries_column
         this.data["isOK"] = isOK_column
-        if(dfdraw){
-          this.data["count"] = count_column
-          this.data["sum_w2"] = sum_w2_column
-          this.data["sem"] = sem_column
-        } else {
-          delete this.data["count"]
-          delete this.data["sum_w2"]
-          delete this.data["sem"]
-        }
-        this._extra_stale = !dfdraw
+        delete this.data["count"]
+        delete this.data["sum_w2"]
+        delete this.data["sem"]
+        this._extra_stale = true
         this.data["cumulative"] = cumulative_column
         this.data["cdf"] = cdf_column
         for (let iQuantile = 0; iQuantile < quantile_columns.length; iQuantile++) {
@@ -556,6 +486,155 @@ export class HistoNdProfile extends ColumnarDataSource {
         }
   }
 
+  // PHASE_5_3 stage 2: the kind and the median rule of one weight series, and whether a selection of it is no condition
+  private _series(current_weights: string | null): {weights: string | null, kind: string, rule: string, refused: boolean} {
+    const weights = current_weights == null || current_weights === "None" ? null : current_weights
+    const key = weights ?? "None"
+    const no_weight = this.unweighted_entries.some(([s, menu, entries]: any[]) => s === key && this._is_chosen(menu, entries))
+    const kind = no_weight ? "unweighted" : dict_get(this.series_kind, key) ?? (weights == null ? "unweighted" : "weighted")
+    const qm: any = this.quantile_method
+    const of_series: string = typeof qm === "string" ? qm : (dict_get(qm, key) ?? "subbin")
+    const given: string = no_weight && of_series === "inverted_cdf" ? "linear" : of_series
+    // with dfdraw's statistics the median is exact (review R3: Python refuses "subbin" with dfdraw; a model made without
+    // Python, whose default is "subbin", gets the kind's rule: numpy's "linear" or "inverted_cdf")
+    const rule = this.statistics === "dfdraw" && given === "subbin" ? (kind === "unweighted" ? "linear" : "inverted_cdf") : given
+    return {weights, kind, rule, refused: this._is_refused(key)}
+  }
+
+  // PHASE_5_6, the memory work: dfdraw's statistics. The numbers per cell come directly from the table's rows and the cells of
+  // the rows, which the histograms of the table share (RowCells.ts, CellStatistics.ts): no row order and no copy of a
+  // column is kept. The columns that most pages never read are calculated when one of them is read: the quantiles
+  // (update_quantiles), and cumulative, cdf and the sums over ranges (update_binned).
+  update_dfdraw(): void {
+    const {source, axis_idx} = this
+    const weights_array = Array.isArray(this.weights) ? this.weights : [this.weights]
+    const first_bins = this._first_bins()
+    const columns: Record<string, any[]> = {}
+    for(const name of ["mean", "std", "sem", "entries", "count", "sum_w2", "isOK"]) columns[name] = []
+    // PHASE_5_6 delivery 2, counts: dfdraw's error of a histogram's bin, the square root of the sum of the squared weights
+    if(axis_idx < 0) for(const name of ["entries_error", "count_error"]) columns[name] = []
+    for(let i = 0; i < source.dim; i++){
+      if(i === axis_idx) continue
+      for(const name of ["bin_bottom_", "bin_center_", "bin_top_", "bin_index_"]){
+        const of_histogram = source.get_column(name + i) as number[]
+        const of_cells = first_bins.map((bin: number) => of_histogram[bin])
+        columns[name + i] = weights_array.flatMap(() => of_cells)
+      }
+    }
+    for(const current_weights of weights_array){
+      const {weights, kind, refused} = this._series(current_weights)
+      const m = cell_moments(this._rows(refused ? null : weights, refused), kind === "weighted")
+      for(const [name, values] of [["mean", m.mean], ["std", m.std], ["sem", m.sem], ["entries", m.entries],
+                                   ["count", m.count], ["sum_w2", m.sum_w2], ["isOK", m.ok]] as [string, ArrayLike<any>][]){
+        // a count of a selection that is no condition is not 0 rows: nothing is drawn
+        for(let c = 0; c < values.length; c++) columns[name].push(axis_idx < 0 && refused ? NaN : values[c])
+      }
+      if(axis_idx < 0) for(let c = 0; c < m.count.length; c++){
+        columns["entries_error"].push(Math.sqrt(m.sum_w2[c]))
+        columns["count_error"].push(Math.sqrt(m.count[c]))
+      }
+    }
+    for(const name of Object.keys(this.data)) delete this.data[name]
+    Object.assign(this.data, columns)
+    this._extra_stale = false
+    this._stale = false
+    this.quantile_step = 0
+  }
+
+  // the histogram's bin number of each cell's first bin along the averaged axis
+  private _first_bins(): number[] {
+    const {source, axis_idx} = this
+    if(axis_idx < 0) return Array.from({length: source.length}, (_v: undefined, bin: number) => bin)
+    const stride_low = source.get_stride(axis_idx)
+    const stride_high = source.get_stride(axis_idx+1)
+    const out: number[] = []
+    for(let x = 0; x < source.length; x += stride_high){
+      for(let z = 0; z < stride_low; z++) out.push(x + z)
+    }
+    return out
+  }
+
+  // what the statistics read; without_rows: a refused series has no rows
+  private _rows(weights: string | null, without_rows: boolean = false): CellRows {
+    const {source, axis_idx} = this
+    const table = source.source
+    const {cells, none, n_cells} = source.row_cells(axis_idx)
+    const [range_min, range_max] = axis_idx < 0 ? [NaN, NaN] : source.axis_range(axis_idx)
+    const of_weights = weights == null ? null : table.get_column(weights)
+    if(weights != null && of_weights == null){
+      throw ReferenceError("Column " + weights + " not found in " + table.name)
+    }
+    return {y: axis_idx < 0 ? null : table.get_column(source.sample_variables[axis_idx]), range_min, range_max, cells, none, n_cells,
+            n_rows: without_rows ? 0 : cells.length, view: source.view, weights: of_weights}
+  }
+
+  // the largest possible difference between a shown quantile and the exact one; 0: exact, or no quantile was read
+  quantile_step: number = 0
+
+  private _forget_quantiles(): void {
+    if(this.statistics !== "dfdraw") return
+    this.quantiles.forEach((_q: number, k: number) => { delete this.data["quantile_"+k] })
+    this.quantile_step = 0
+  }
+
+  update_quantiles(): void {
+    const weights_array = Array.isArray(this.weights) ? this.weights : [this.weights]
+    const count = this.data["count"] as number[]
+    const n_cells = count.length / weights_array.length
+    const out: number[][] = this.quantiles.map(() => [])
+    this.quantile_step = 0
+    weights_array.forEach((current_weights: string | null, i: number) => {
+      const {weights, kind, rule, refused} = this._series(current_weights)
+      const {values, step} = cell_quantiles(this._rows(refused ? null : weights, refused), count.slice(i*n_cells, (i+1)*n_cells),
+                                            kind === "weighted", this.quantiles, rule, this.quantile_algorithm, this.quantile_steps)
+      this.quantile_step = Math.max(this.quantile_step, step)
+      values.forEach((of_level, k) => { for(let c = 0; c < n_cells; c++) out[k].push(of_level[c]) })
+    })
+    out.forEach((column, k) => { this.data["quantile_"+k] = column })
+  }
+
+  // cumulative, cdf and the sums over ranges of Y, from the numbers of the histogram's bins
+  update_binned(): void {
+    const {source, axis_idx, sum_range} = this
+    const weights_array = Array.isArray(this.weights) ? this.weights : [this.weights]
+    const first_bins = this._first_bins()
+    const stride_low = source.get_stride(axis_idx)
+    const stride_high = source.get_stride(axis_idx+1)
+    const [low, high] = source.axis_range(axis_idx)
+    const cumulative: number[] = []
+    const cdf: number[] = []
+    const sums: number[][] = sum_range.map(() => [])
+    const sums_normed: number[][] = sum_range.map(() => [])
+    for(const current_weights of weights_array){
+      const {weights, refused} = this._series(current_weights)
+      const bin_count = refused ? Array(source.length).fill(0) : source.histogram(weights) as number[]
+      const first = cumulative.length
+      let total = 0
+      for(const bin of first_bins){
+        const up_to: number[] = []
+        let entries = 0
+        for(let y = 0; y < stride_high; y += stride_low){
+          entries += bin_count[bin+y]
+          up_to.push(entries)
+        }
+        cumulative.push(total + entries/2)
+        total += entries
+        sum_range.forEach((range: number[], k: number) => {
+          const integral = sum_up_to(up_to, range[1], low, high) - sum_up_to(up_to, range[0], low, high)
+          sums[k].push(integral)
+          sums_normed[k].push(integral/entries)
+        })
+      }
+      for(let i = first; i < cumulative.length; i++) cdf.push(cumulative[i] / total)
+    }
+    this.data["cumulative"] = cumulative
+    this.data["cdf"] = cdf
+    sum_range.forEach((_r: number[], k: number) => {
+      this.data["sum_"+k] = sums[k]
+      this.data["sum_normed_"+k] = sums_normed[k]
+    })
+  }
+
   get_column(key: string){
     if(key == "weights"){
       return this.get_weights_label()
@@ -574,6 +653,13 @@ export class HistoNdProfile extends ColumnarDataSource {
     }
     if(this._extra_stale && (key === "count" || key === "sum_w2" || key === "sem")){
       this.update_classic_extra()
+    }
+    if(this.statistics === "dfdraw" && this.data[key] === undefined){
+      if(/^quantile_\d+$/.test(key) && Number(key.slice(9)) < this.quantiles.length){
+        this.update_quantiles()
+      } else if(/^(cumulative|cdf|sum_(normed_)?\d+)$/.test(key)){
+        this.update_binned()
+      }
     }
     return this.data[key]
   }
@@ -595,7 +681,8 @@ export class HistoNdProfile extends ColumnarDataSource {
     const weights_array = Array.isArray(weights) ? weights : [weights]
     for(const current_weights of weights_array){
       // the rows of a cell are the rows of its bins, binned or unbinned: one pass over the selected rows
-      const [count, w2] = source.histogram_count_w2(current_weights === "None" ? null : current_weights)
+      const [count, w2] = this._is_refused(current_weights ?? "None") ? [Array(nbins_total).fill(0), Array(nbins_total).fill(0)] :
+        source.histogram_count_w2(current_weights === "None" ? null : current_weights)
       for(let x = 0; x < nbins_total; x += stride_high){
         for(let z = 0; z < stride_low; z++){
           let rows = 0
@@ -618,7 +705,7 @@ export class HistoNdProfile extends ColumnarDataSource {
   }
 
   get_weights_label(){
-    const l = this.source.get_length() / this.source.nbins[this.axis_idx]
+    const l = this.source.get_length() / (this.source.nbins[this.axis_idx] ?? 1)
     if(Array.isArray(this.weights)){
       return this.weights.flatMap((w: string | null) => Array(l).fill(w ?? "None"))
     } else if(this.weights != null){
@@ -629,9 +716,9 @@ export class HistoNdProfile extends ColumnarDataSource {
 
   get_length(){
     if(Array.isArray(this.weights)){
-      return this.source.get_length() * this.weights.length / this.source.nbins[this.axis_idx]
+      return this.source.get_length() * this.weights.length / (this.source.nbins[this.axis_idx] ?? 1)
     }
-    return this.source.get_length() / this.source.nbins[this.axis_idx]
+    return this.source.get_length() / (this.source.nbins[this.axis_idx] ?? 1)
   }
 
 }

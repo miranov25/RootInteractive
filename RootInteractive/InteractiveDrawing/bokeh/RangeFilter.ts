@@ -26,6 +26,7 @@ export namespace RangeFilter {
     bins: p.Property<number>
     limits_type: p.Property<string>
     degenerate: p.Property<boolean>
+    single: p.Property<boolean>
   }
 }
 
@@ -53,6 +54,9 @@ export class RangeFilter extends RIFilter {
       bins: [Int, 30],
       limits_type: [String, "auto"],
       degenerate: [Boolean, false],
+      // PHASE_5_6 delivery 2 v0.4 (the Architect: "a safety margin, <= value + rounding"): a column of 32-bit numbers holds
+      // 0.3 as 0.300000012. The limits are rounded in the same way, so that a slider at 0.3 keeps the rows with 0.3
+      single: [Boolean, false],
     }))
   }
 
@@ -266,7 +270,14 @@ export class RangeFilter extends RIFilter {
 
   // the rule of one row, for the current state (6.5)
   private keep_rule(): (x: number) => boolean {
-    const [low, high] = this.range
+    if (this.single) {
+      const keep = this.rule_of(Math.fround(this.range[0]), Math.fround(this.range[1]))
+      return (x) => keep(Math.fround(x))
+    }
+    return this.rule_of(this.range[0], this.range[1])
+  }
+
+  private rule_of(low: number, high: number): (x: number) => boolean {
     const outside = this.outside
     const missing = this.missing
     if (missing === "only") return (x) => (x - x) !== 0

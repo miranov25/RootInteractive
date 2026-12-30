@@ -18,5 +18,6 @@ class RangeFilter(RIFilter):
     bins = Int(30, help="The number of slider positions (with limits_from_data)")
     limits_type = Enum("auto", "minmax", "unique", default="auto",
                        help="The automatic type of the limits taken in the browser (with limits_from_data)")
+    single = Bool(False, help="The column holds 32-bit numbers: the limits are rounded to 32 bits, too")
     degenerate = Bool(False, help="The column has no two distinct finite values (or too wide a span): the editors "
                                   "cannot be moved; set by Python, and by the browser with limits_from_data")

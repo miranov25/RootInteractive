@@ -173,12 +173,43 @@ export class LazyIntersectionFilter extends RIFilter {
     }
   }
 
+  // PHASE_5_6_1 (rule 7 of the snapshots): while many controls are set together, the changes are collected and told once.
+  // Whoever reads the selection in between gets the right one: nothing cached is used after a held change
+  private _held?: boolean
+  private _held_change?: boolean
+
+  hold(): void {
+    this._held = true
+  }
+
+  release(): void {
+    if(!this._held) return
+    this._held = false
+    if(!this._held_change) return
+    this._held_change = false
+    const was_pending = (this.pending_filters ?? 0) > 0 || this._gave_no_rows === true
+    this.update_counts()
+    this._gave_no_rows = (this.pending_filters ?? 0) > 0
+    this.changed_indices = true
+    this.changed_booleans = true
+    if(this._changed_values || this._changed_while_held || was_pending || (this.pending_filters ?? 0) > 0) this.change.emit()
+    this._changed_while_held = false
+  }
+
+  // a read while held has counted some of the changes already
+  private _changed_while_held?: boolean
+
   change_source(){
     for(let i=0; i < this.filters.length; i++){
       this.changed.add(i)
     }
     this.changed_indices = true
     this.changed_booleans = true
+    if(this._held){
+      this._held_change = true
+      this._changed_while_held = true          // whatever the filters say, the table is another one
+      return
+    }
     this.change.emit()
   }
 
@@ -193,12 +224,24 @@ export class LazyIntersectionFilter extends RIFilter {
     this.counted_rows = n
   }
 
+  // PHASE_5_6 group B (the PHASE_5_4 follow-up N1, found by Claude3.RI with his draft fix): the last selection given
+  // out had no rows because a filter was pending. A read in between (the statistics refresh) may count the recovered
+  // filter before the filter announces its change; the change must still be passed on, or the figures stay empty
+  private _gave_no_rows?: boolean
+
   change_filter(i: number){
     // Until we add dependency trees, just eagerly compute the values, if all equal don't emit change
     this.connect_sources()
     this.changed.add(i)
-    const was_pending = (this.pending_filters ?? 0) > 0
+    if(this._held){
+      this._held_change = true
+      this.changed_indices = true
+      this.changed_booleans = true
+      return
+    }
+    const was_pending = (this.pending_filters ?? 0) > 0 || this._gave_no_rows === true
     this.update_counts()
+    this._gave_no_rows = (this.pending_filters ?? 0) > 0
     // iteration 4: a filter that becomes pending, or stops being pending, changes the selection (no rows while pending)
     // even when no count changed
     if(!this._changed_values && !was_pending && !((this.pending_filters ?? 0) > 0)){
@@ -278,6 +321,7 @@ export class LazyIntersectionFilter extends RIFilter {
     this.pending_indices = pending
     // counts made again for a new length: the selection changed, whatever the filters say
     this._changed_values ||= rebuilt
+    if(this._held && this._changed_values) this._changed_while_held = true
   }
 
   public v_compute(): boolean[]{
@@ -316,6 +360,7 @@ export class LazyIntersectionFilter extends RIFilter {
     // filters' later changes into a selection that never existed. RIStatistics marks the table as not available, so
     // this is told apart from a valid empty selection
     if(this.pending_indices.length > 0){
+      this._gave_no_rows = true
       new_vector.fill(false)
     }
     this.cached_vector = new_vector

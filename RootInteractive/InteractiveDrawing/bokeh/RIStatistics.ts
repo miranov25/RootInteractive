@@ -305,7 +305,25 @@ export class RIStatistics extends Model {
   }
 
   // once per burst of changes, after every listener of the change (the intersection's own) has run
+  // PHASE_5_6_1 (rule 7 of the snapshots): while many controls are set together, the numbers wait for the last one
+  private _ri_held?: boolean
+  private _ri_waiting?: boolean
+
+  hold(): void {
+    this._ri_held = true
+  }
+
+  release(): void {
+    this._ri_held = false
+    if (this._ri_waiting) this.schedule()
+    this._ri_waiting = false
+  }
+
   schedule(): void {
+    if (this._ri_held) {
+      this._ri_waiting = true
+      return
+    }
     if (this._ri_pending) return
     this._ri_pending = true
     Promise.resolve().then(() => {

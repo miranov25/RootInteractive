@@ -236,8 +236,6 @@ def _c5(change):
 
 
 C5_REFUSED = {
-    "no facet_by": ("no facet_by", ("facet_by", "missing")),
-    "no group_by": ("no group_by", ("group_by", "missing")),
     "a heat map": ({"visualization_type": "heatmap"}, ("visualization_type", "heatmap")),
     "a transform of Y": ({"y_transform": "y*2"}, ("y_transform",)),
     "error bars": ({"errY": "sem"}, ("errY",)),
@@ -247,8 +245,8 @@ C5_REFUSED = {
 @UNIT
 @pytest.mark.parametrize("case", list(C5_REFUSED))
 def test_c5_what_the_grid_does_not_draw_is_refused_by_name(case):
-    """C5: a grid needs facet_by and group_by (a group-only entry failed with an IndexError; a facet-only one drew
-    one group); another drawing type, a transform and error bars were silently ignored."""
+    """C5: another drawing type, a transform and error bars were silently ignored. (Until PHASE_5_6 group C a grid also
+    needed both facet_by and group_by; now one may be left out, see test_headless_facet_grid_native_layout.py, s1.)"""
     change, words = C5_REFUSED[case]
     err = F.build_error(_table(2000), _c5(change))
     known_defect(not _refused(err, *words), f"{case}: not refused by name: {err} [C5]")

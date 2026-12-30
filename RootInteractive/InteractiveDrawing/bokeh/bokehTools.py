@@ -8,17 +8,19 @@ from bokeh.models.widgets.markups import Div
 from bokeh.models.plots import Plot
 from bokeh.transform import factor_mark, factor_cmap
 from RootInteractive.InteractiveDrawing.bokeh.ConcatenatedString import ConcatenatedString
-from RootInteractive.InteractiveDrawing.bokeh.compileVarName import getOrMakeColumns
+from RootInteractive.InteractiveDrawing.bokeh.compileVarName import evaluateRows, getOrMakeColumns, math_functions
 from RootInteractive.Tools.pandaTools import initMetadata
 from bokeh.models.layouts import TabPanel, GridBox
 from bokeh.models import Legend
 from bokeh.layouts import row, column, gridplot
 import logging
+import os.path
 from IPython import get_ipython
 from bokeh.models.widgets import Select, Slider, RangeSlider, MultiSelect, TableColumn, TextAreaInput, Toggle, Spinner, Dropdown
-from bokeh.models import CustomJS, ColumnDataSource, InlineStyleSheet, CategoricalColorMapper
+from bokeh.models import CustomJS, ColumnDataSource, DataRange1d, InlineStyleSheet, CategoricalColorMapper
 from RootInteractive.InteractiveDrawing.bokeh.bokehVisJS3DGraph import BokehVisJSGraph3D
 from RootInteractive.InteractiveDrawing.bokeh.HistogramCDS import HistogramCDS
+from RootInteractive.InteractiveDrawing.bokeh.MarkerTeeHead import MarkerTeeHead
 from RootInteractive.InteractiveDrawing.bokeh.HistoNdCDS import HistoNdCDS
 from RootInteractive.Tools.compressArray import checkSafeIntegers, compressCDSPipe, removeInt64
 from RootInteractive.InteractiveDrawing.bokeh.CDSCompress import CDSCompress
@@ -38,7 +40,19 @@ from RootInteractive.InteractiveDrawing.bokeh.ColumnFilter import ColumnFilter
 from RootInteractive.InteractiveDrawing.bokeh.BandPolygons import BandPolygons
 from RootInteractive.InteractiveDrawing.bokeh.HistogramQuantiles import HistogramQuantiles
 from RootInteractive.InteractiveDrawing.bokeh.LegendRows import LegendRows
+from RootInteractive.InteractiveDrawing.bokeh.KeptDataRange1d import KeptDataRange1d
+from RootInteractive.InteractiveDrawing.bokeh.RowsColorMapper import RowsColorMapper
+from RootInteractive.InteractiveDrawing.bokeh.HistogramOutline import HistogramOutline
+from RootInteractive.InteractiveDrawing.bokeh.styleTable import (AXES_TITLESIZE, LAYOUT_KEYS, MANY_GROUPS, NOT_GIVEN,
+                                                                   bokehMarker, checkLayoutValue, checkStyle, fontSize,
+                                                                   groupColors, lineDash, paletteColors, ptToPx,
+                                                                   styleValue)  # PHASE_5_6
+from RootInteractive.InteractiveDrawing.bokeh.GridDescription import GridDescription  # PHASE_5_6 group C
+from RootInteractive.InteractiveDrawing.bokeh.GridLabels import GridLabels
+from RootInteractive.InteractiveDrawing.bokeh.FitGrid import FitGrid
+from RootInteractive.InteractiveDrawing.bokeh.PageFit import PageFit
 from RootInteractive.InteractiveDrawing.bokeh.QuantileCurveLabels import QuantileCurveLabels
+from RootInteractive.InteractiveDrawing.bokeh.PageStates import registerControl  # PHASE_5_6_1: the snapshots
 from bokeh.models import LabelSet
 from RootInteractive.InteractiveDrawing.bokeh.LazyIntersectionFilter import LazyIntersectionFilter
 from RootInteractive.InteractiveDrawing.bokeh.ClientLinearFitter import ClientLinearFitter
@@ -49,7 +63,12 @@ import numpy as np
 import pandas as pd
 import re
 import math
+import numbers
 import ast
+import io
+import itertools
+import tokenize
+import bokeh.colors.named
 from RootInteractive.InteractiveDrawing.bokeh.compileVarName import ColumnEvaluator
 from bokeh.palettes import all_palettes
 from RootInteractive.InteractiveDrawing.bokeh.palette import kBird256
@@ -196,6 +215,95 @@ def processBokehLayoutArray(widgetLayoutDesc, widgetArray: list, widgetDict: dic
     """
     return processBokehLayoutArrayRenderers(widgetLayoutDesc, widgetArray, widgetDict, isHorizontal, options)[0]
 
+MAX_LIST_LINES = 12
+PAGE_FIT_KEYS = ("scroll", "min_plot_height", "max_plot_height")
+
+
+def pageFit(options):
+    """PHASE_5_6 group C, the page layout (the Architect's decisions of 2026-12-24): the figures and the controls on one
+    screen. The page asks for it with page_layout="window", or with a dictionary of PAGE_FIT_KEYS; without it the page is
+    laid out as before.
+    - The figures get the height that the window leaves above the controls; the plots become lower, down to
+      min_plot_height (40 px).
+    - scroll "auto" (the default): a tab of figures that still does not fit scrolls, each tab for itself; "never": its
+      plots become lower still. The controls never scroll.
+    - max_plot_height: the plots of a grid are not higher (333 px); the figure of an ordinary entry never becomes higher
+      than its own height.
+    The last dictionary of a tab's description (where plot_height stands) may give the same keys for this tab; then
+    comes page_layout, then the page's style (page.scroll, ...), then the default.
+    Returns None without page_layout, else the values of each tab of figures (one tab for a page without tabs)."""
+    asked, layout = options.get("page_layout"), options.get("layout")
+    tabs = layout if isinstance(layout, dict) and "facetGrid" not in layout else {None: layout}
+    own = {}
+    for title, desc in tabs.items():
+        last = desc[-1] if isinstance(desc, list) and desc else desc
+        last = last if isinstance(last, dict) else {}
+        own[title] = {k: last[k] for k in PAGE_FIT_KEYS if last.get(k) is not None}
+        if own[title] and asked is None:
+            raise ValueError(f"layout: {list(own[title])} are used only with the page option page_layout='window'")
+    if asked is None:
+        return None
+    given = {} if isinstance(asked, str) and asked == "window" else asked
+    if not isinstance(given, dict) or any(k not in PAGE_FIT_KEYS for k in given):
+        raise ValueError(f"page_layout must be 'window' or a dictionary with the keys {list(PAGE_FIT_KEYS)}; got {asked!r}")
+    style = options.get("style") or {}
+    out = []
+    for title, desc in own.items():
+        where = "page_layout" if title is None else f"layout, tab {title!r}"
+        values = {}
+        for k in PAGE_FIT_KEYS:
+            source, name = (desc, where) if k in desc else (given, "page_layout") if given.get(k) is not None else (None, "")
+            values[k] = checkLayoutValue(f"{name} {k}", k, source[k]) if source is not None else \
+                checkLayoutValue(f"page.{k}", k, styleValue(f"page.{k}", NOT_GIVEN, style))
+        if values["min_plot_height"] > values["max_plot_height"]:
+            raise ValueError(f"{where}: min_plot_height {values['min_plot_height']!r} is larger than max_plot_height "
+                             f"{values['max_plot_height']!r}")
+        out.append(values)
+    return out
+
+
+def _fitLayout(desc):
+    """The description of the figures' layout with "fit" in every facet grid (a copy)."""
+    if isinstance(desc, dict) and "facetGrid" in desc:
+        return {**desc, "facetGrid": {**desc["facetGrid"], "fit": True}} if isinstance(desc["facetGrid"], dict) else desc
+    if isinstance(desc, dict):
+        return {k: _fitLayout(v) if isinstance(v, (dict, list)) else v for k, v in desc.items()}
+    if isinstance(desc, list):
+        return [_fitLayout(v) if isinstance(v, (dict, list)) else v for v in desc]
+    return desc
+
+
+def fitPage(figures, controls, tabs):
+    """The page of the figures' layout `figures` above the controls, fitted to the window (PageFit). Every figure keeps
+    its width and gets its height from the page: the mode that couples the two ("scale_width") is replaced."""
+    from bokeh.models import LayoutDOM
+    for model in figures.references():
+        if isinstance(model, LayoutDOM) and model.sizing_mode in ("scale_width", "scale_both"):
+            model.sizing_mode = "stretch_width"
+    panels = [(p.title, p.child) for p in figures.tabs] if isinstance(figures, LazyTabs) else [(None, figures)]
+    for (title, panel), values in zip(panels, tabs):
+        for grid in (m for m in panel.references() if isinstance(m, FitGrid) and m.max_plot_height is not None):
+            if grid.max_plot_height < values["min_plot_height"]:       # v0.2: it was settled without a message
+                logging.warning(
+                    f"page_layout: the plot_height of the grid{'' if title is None else f' in the tab {title!r}'} allows "
+                    f"plots of {grid.max_plot_height:g} px, min_plot_height asks for {values['min_plot_height']:g} px; "
+                    f"the plots get {values['min_plot_height']:g} px")
+    return PageFit(children=[figures] + ([controls] if controls is not None else []), tabs=tabs,
+                   sizing_mode="stretch_width", name="ri_page")
+
+
+def _tablesOfTab(plots):
+    """The tables that LazyTabs watches: a plot of a closed tab calculates nothing."""
+    out = []
+    for renderer in (r for p in plots for r in p.renderers):
+        table = renderer.data_source
+        if isinstance(table, HistogramOutline):              # the bins from which a histogram's line is made
+            table = table.source
+        if isinstance(table, DownsamplerCDS):
+            out.append(table)
+    return out
+
+
 def processBokehLayoutArrayRenderers(widgetLayoutDesc, widgetArray: list, widgetDict: dict={}, isHorizontal: bool=False, options: dict=None):
     if options is None:
         options = {
@@ -207,7 +315,7 @@ def processBokehLayoutArrayRenderers(widgetLayoutDesc, widgetArray: list, widget
     if isinstance(widgetLayoutDesc, dict) and "facetGrid" in widgetLayoutDesc:
         # PHASE_5_2 stage 5 (FR-RI-5): a facet grid with its titles, headings, one legend and a footer
         grid, cells = buildFacetGrid(widgetLayoutDesc, widgetArray, widgetDict)
-        return grid, [i.data_source for f in cells for i in f.renderers if isinstance(i.data_source, DownsamplerCDS)]
+        return grid, _tablesOfTab(cells)
     if isinstance(widgetLayoutDesc, dict):
         tabsModel = LazyTabs(sizing_mode=options.get("sizing_mode", "scale_width"))
         tabs = []
@@ -269,14 +377,13 @@ def processBokehLayoutArrayRenderers(widgetLayoutDesc, widgetArray: list, widget
             figure.legend.visible = optionLocal["legend_visible"]
         if "plot_width" in optionLocal:
             figure.width = optionLocal["plot_width"] // nRows
-        if "plot_height" in optionLocal:
+        if "plot_height" in optionLocal and not isinstance(figure, FitGrid):
             figure.height = optionLocal["plot_height"]
         if isinstance(figure, Plot):
-            renderers += [i.data_source for i in figure.renderers if isinstance(i.data_source, DownsamplerCDS)]
+            renderers += _tablesOfTab([figure])
         elif isinstance(figure, GridBox):
             # PHASE_5_3 stage 2: a facet grid drawn from one histogram takes the place of its figure entry
-            renderers += [i.data_source for c in figure.children if isinstance(c[0], Plot) for i in c[0].renderers
-                          if isinstance(i.data_source, DownsamplerCDS)]
+            renderers += _tablesOfTab([c[0] for c in figure.children if isinstance(c[0], Plot)])
 
     if isHorizontal:
         return row(widgetRows, sizing_mode=options['sizing_mode']), renderers
@@ -285,7 +392,13 @@ def processBokehLayoutArrayRenderers(widgetLayoutDesc, widgetArray: list, widget
 
 FACET_GRID_KEYS = ("cells", "title", "xTitle", "yTitle", "columnHeadings", "rowHeadings", "cellTitles", "legend",
                    "commonX", "commonY", "footer", "plot_height", "sizing_mode", "min_border_left", "min_border_bottom",
-                   "cellTexts")
+                   "cellTexts",
+                   # PHASE_5_6 group C: one axis label in each cell; no empty bands where a cell shows no numbers
+                   "cellXTitle", "cellYTitle", "compact",
+                   # a GridDescription above the cells instead of the title and the legend strip
+                   "description",
+                   # the page layout: dfdraw's distances and margins, and the plots' height from the window
+                   "subplot_spacing", "figure_margins", "fit")
 
 
 def _facetText(text, vertical=False, size="10pt", bold=False, align="center"):
@@ -553,6 +666,125 @@ def _cellText(fig, text):
     return label
 
 
+LEGEND_STANDOFF = 5              # px between the heading and the entries of a legend inside a cell (FitGrid.ts has it too)
+
+
+def _insideRows(n, options):
+    """The columns and rows of a legend of n entries inside a cell."""
+    ncol = min(options["ncol"], n) if options["ncol"] is not None else \
+        1 if options["max_rows"] is None else math.ceil(n / options["max_rows"])
+    return ncol, math.ceil(n / ncol)
+
+
+def _legendInside(fig, legend, options, plot_height):
+    """PHASE_5_6 group C: a legend inside a cell by dfdraw's rule for legends inside (specification v0.8, section 2): one
+    column first, more only when there are more entries than max_rows (or ncol, when given); not higher than
+    max_height_fraction of the plot area, its heading included, else the font gets smaller, 1 pt at a time down to
+    min_fontsize, the heading's by the same factor; there it stays complete and inside, with a Python warning. Only on a page
+    fitted to the window (page_layout) FitGrid calculates it again, with the width of the plots too, and one legend stands
+    above the cells where it does not fit."""
+    ncol, rows = _insideRows(len(legend.items), options)
+    n = len(legend.items)
+    title = None if options["title"] is NOT_GIVEN else options["title"]
+
+    def heading(pt):
+        own = options["title_fontsize"]
+        return pt if own is None else max(min(options["min_fontsize"], own), own * pt / options["fontsize"])
+
+    # the heights in lines of the font: a text of n lines has n lines and n - 1 gaps of 0.2 lines (Bokeh's line height);
+    # Bokeh places the names column by column, and a row is as high as its highest name
+    def lines(text):
+        n = len(text.split("\n"))
+        return n + 0.2 * (n - 1)
+    names = [lines(str(item.label.value)) for item in legend.items]
+    entries = sum(max(names[r::rows]) for r in range(rows))
+
+    def height(pt):
+        return entries * 1.25 * ptToPx(pt) + (0 if title is None else
+                                              lines(title) * 1.25 * ptToPx(heading(pt)) + LEGEND_STANDOFF)
+    room = math.inf if options["max_height_fraction"] is None else \
+        options["max_height_fraction"] * max(40, plot_height - CELL_TODAY)
+    low = min(options["fontsize"], options["min_fontsize"])
+    size = options["fontsize"]
+    while size > low and height(size) > room:
+        size = max(low, size - 1)
+    if height(size) > room:
+        logging.warning(f"facet_by / group_by: the legend inside the cells ({n} entries) is higher than "
+                        f"{options['max_height_fraction']:g} of the plot at {size:g} pt; legend='shared' puts it above")
+    px = ptToPx(size)
+    legend.update(label_text_font_size=fontSize(size), ncols=ncol, nrows="auto", location=options["location"],
+                  label_height=round(1.25 * px), glyph_height=round(1.25 * px), glyph_width=round(2 * px),
+                  label_standoff=round(px / 2), spacing=0, padding=3, margin=5, background_fill_alpha=0.7,
+                  border_line_color=None)
+    if title is not None:
+        legend.update(title=title, title_text_font_size=fontSize(heading(size)), title_standoff=LEGEND_STANDOFF)
+    fig.add_layout(legend)
+
+
+def _noDataText(fig, sources, y_names, profiles=(), curves=(), counts=False):
+    """PHASE_5_6 group C (the Architect's decision of 2026-12-23): a cell that a cut empties stays in its place and says
+    "(no data)", as dfdraw does. The text is shown while none of the cell's curves has a point; it is checked when their
+    rows change and when the cell gets its size. y_names: the Y column of each source.
+    Delivery 2 v0.2: where the browser finds a selection that is not a condition (profiles), its curve is not drawn, and
+    every cell names the selection.
+    The review of Claude20.RI: only the shown curves count (curves: one renderer for each source); all, if none is shown.
+    counts: y_names are the numbers of rows; a bin without rows has the count 0, which is no point. (Not the heights: they are
+    0 also where the weights of a bin's rows cancel.)"""
+    from bokeh.models import CustomJS
+    label = _cellText(fig, "(no data)")
+    label.visible = False
+    check = CustomJS(args={"label": label, "sources": sources, "columns": y_names, "profiles": list(profiles),
+                           "curves": list(curves), "counts": counts}, code="""
+        // whether any curve of the cell has a point: the first finite Y ends the search
+        let empty = true
+        const all = curves.every(c => !c.visible)
+        for (const [i, s] of sources.entries()) {
+            if (!all && !curves[i].visible) continue
+            for (const v of (s.get_column(columns[i]) ?? [])) if (Number.isFinite(v) && !(counts && v === 0)) { empty = false; break }
+            if (!empty) break
+        }
+        const wrong = []
+        for (const p of profiles) { p.get_column("mean"); wrong.push(...p.not_conditions.filter(n => !wrong.includes(n))) }
+        if (profiles.length > 0) {
+            const text = wrong.length > 0 ? ["not drawn, not a condition:", ...wrong].join("\\n") : "(no data)"
+            if (label.text !== text) {
+                label.text = text
+                label.background_fill_color = wrong.length > 0 ? "white" : null
+            }
+        }
+        const visible = empty || wrong.length > 0
+        if (label.visible !== visible) label.visible = visible
+    """)
+    for s in sources:
+        s.js_on_change("change", check)
+    for c in curves:
+        c.js_on_change("visible", check)
+    fig.js_on_change("inner_width", check)
+
+
+def _countedText(fig, sources, columns, profiles):
+    """PHASE_5_6, the memory work: the first cell of a grid says it when its quantiles are counted in steps, with the largest
+    possible difference to the exact number, for example "counted, exact to 0.0025". The text goes when they are exact."""
+    from bokeh.models import CustomJS, Label
+    label = Label(x=4, y=4, x_units="screen", y_units="screen", text="", text_color="gray", text_font_size="8pt",
+                  text_baseline="bottom", visible=False, name="facet_counted_text")
+    fig.add_layout(label)
+    check = CustomJS(args={"label": label, "sources": list(sources), "columns": columns, "profiles": profiles}, code="""
+        for (const [i, s] of sources.entries()) s.get_column(columns[i])
+        const roundedUp = (v) => {          // to 2 digits, never less than v (the review of GPT43.RI)
+            const digits = 1 - Math.floor(Math.log10(v)), near = Number(v.toPrecision(2))
+            return near >= v * (1 - 1e-12) ? near : Number((near + 10 ** -digits).toPrecision(2))
+        }
+        const step = Math.max(...profiles.map(p => p.quantile_step ?? 0))
+        const text = step > 0 ? `counted, exact to ${roundedUp(step)}` : ""
+        if (label.text !== text) label.text = text
+        if (label.visible !== (step > 0)) label.visible = step > 0
+    """)
+    for s in sources:
+        s.js_on_change("change", check)
+    fig.js_on_change("inner_width", check)
+
+
 def _replaceRange(fig, old, new):
     """Stage 7: a cell's range shared with the grid. The models of the cell that read its range (stage 4's quantile
     lines, stage 7's curve labels: the shown range decides what they draw) read the shared one too; else they would
@@ -569,6 +801,137 @@ def _replaceRange(fig, old, new):
         fig.y_range = new
 
 
+def _hideTickLabels(axes):
+    """The numbers of an inner cell's axis are not drawn. PHASE_5_6 group C: on a logarithmic axis Bokeh 3.3 writes
+    powers of ten with an exponent, and with a font size of 0 it cannot place them ("invalid bbox"): the page stayed
+    blank. There the labels are empty texts instead."""
+    from bokeh.models import CustomJSTickFormatter, LogAxis
+    for axis in axes:
+        if isinstance(axis, LogAxis):
+            axis.formatter = CustomJSTickFormatter(code="return ''")
+        else:
+            axis.major_label_text_font_size = "0px"
+
+
+# the room of a cell around its plot area, in CSS pixels (Bokeh's fonts of 11 and 13 px): a heading; X numbers and Y
+# numbers (min_border_left, 60 by default); the axis titles of the cell; the outer edge of the grid; between two plots
+CELL_HEADING, CELL_X_NUMBERS, CELL_AXIS_TITLE, CELL_EDGE, CELL_GAP = 27, 28, 23, 8, 4
+GRID_AXIS_LABEL = 29     # one X label under the grid (11 pt, with Bokeh's margin)
+CELL_TODAY = 67          # the room of a cell of the older grid: a heading (27) and min_border_bottom (40)
+GRID_TOOLBAR = 30        # the toolbar of the grid
+ROW_HEADING_FONT = 12    # the font of a horizontal row heading in px
+
+
+def _rowHeadings(texts):
+    """The headings of the rows, horizontal, in at most two lines ("f [0, 1)": the variable, then its bin), so that they
+    fit beside low plots. Returns the text panels and their width in px (estimated: 0.58 of the font per letter)."""
+    import html
+    panels, longest = [], 0
+    for text in texts:
+        name, _, rest = str(text).partition(" ")
+        lines = [name, rest] if rest else [name]
+        longest = max(longest, *(len(line) for line in lines))
+        panels.append("<br>".join(html.escape(line) for line in lines))
+    width = min(170, math.ceil(0.58 * ROW_HEADING_FONT * longest) + 8)
+    return [Div(text=t, margin=0, sizing_mode="stretch_width", align="center", disable_math=False,
+                styles={"font-size": f"{ROW_HEADING_FONT}px", "line-height": "1.15", "text-align": "center",
+                        "overflow-wrap": "anywhere"}) for t in panels], width
+
+
+def _gridToolbar(figures):
+    """One toolbar for the whole grid, as Bokeh's gridplot makes it, instead of one in every cell (30 px each)."""
+    from bokeh.layouts import group_tools
+    from bokeh.models import Toolbar
+    tools = [t for f in figures for t in f.toolbar.tools]
+    logo = figures[0].toolbar.logo
+    for f in figures:
+        f.toolbar_location = None
+    return Toolbar(tools=group_tools(tools), logo=logo) if tools else None
+
+
+def _compactCells(figures, numbers, d, heading_width, tools_width):
+    """PHASE_5_6 group C (dfdraw's rule "space only for what is present"): the borders and the heights of the cells and
+    the widths of their columns, so that a cell keeps room only for what it shows and all plot areas have the same
+    size. Within a row all cells have the room of the fullest one, within a column too.
+    - Two plots with nothing written between them are CELL_GAP px apart, and draw no ticks there; a cell's numbers that
+      would touch each other or reach into the neighbour cell are left out (GridLabels).
+    - subplot_spacing [w, h], as in dfdraw: the distance of two plots as a part of a plot's width and height; the room
+      that the texts need is always kept.
+    - figure_margins [left, right, top, bottom], as in dfdraw: where the plots begin and end, as parts of the grid's
+      width and height; again the texts keep their room.
+    Returns the tracks of the columns and of the rows as CSS lengths, the track of each column and of each row of cells
+    (a given distance or margin is an empty track of its own), the borders above and below the plots of each row, and the
+    numbers behind the widths of the columns (FitGrid calculates the width of a plot from them)."""
+    left_numbers = d.get("min_border_left", 60)
+    frame = max(40, (d.get("plot_height") or 200) - CELL_TODAY)
+    spacing, margins = d.get("subplot_spacing"), d.get("figure_margins")
+    half = 0 if spacing is not None else CELL_GAP / 2
+    nrows, ncols = len(figures), max(len(r) for r in figures)
+    left, right = [half] * ncols, [half] * (ncols - 1) + [CELL_EDGE]
+    borders = []
+    for i, r in enumerate(figures):
+        top = CELL_HEADING if any(f.title.text.strip() for f in r) else CELL_EDGE if i == 0 else half
+        bottom = (CELL_X_NUMBERS if any(numbers[(i, j)][0] for j in range(len(r))) else half) \
+            + (CELL_AXIS_TITLE if d.get("cellXTitle") else 0)
+        borders.append([top, bottom])
+        for j, f in enumerate(r):
+            left[j] = max(left[j], (left_numbers if numbers[(i, j)][1] else CELL_EDGE if j == 0 else half)
+                          + (CELL_AXIS_TITLE if d.get("cellYTitle") else 0))
+    if spacing is not None and ncols > 1:
+        left[1:] = [max(left[1:])] * (ncols - 1)                 # one distance between all columns
+    for i, r in enumerate(figures):
+        for j, f in enumerate(r):
+            f.min_border_top, f.min_border_bottom = map(math.ceil, borders[i])
+            f.min_border_left, f.min_border_right = math.ceil(left[j]), math.ceil(right[j])
+            f.height = frame + f.min_border_top + f.min_border_bottom
+            f.title.visible = bool(f.title.text.strip())
+            for vertical, axes in enumerate((f.xaxis, f.yaxis)):
+                for axis in axes:
+                    axis.minor_tick_line_color = None                # as matplotlib; low plots would be full of them
+                    if numbers[(i, j)][vertical]:
+                        axis.major_label_policy = GridLabels(plot=f, vertical=bool(vertical))
+                    else:                                        # no ticks into the narrow gap
+                        axis.update(major_tick_out=0, minor_tick_out=0, major_tick_line_color=None,
+                                    major_label_text_color=None)
+    # the columns: lead (the Y title and the row headings), an optional margin, the cells, an optional margin, the tools
+    lead = (30 if d.get("yTitle") else 0) + heading_width
+    room = f"100% - {lead + sum(left) + sum(right) + tools_width:g}px"
+    before = after = "0px"
+    if margins is not None:
+        before = f"calc(max(0px, {margins[0]:g} * 100% - {lead + left[0]:g}px))"
+        after = f"calc(max(0px, {1 - margins[1]:g} * 100% - {right[-1] + tools_width:g}px))"
+        room += f" - {before} - {after}"
+    width, between = f"({room}) / {ncols}", "0px"
+    if spacing is not None and ncols > 1:
+        b, w = right[0] + left[1], spacing[0]
+        width = f"min(({room}) / {ncols}, ({room} + {(ncols - 1) * b:g}px) / {ncols + (ncols - 1) * w:g})"
+        between = f"calc(max(0px, {w:g} * {width} - {b:g}px))"
+    cols, col_of = [before] if margins is not None else [], []
+    for j in range(ncols):
+        if j and spacing is not None:
+            cols.append(between)
+        col_of.append(len(cols))
+        cols.append(f"calc({width} + {left[j] + right[j]:g}px)")
+    if margins is not None:
+        cols.append(after)
+    # the rows: --ri-plot is the height of a plot, set by the page (PageFit), else the grid's own
+    borders = [[math.ceil(top), math.ceil(bottom)] for top, bottom in borders]
+    plot = f"var(--ri-plot, {frame:g}px)"
+    rows, row_of = ["var(--ri-above, 0px)"] if margins is not None else [], []
+    for i, (top, bottom) in enumerate(borders):
+        if i and spacing is not None:
+            rows.append(f"calc(max(0px, {spacing[1]:g} * {plot} - {borders[i - 1][1] + top:g}px))")
+        row_of.append(len(rows))
+        rows.append(f"calc({plot} + {top + bottom}px)")
+    if margins is not None:
+        rows.append("var(--ri-below, 0px)")
+    between = max((right[j] + left[j + 1] for j in range(ncols - 1)), default=0) if spacing is not None else \
+        (sum(left[1:]) + sum(right[:-1])) / max(1, ncols - 1)
+    return cols, rows, col_of, row_of, borders, {
+        "n": ncols, "left": lead + left[0], "right": right[-1] + tools_width, "between": between,
+        "spacing": None if spacing is None else spacing[0], "margins": None if margins is None else list(margins[:2])}
+
+
 def buildFacetGrid(description, widgetArray, widgetDict):
     """PHASE_5_2 stage 5 (FR-RI-5): figures in a grid, as dfdraw draws a facet grid (its default page):
     - a title over the whole grid ("title", lines split at "\\n");
@@ -577,7 +940,16 @@ def buildFacetGrid(description, widgetArray, widgetDict):
     - column headings over the top row ("columnHeadings"), row headings left of each row ("rowHeadings", vertical), or
       a title per cell ("cellTitles"); otherwise the cells have no title;
     - one X title under the grid and one Y title left of it, vertical ("xTitle", "yTitle"); the cells show none;
-    - the same ranges in every cell ("commonX", "commonY", both on by default); tick labels only on the outer cells;
+    - the same ranges in every cell ("commonX", "commonY", both True by default). PHASE_5_6 group C, dfdraw's common
+      rule (specification v0.8, section 3b): "row" or "col" give one range to each row or column, False to each cell.
+      The numbers of an axis are left out only where a neighbour with the same range shows them: Y numbers stand at the
+      first cell of a row with one Y range, X numbers at the lowest cell of a column with one X range (also when the
+      last row is not complete), else at every cell (the compiler's request PH3-7);
+    - "cellXTitle", "cellYTitle": an axis title in every cell instead of one for the grid;
+    - "compact": a cell keeps room only for what it shows (numbers, a heading, its own axis titles); all plot areas have
+      the same size, that of a cell of plot_height with a heading and numbers;
+    - the page layout (PHASE_5_6 group C): "subplot_spacing" and "figure_margins" as in dfdraw (see _compactCells); "fit":
+      the page gives the plots their height (FitGrid; pageFit); both build the grid "compact";
     - an optional footer under the grid ("footer": a text or a list of lines, e.g. the meaning of each variable);
     - stage 11 (request PH3-5): a text inside a cell ("cellTexts", rows of texts in the shape of "cells"; None or ""
       for none), e.g. "(no data)" where a facet value has no rows, as dfdraw writes it. It is given, not computed from
@@ -597,6 +969,11 @@ def buildFacetGrid(description, widgetArray, widgetDict):
     if not isinstance(cells, list) or not cells or not all(isinstance(r, list) and r for r in cells):
         raise ValueError(f"facetGrid: cells must be a list of rows of figure indices; got {cells!r}")
     nrows, ncols = len(cells), max(len(r) for r in cells)
+    for key in ("subplot_spacing", "figure_margins"):
+        checkLayoutValue(f"facetGrid: {key}", key, d.get(key))
+    fit = bool(d.get("fit"))
+    if (fit or d.get("subplot_spacing") is not None or d.get("figure_margins") is not None) and not d.get("compact"):
+        d = {**d, "compact": True}
     figures = []
     for r in cells:
         row_figures = []
@@ -629,26 +1006,34 @@ def buildFacetGrid(description, widgetArray, widgetDict):
         raise ValueError(f"facetGrid: unknown legend {legend_mode!r}; the accepted values are 'top', 'none'")
     sizing_mode = d.get("sizing_mode", "stretch_width")
     flat = [f for r in figures for f in r]
-    first = flat[0]
-    for f in flat:
-        if d.get("commonX", True) and f.x_range is not first.x_range:
-            _replaceRange(f, f.x_range, first.x_range)
-        if d.get("commonY", True) and f.y_range is not first.y_range:
-            _replaceRange(f, f.y_range, first.y_range)
-        f.sizing_mode = "stretch_width"
-        if d.get("plot_height") is not None:
-            f.height = d["plot_height"]
-        f.title.text = " "               # a title line in every cell (empty where none), so that the frames line up
-        for axis in f.xaxis + f.yaxis:
-            axis.axis_label = None
+    share = {"x": d.get("commonX", True), "y": d.get("commonY", True)}
+    lowest = {j: i for i, r in enumerate(figures) for j in range(len(r))}        # the last row of each column
+    first_of = {}
     for i, r in enumerate(figures):
         for j, f in enumerate(r):
-            # tick labels only on the bottom row and the left column; every cell keeps the same border for them
-            # (min_border_left, min_border_bottom), so that all frames have the same size
-            if i < nrows - 1:
-                f.xaxis.major_label_text_font_size = "0px"
-            if j > 0:
-                f.yaxis.major_label_text_font_size = "0px"
+            for axis, get in (("x", lambda g: g.x_range), ("y", lambda g: g.y_range)):
+                if share[axis]:
+                    key = (axis, i if share[axis] == "row" else j if share[axis] == "col" else None)
+                    shared = first_of.setdefault(key, get(f))
+                    if get(f) is not shared:
+                        _replaceRange(f, get(f), shared)
+            f.sizing_mode = "stretch_width"
+            if d.get("plot_height") is not None:
+                f.height = d["plot_height"]
+            f.title.text = " "           # a title line in every cell (empty where none), so that the frames line up
+            for axes, text in ((f.xaxis, d.get("cellXTitle")), (f.yaxis, d.get("cellYTitle"))):
+                for axis in axes:
+                    axis.axis_label = text
+    numbers = {}                                     # (row, column) -> whether the cell shows its X and its Y numbers
+    for i, r in enumerate(figures):
+        for j, f in enumerate(r):
+            # every cell keeps the same border for the numbers (min_border_left, min_border_bottom), so that all frames
+            # have the same size (with "compact" the borders are set below)
+            numbers[(i, j)] = (i == lowest[j] or share["x"] in (False, "row"), j == 0 or share["y"] in (False, "col"))
+            if not numbers[(i, j)][0]:
+                _hideTickLabels(f.xaxis)
+            if not numbers[(i, j)][1]:
+                _hideTickLabels(f.yaxis)
             f.min_border_left = d.get("min_border_left", 60)
             f.min_border_bottom = d.get("min_border_bottom", 40)
             if cell_texts is not None and cell_texts[i][j]:
@@ -658,33 +1043,86 @@ def buildFacetGrid(description, widgetArray, widgetDict):
             elif d.get("columnHeadings") is not None and i == 0:
                 f.title.text = str(d["columnHeadings"][j]) or " "
             f.title.align = "center"
-    # the grid: column 0 the Y title, column 1 the row headings, columns 2.. the cells
+    row_headings, heading_width = None, 0
+    if d.get("rowHeadings") is not None:
+        frame = (d.get("plot_height") or 200) - CELL_TODAY
+        if d.get("compact") and (fit or any(8 * len(str(t)) > frame for t in d["rowHeadings"])):
+            row_headings, heading_width = _rowHeadings(d["rowHeadings"])          # horizontal beside low plots
+        else:
+            row_headings, heading_width = [_facetText(t, vertical=True) for t in d["rowHeadings"]], 30
+    # the grid: column 0 the Y title, column 1 the row headings, then the cells
+    cell_cols, cell_rows, col_of, row_of = ["1fr"] * ncols, None, list(range(ncols)), list(range(nrows))
+    toolbar = None
+    if d.get("compact"):
+        toolbar = _gridToolbar(flat)
+        cell_cols, cell_rows, col_of, row_of, borders, columns = _compactCells(
+            figures, numbers, d, heading_width, GRID_TOOLBAR if toolbar is not None else 0)
+        if heading_width > 30:                       # beside the middle of the plot, not of the whole row
+            for heading, (top, bottom) in zip(row_headings, borders):
+                heading.margin = (top, 0, bottom, 0)
+    n_cols, n_rows = len(cell_cols), len(cell_rows) if cell_rows else nrows
     children = []
     row0 = 0
-    if d.get("title"):
-        children.append((_facetText(d["title"], size="12pt", bold=True), 0, 0, 1, ncols + 2))
+    texts_height = 0             # the texts of the grid other than the description, in px: a line is 1.3 fonts high
+    line = 1.3 * 4 / 3
+    description_model = d.get("description")
+    if description_model is not None:        # PHASE_5_6 group C: title, selection and legend by dfdraw's common rule
+        description_model.rows = [r[0] for r in figures]
+        description_model.headings = [f.title for f in flat if f.title.visible and f.title.text.strip()]
+        description_model.rest = GRID_AXIS_LABEL if d.get("xTitle") else 0
+        children.append((description_model, 0, 0, 1, n_cols + 2))
+        row0 += 1
+    elif d.get("title"):
+        children.append((_facetText(d["title"], size="12pt", bold=True), 0, 0, 1, n_cols + 2))
+        texts_height += 12 * line * len(str(d["title"]).split("\n")) + 10
         row0 += 1
     n_legend = 0
-    if legend_mode == "top":
+    if legend_mode == "top" and description_model is None:
         strip, n_legend = _gridLegend(flat, "stretch_width")
         if n_legend:
-            children.append((strip, row0, 2, 1, ncols))
+            children.append((strip, row0, 2, 1, n_cols))
+            texts_height += strip.height
             row0 += 1
     if d.get("yTitle"):
-        children.append((_facetText(d["yTitle"], vertical=True, size="11pt"), row0, 0, nrows, 1))
+        children.append((_facetText(d["yTitle"], vertical=True, size="11pt"), row0, 0, n_rows, 1))
     for i, r in enumerate(figures):
-        if d.get("rowHeadings") is not None:
-            children.append((_facetText(d["rowHeadings"][i], vertical=True), row0 + i, 1, 1, 1))
+        if row_headings is not None:
+            children.append((row_headings[i], row0 + row_of[i], 1, 1, 1))
         for j, f in enumerate(r):
-            children.append((f, row0 + i, 2 + j, 1, 1))
-    last = row0 + nrows
+            children.append((f, row0 + row_of[i], 2 + col_of[j], 1, 1))
+    last = row0 + n_rows
     if d.get("xTitle"):
-        children.append((_facetText(d["xTitle"], size="11pt"), last, 2, 1, ncols))
+        children.append((_facetText(d["xTitle"], size="11pt"), last, 2, 1, n_cols))
+        texts_height += 11 * line + 10
         last += 1
     if d.get("footer"):
-        children.append((_facetText(d["footer"], size="8pt", align="left"), last, 0, 1, ncols + 2))
-    cols = ["30px" if d.get("yTitle") else "0px", "30px" if d.get("rowHeadings") is not None else "0px"] + ["1fr"] * ncols
-    return GridBox(children=children, cols=cols, sizing_mode=sizing_mode, name="facet_grid"), flat
+        children.append((_facetText(d["footer"], size="8pt", align="left"), last, 0, 1, n_cols + 2))
+        texts_height += 8 * line * len(d["footer"] if isinstance(d["footer"], list) else str(d["footer"]).split("\n")) + 10
+        last += 1
+    cols = ["30px" if d.get("yTitle") else "0px", f"{heading_width}px"] + cell_cols
+    if toolbar is not None:
+        children.append((toolbar, row0, n_cols + 2, n_rows, 1))
+        cols.append(f"{GRID_TOOLBAR}px")
+    if not fit:
+        rows = None
+        if d.get("subplot_spacing") is not None or d.get("figure_margins") is not None:
+            rows = ["auto"] * row0 + cell_rows + ["auto"] * (last - row0 - n_rows)
+            if d.get("figure_margins") is not None and tuple(d["figure_margins"][2:]) != (1, 0):
+                logging.warning("figure_margins: top and bottom are used on a page fitted to the window "
+                                "(page_layout='window'); here the grid is as high as its rows")
+        return GridBox(children=children, cols=cols, rows=rows, sizing_mode=sizing_mode, name="facet_grid"), flat
+    for f in flat:
+        f.update(sizing_mode="stretch_both", height=None)
+    margins = d.get("figure_margins")
+    frame = max(40, d["plot_height"] - CELL_TODAY) if d.get("plot_height") is not None else None
+    if description_model is not None:            # until the page has calculated the height: that of the CSS lengths
+        description_model.plot = nrows * max(40, (d.get("plot_height") or 200) - CELL_TODAY)
+    return FitGrid(children=children, cols=cols, sizing_mode="stretch_width", name="facet_grid", borders=borders,
+                   rows=["auto"] * row0 + cell_rows + ["auto"] * (last - row0 - n_rows), description=description_model,
+                   texts_height=texts_height, max_plot_height=frame, columns=columns,
+                   row_space=(d.get("subplot_spacing") or (0, 0))[1],
+                   margin_top=margins[2] if margins is not None else None,
+                   margin_bottom=margins[3] if margins is not None else None), flat
 
 
 # PHASE_5_3 stage 2: the facet grid drawn from one histogram (proposal v0.9, section 4)
@@ -692,13 +1130,66 @@ FACET_ENTRY_KEYS = ("facet_by", "group_by", "group_labels", "group_colors", "gro
 # the other options a grid entry may give, each used by the grid (review of step 2, finding C5: any other option of
 # the entry is refused by name instead of being ignored)
 GRID_ENTRY_KEYS = FACET_ENTRY_KEYS + ("source", "name", "filter", "facetGrid", "visualization_type", "size",
-                                      "plot_width", "tools", "x_axis_type", "y_axis_type")
-GRID_TYPES = ("line", "scatter")
+                                      "plot_width", "tools", "x_axis_type", "y_axis_type",
+                                      # PHASE_5_6 group B: error bars, minimum entries, group markers, the entry's style
+                                      "error", "min_entries", "group_markers", "style",
+                                      # PHASE_5_6 delivery 2: a histogram's counts, with dfdraw's parameter names
+                                      "histtype", "hist_errors",
+                                      # PHASE_5_6 group C: the grid's structure, with dfdraw's parameter names
+                                      "ncols", "sharex", "sharey", "share_x", "share_y", "shared_xlabel",
+                                      "shared_ylabel", "xlabel", "ylabel", "facet_label_format",
+                                      # the texts above the cells
+                                      "title", "selection", "auto_title", "legend",
+                                      # dfdraw's distances between the plots and margins around them
+                                      "subplot_spacing", "figure_margins")
+# PHASE_5_6 delivery 2, several curves in one plot: their names, and what tells them apart (dfdraw's vector_style)
+SEVERAL_Y_KEYS = ("curve_labels", "vector_style")
+# several selections and several weights, with dfdraw's parameter names
+VECTOR_KEYS = ("selection_vector", "weights_vector", "vector_compose", "selection_labels", "weights_labels")
+VECTOR_COMPOSE = ("inner", "outer")
+# any of these builds the grid by dfdraw's common rule (room only for what is present); without them it is built as before
+GRID_STRUCTURE_KEYS = GRID_ENTRY_KEYS[GRID_ENTRY_KEYS.index("ncols"):]
+# PHASE_5_6 group B: "scatter+line", dfdraw's profile: per group a marker joined by a line (and error bars when asked)
+GRID_TYPES = ("line", "scatter", "scatter+line")
+GRID_ERRORS = ("sem", "std", "none")
 # one dash per curve (section 4.4: two curves never share one); Bokeh's named dashes, then dash patterns
 CURVE_DASHES = ["solid", "dashed", "dotted", "dotdash", "dashdot", [10, 3], [2, 6], [12, 4, 2, 4, 2, 4]]
 # a scatter grid (section 4.4, finding C5): one marker per curve, as many as dashes
 CURVE_MARKERS = ["circle", "square", "triangle", "diamond", "inverted_triangle", "star", "hex", "plus"]
+# several Y: what can tell them apart; the first four are dfdraw's values, the last one is its rule for a second grouping
+# variable (marker and line style together)
+VECTOR_STYLES = ("color", "linestyle", "marker", "marker+linestyle")
 MAX_DENSE_BINS = 10 ** 6
+# PHASE_5_6 delivery 2, counts: the Y columns that an entry may name (bin_count is the histogram's own name for the sum of
+# the weights, the number of rows without a weight), and dfdraw's kinds of a histogram
+COUNT_COLUMNS = {"bin_count": "entries", "entries": "entries", "count": "count"}
+HIST_TYPES = ("step", "stepfilled", "bar")
+
+
+def _isNumberOfBins(cdsDict, parameter):
+    """Whether a histogram of the page takes its number of bins, of any axis, from this parameter."""
+    return any(parameter in (n if isinstance(n, (list, tuple)) else [n]) for n in (c.get("nbins") for c in cdsDict.values()))
+
+
+def _countsOf(cdsDict, paramDict, source):
+    """PHASE_5_6 delivery 2 (requirement R2): the counts of a histogram without a Y axis. The source of a grid entry is
+    usually a profile; where it is a histogram, its axes are X, the facets and the groups, and this makes the "profile" with
+    no averaged axis that counts the rows of its bins, by the same code: selections, weights, cuts and shared memory work as
+    for a profile. Returns its name; any other source is returned as it is."""
+    hist = cdsDict.get(source) if isinstance(source, str) else None
+    if (hist or {}).get("type") not in ("histo2d", "histoNd"):
+        return source
+    name = f"{source}_counts"
+    if name not in cdsDict:
+        like = {k: v for k, v in hist.items() if not k.startswith("quantile")}
+        _, series_kind, method = checkProfileStatistics({**like, "statistics": "dfdraw", "unbinned_projections": True},
+                                                        paramDict, cdsDict)
+        leave = ("cdsOrig", "cdsFull", "cdsSel", "filters", "legend_field", "marker", "colorZvar", "quantile_algorithm",
+                 "quantile_steps")
+        cdsDict[name] = {**{k: v for k, v in cdsDict[f"{source}_0"].items() if k not in leave}, "name": name, "axis": -1,
+                         "quantiles": [], "sum_range": [], "unbinned": True, "statistics": "dfdraw", "series_kind": series_kind,
+                         "quantile_method": method, "counts": True}
+    return name
 
 
 def _facetNames(entry, key):
@@ -759,6 +1250,16 @@ def _edgeTexts(edges):
     return [repr(float(e)) for e in edges]
 
 
+def _shortEdgeTexts(edges):
+    """The edges with as few digits as tell them apart, at least 3: dfdraw's facet.label_format "auto"
+    (plots/_facet_label_format.py, _endpoint_map_auto)."""
+    for digits in range(3, 18):
+        texts = [f"{0. if e == 0 else e:.{digits}g}" for e in edges]
+        if len(set(texts)) == len(texts):
+            return texts
+    return [repr(float(e)) for e in edges]
+
+
 def _intervalLabel(texts, b):
     """The bin interval [low, high), the last one closed [low, high]; `texts` are the edges as _edgeTexts gives them."""
     close = "]" if b == len(texts) - 2 else ")"
@@ -790,7 +1291,841 @@ def _shownValues(paramDict, key, name, allowed, what):
     return {str(v) for v in param["value"]}
 
 
-def checkFacetGridEntry(variables, entry, cdsDict, paramDict):
+# dfdraw's places of a legend inside a cell -> Bokeh's; "best" (the place with the fewest points) does not exist in
+# Bokeh and would jump with every cut: the upper right
+LEGEND_PLACES = {"best": "top_right", "upper right": "top_right", "upper left": "top_left", "lower left": "bottom_left",
+                 "lower right": "bottom_right", "right": "center_right", "center left": "center_left",
+                 "center right": "center_right", "lower center": "bottom_center", "upper center": "top_center",
+                 "center": "center"}
+LEGEND_SHORTCUTS = {"shared": {"mode": "shared"}, "above": {"position": "above"}, "all": {"mode": "all"}, True: {"mode": "all"},
+                    "inside": {"position": "inside"}, "first": {"mode": "first"}, "none": {"mode": "none"}, False: {"mode": "none"}}
+LEGEND_OPTIONS = ("mode", "position", "loc", "title", "symbol", "fontsize", "title_fontsize", "min_fontsize", "max_rows",
+                  "ncol", "max_height_fraction", "min_plot_fraction")
+TITLE_OPTIONS = ("fontsize", "min_fontsize", "max_rows", "max_chars", "sel_fontsize", "sel_min_fontsize", "sel_max_rows",
+                 "sel_max_chars")
+
+
+def _gridTexts(entry, style, facets, groups, old):
+    """PHASE_5_6 group C: the texts above the cells (title, selection, legend) as dfdraw's common rule takes them
+    (specification v0.8, sections 2 to 4): each value from the call (title, selection, auto_title={...}, legend=...),
+    else from the style, else dfdraw's default. Wrong or contradicting values are refused by name. Returns {"texts",
+    "legend"}: legend holds "mode" (shared: above the cells; all, first: inside them; none), its place and its values."""
+    in_facets = bool(facets)
+
+    def value(option, key, given, name):
+        """One value: `given` (a dictionary of the call) before the style, before the default."""
+        v = given[option] if option in given else styleValue(key, NOT_GIVEN, style)
+        return checkLayoutValue(f"{name} {option}" if option in given else key, key.split(".")[1], v)
+
+    title = {}
+    for key in ("title", "selection"):
+        if entry.get(key) is not None:
+            if not isinstance(entry[key], str):
+                raise ValueError(f"facet_by / group_by: {key} must be a text; got {entry[key]!r}")
+            title[key] = entry[key]
+    if old.get("title"):
+        if "title" in title and title["title"] != old["title"]:
+            raise ValueError(f"facet_by / group_by: title and facetGrid title are two texts for one title: "
+                             f"{title['title']!r}, {old['title']!r}")
+        title["title"] = str(old["title"])
+    fonts = entry.get("auto_title")
+    if fonts is not None:
+        if not isinstance(fonts, dict):
+            raise ValueError(f"facet_by / group_by: auto_title must be a dictionary of {list(TITLE_OPTIONS)}; got {fonts!r}. "
+                             f"The texts themselves are given as title and selection")
+        if "parts" in fonts:
+            raise ValueError("facet_by / group_by: auto_title: 'parts' chooses the parts of dfdraw's automatic title; "
+                             "here the texts are given as title and selection")
+        unknown = sorted(str(k) for k in fonts if k not in TITLE_OPTIONS)
+        if unknown:
+            raise ValueError(f"facet_by / group_by: auto_title: unknown keys {unknown}; the known keys are "
+                             f"{list(TITLE_OPTIONS)}")
+        if not title:
+            raise ValueError("facet_by / group_by: auto_title is used with title or selection")
+    fonts = fonts or {}
+    texts = []
+    for role, part in (("title", ""), ("selection", "sel_")):
+        if not title.get(role):
+            continue
+        if f"{part}fontsize" in fonts or not in_facets:
+            normal = value(f"{part}fontsize", f"auto_title.{part}fontsize", fonts, "auto_title")
+        else:
+            normal = value("facet_fontsize", "auto_title.facet_fontsize", {}, "auto_title")
+            normal = AXES_TITLESIZE if normal is None else normal
+        texts.append({"role": role, "text": title[role], "fontsize": normal,
+                      **{k: value(f"{part}{k}", f"auto_title.{part}{k}", fonts, "auto_title")
+                         for k in ("min_fontsize", "max_rows", "max_chars")}})
+    given = entry.get("legend")
+    if given is not None and not groups:
+        raise ValueError("facet_by / group_by: legend is used with group_by or several curves; here is one curve per cell")
+    if given is not None and not isinstance(given, dict) and (isinstance(given, (int, float)) and not isinstance(given, bool)
+                                                              or not isinstance(given, (str, bool))
+                                                              or given not in LEGEND_SHORTCUTS):
+        raise ValueError(f"facet_by / group_by: legend {given!r}; one of 'shared', 'above', 'all', 'inside', 'first', "
+                         f"'none', True, False, or a dictionary of {list(LEGEND_OPTIONS)}")
+    legend = {} if given is None else dict(given) if isinstance(given, dict) else dict(LEGEND_SHORTCUTS[given])
+    unknown = sorted(str(k) for k in legend if k not in LEGEND_OPTIONS)
+    if unknown:
+        raise ValueError(f"facet_by / group_by: legend: unknown keys {unknown}; the known keys are {list(LEGEND_OPTIONS)}")
+    mode, position, loc = legend.get("mode"), legend.get("position"), legend.get("loc")
+    for name, v, allowed in (("mode", mode, ("shared", "all", "first", "none")), ("position", position, ("above", "inside")),
+                             ("loc", loc, tuple(LEGEND_PLACES)), ("symbol", legend.get("symbol"), ("line", "line+marker"))):
+        if v is not None and v not in allowed:
+            raise ValueError(f"facet_by / group_by: legend {name} {v!r}; one of {list(allowed)}")
+    single = mode in ("all", "first") and not in_facets          # one plot: "all" and "first" leave the place open
+    if position is not None and mode is not None and not single and (mode in ("shared", "none")) == (position == "inside"):
+        raise ValueError(f"facet_by / group_by: legend mode {mode!r} and position {position!r} contradict each other")
+    if loc is not None and (mode in ("shared", "none") or position == "above"):
+        raise ValueError(f"facet_by / group_by: legend loc {loc!r} is a place inside a cell; the legend is "
+                         f"{'above the cells' if mode != 'none' else 'not drawn'}")
+    if mode is None or single:               # a shortcut and its dictionary mean the same (specification v0.8, section 3a)
+        if position is None and loc is None and not in_facets:
+            position = styleValue("legend.position", NOT_GIVEN, style)
+            if position not in ("above", "inside"):
+                raise ValueError(f"legend.position {position!r}; one of 'above', 'inside'")
+        mode = "all" if position == "inside" or loc is not None else "shared"
+    if old.get("legend") is not None and given is not None and (old["legend"] == "top") != (mode == "shared"):
+        raise ValueError(f"facet_by / group_by: legend and facetGrid legend disagree: {given!r}, {old['legend']!r}")
+    if given is None and old.get("legend") == "none":
+        mode = "first"                       # the older meaning: no legend for the grid, the first cell keeps its own
+    if not groups:
+        mode = "none"
+    size_key = "legend.fontsize"
+    if in_facets:
+        old_name, new_name = "legend.facet_figure_fontsize", "legend.facet_fontsize"
+        if old_name in style and new_name in style and style[old_name] != style[new_name]:
+            raise ValueError(f"{new_name} and its old name {old_name} have two values: {style[new_name]!r}, "
+                             f"{style[old_name]!r}")
+        size_key = old_name if old_name in style else new_name
+    place = loc if loc is not None else styleValue("legend.loc", NOT_GIVEN, style)
+    if place not in LEGEND_PLACES:
+        raise ValueError(f"legend.loc {place!r}; one of {list(LEGEND_PLACES)}")
+    out = {"mode": mode, "location": LEGEND_PLACES[place], "title": legend.get("title", NOT_GIVEN),
+           "symbol": legend.get("symbol") or "line+marker", "ncol": checkLayoutValue("legend ncol", "ncol", legend.get("ncol")),
+           "fontsize": value("fontsize", size_key, legend, "legend")}
+    if out["title"] is not NOT_GIVEN and out["title"] is not None and not isinstance(out["title"], str):
+        raise ValueError(f"facet_by / group_by: legend title must be a text or None; got {out['title']!r}")
+    for option in ("title_fontsize", "min_fontsize", "max_height_fraction", "min_plot_fraction"):
+        out[option] = value(option, f"legend.{option}", legend, "legend")
+    out["max_rows"] = value("max_rows", "legend.max_rows" if mode == "shared" else "legend.inside_max_rows", legend, "legend")
+    return {"texts": texts, "legend": out}
+
+
+def _gridStructure(entry, facets, style=None):
+    """PHASE_5_6 group C: the options of a grid entry that say how the grid is built, with dfdraw's parameter names
+    (specification v0.8, section 3b), each checked and refused by name:
+    - ncols: the cells of one facet variable in rows of ncols; left out, all in one row, as before;
+    - sharex, sharey (or share_x, share_y): True or "all", False or "none", "row", "col";
+    - xlabel, ylabel, and shared_xlabel, shared_ylabel: True one label for the grid, False one per cell, a text;
+    - facet_label_format: the numbers in the headings: "auto" (the default: as few digits as tell them apart), None (long
+      numbers), or a format, e.g. ".1f".
+    A value that the entry does not give comes from the style (facet.sharex, ...), else dfdraw's default holds. The texts
+    above the cells (title, selection, legend) are read by _gridTexts.
+    Returns {} when none is given, the style has no layout key, and both facet_by and group_by are given (the grid is
+    then built as before), else the values to write into the grid's description."""
+    style = style or {}
+    given = [k for k in GRID_STRUCTURE_KEYS if entry.get(k) is not None] + [k for k in LAYOUT_KEYS if k in style]
+    # a page fitted to the window (page_layout) builds every grid by the common rule
+    # and so does every grid with several Y, selections or weights, two group variables in the new look, or counts
+    # (PHASE_5_6 delivery 2)
+    if not given and facets and entry.get("group_by") is not None and entry.get("page_layout") is None \
+            and not entry.get("_curves"):
+        return {}
+    old = entry.get("facetGrid") or {}
+    out = {"compact": True, **_gridTexts(entry, style, facets, entry.get("group_by") or entry.get("curve_labels"), old)}
+    checkLayoutValue("grid.max_cells", "max_cells", styleValue("grid.max_cells", NOT_GIVEN, style))
+    entry = {**{option: style[key] for option, key in (
+        ("sharex", "facet.sharex"), ("sharey", "facet.sharey"), ("shared_xlabel", "facet.shared_xlabel"),
+        ("shared_ylabel", "facet.shared_ylabel"), ("facet_label_format", "facet.label_format"),
+        ("subplot_spacing", "facet.subplot_spacing"), ("figure_margins", "facet.figure_margins"))
+        if key in style and entry.get(option) is None and entry.get(option.replace("share", "share_")) is None}, **entry}
+    ncols = entry.get("ncols")
+    if ncols is not None:
+        if isinstance(ncols, bool) or not isinstance(ncols, numbers.Real) or not math.isfinite(ncols) \
+                or not float(ncols).is_integer() or ncols < 1:
+            raise ValueError(f"facet_by / group_by: ncols must be a whole number >= 1; got {ncols!r}")
+        if len(facets) != 1:
+            raise ValueError("facet_by / group_by: ncols is used with one facet variable; with two, the first gives the "
+                             "rows and the second the columns")
+        out["ncols"] = int(ncols)
+    for axis, common, title in (("x", "commonX", "xTitle"), ("y", "commonY", "yTitle")):
+        shares = {}
+        for key in (f"share{axis}", f"share_{axis}"):
+            value = entry.get(key)
+            if value is None:
+                continue
+            if not (isinstance(value, bool) or (isinstance(value, str) and value in ("all", "none", "row", "col"))):
+                raise ValueError(f"facet_by / group_by: {key} {value!r}; one of True, False, 'row', 'col' (or 'all', "
+                                 f"'none')")
+            shares[key] = {"all": True, "none": False}.get(value, value)
+        if old.get(common) is not None:
+            shares[f"facetGrid {common}"] = old[common]
+        if len(set(shares.values())) > 1:
+            raise ValueError(f"facet_by / group_by: {' and '.join(shares)} disagree: {list(shares.values())}")
+        if shares:
+            out[common] = next(iter(shares.values()))
+        label, shared = entry.get(f"{axis}label"), entry.get(f"shared_{axis}label")
+        if label is not None and not isinstance(label, str):
+            raise ValueError(f"facet_by / group_by: {axis}label must be a text; got {label!r}")
+        if shared is not None and not isinstance(shared, (bool, str)):
+            raise ValueError(f"facet_by / group_by: shared_{axis}label must be True, False or a text; got {shared!r}")
+        text = shared if isinstance(shared, str) else label
+        if text is not None and old.get(title) not in (None, text):
+            raise ValueError(f"facet_by / group_by: {f'shared_{axis}label' if isinstance(shared, str) else f'{axis}label'}"
+                             f" and facetGrid {title} are two texts for one label: {text!r}, {old[title]!r}")
+        # (one label for the grid, dfdraw's default, or one per cell; its text or None = the variable's name)
+        out[f"{axis}label"] = (shared is not False, text if text is not None else old.get(title))
+    label_format = entry.get("facet_label_format", "auto")
+    if label_format == "auto":
+        out["label_format"] = "auto"
+    elif label_format is not None and (facets or "facet.label_format" not in style):
+        if not facets:
+            raise ValueError("facet_by / group_by: facet_label_format is used with facet_by")
+        try:
+            format(1.0, label_format)
+        except (ValueError, TypeError):
+            raise ValueError(f"facet_by / group_by: facet_label_format {label_format!r} is not a number format, e.g. "
+                             f"'.1f', nor 'auto' (short numbers)") from None
+        headings = [k for k in ("columnHeadings", "rowHeadings", "cellTitles") if old.get(k) is not None]
+        if headings:
+            raise ValueError(f"facet_by / group_by: facet_label_format and facetGrid {headings[0]} are both given; the "
+                             f"format is for the headings the grid writes itself")
+        out["label_format"] = label_format
+    for key in ("subplot_spacing", "figure_margins"):
+        if entry.get(key) is not None:
+            if old.get(key) not in (None, entry[key]):
+                raise ValueError(f"facet_by / group_by: {key} and facetGrid {key} are two values: {entry[key]!r}, {old[key]!r}")
+            out[key] = checkLayoutValue(f"facet_by / group_by: {key}", key, entry[key])
+    return out
+
+
+def curvesLabel(names):
+    """dfdraw's Y title of several expressions (its _vector_list_label): "<common beginning>*" when they share two or more
+    letters, else the list; a long list one name per line, beyond three names shortened."""
+    names = list(dict.fromkeys(names))
+    if len(names) == 1:
+        return names[0]
+    prefix = os.path.commonprefix(names).split("\n")[0]       # names of several lines: what their first lines share
+    if len(prefix) >= 2:
+        return f"{prefix}*"
+    joined = ", ".join(names)
+    if len(joined) > 40:
+        joined = ", ".join(names[:3]) + f", ... (+{len(names) - 3} more)" if len(names) > 3 else ",\n".join(names)
+    return f"[{joined}]"
+
+
+def _curveLook(entry, own, style, curves, labels, groups, vtype):
+    """PHASE_5_6 delivery 2: what tells the curves of one plot apart: {"colors", "markers", "dashes"}, each a list with
+    one value per curve, or None. `curves`: per curve its numbers (Y, selection, weight), 0 for the first different one.
+    - With groups the colour is the groups' (the Architect, 2026-12-26: the convention of the proposal
+      "Ranges&Facetting", chapter 5): several Y are told apart by the line style, several selections or weights by the
+      marker, one for each different pair (selection, weight). Where only lines, or only markers, are drawn, that one
+      tells all curves apart.
+    - Without groups each curve has its own colour (dfdraw's rule). When two or more of Y, selection and weight differ,
+      the line style also shows the first of them and the marker the others, as far as the cycles reach.
+    - vector_style (in the call), else channels.default.vector (in the style), names what tells all curves apart instead.
+    Two curves that would look alike are refused by name: the looks are compared, not only the lengths of the cycles."""
+    look, name = entry.get("vector_style"), "vector_style"
+    if look is None:
+        look, name = styleValue("channels.default.vector", NOT_GIVEN, style), "channels.default.vector"
+    possible = {"line": ("color", "linestyle"), "scatter": ("color", "marker")}.get(vtype or "line", VECTOR_STYLES)
+    if look is not None and look not in VECTOR_STYLES:
+        raise ValueError(f"facet_by / group_by: {name} {look!r}; one of {list(VECTOR_STYLES)}")
+    if look is not None and look not in possible:
+        raise ValueError(f"facet_by / group_by: {name} {look!r} is not visible with visualization_type {vtype or 'line'!r}; "
+                         f"one of {list(possible)}")
+    if look == "color" and groups:
+        raise ValueError(f"facet_by / group_by: {name} 'color': the colour belongs to the groups (group_by); one of "
+                         f"{[v for v in possible if v != 'color']}")
+    n = len(curves)
+    each = list(range(n))
+    cycles = {"colors": lambda: paletteColors(style["colors.palette"] if "colors.palette" in style else
+                                              styleValue("colors.palette")),
+              "markers": lambda: [bokehMarker(m) for m in styleValue("channels.cycles.marker", NOT_GIVEN, style)],
+              "dashes": lambda: [lineDash(code, styleValue("lines.linewidth", NOT_GIVEN, style))
+                                 for code in styleValue("channels.cycles.linestyle", NOT_GIVEN, style)]}
+    differ = [i for i in range(3) if len({c[i] for c in curves}) > 1]            # which of Y, selection, weight
+
+    def number(parts):
+        """Per curve the number of its different combination of these parts, in the order of the curves."""
+        keys = [tuple(c[i] for i in parts) for c in curves]
+        return [list(dict.fromkeys(keys)).index(k) for k in keys]
+
+    use, spare = {}, {}                      # the look -> each curve's place in its cycle; spare: shown once more
+    if look is not None:
+        use = {part: each for part, word in (("colors", "color"), ("markers", "marker"), ("dashes", "linestyle"))
+               if word in look}
+    elif not groups:
+        use = {"colors": each}
+        if len(differ) > 1:
+            spare = {part: number(parts) for part, parts in (("dashes", differ[:1]), ("markers", differ[1:]))
+                     if {"dashes": "linestyle", "markers": "marker"}[part] in possible}
+    elif vtype == "scatter+line":
+        use = {**({"dashes": number([0])} if 0 in differ else {}),
+               **({"markers": number([1, 2])} if {1, 2} & set(differ) else {})}
+    elif n > 1:
+        use = {"markers" if vtype == "scatter" else "dashes": each}
+    if "markers" in use and own.get("group_markers") is not None:
+        raise ValueError("facet_by / group_by: group_markers: the marker tells the curves apart here; with vector_style "
+                         "'linestyle' it belongs to the groups")
+    out = {"colors": None, "markers": None, "dashes": None}
+    words = {"colors": "colours", "markers": "markers", "dashes": "line styles"}
+    # with marker and line style together, one of them may repeat as long as no pair does
+    together = look == "marker+linestyle"
+    for part, places in use.items():
+        cycle = cycles[part]()
+        if max(places) >= len(cycle) and not together:
+            raise ValueError(f"facet_by / group_by: {n} curves in one plot need {max(places) + 1} {words[part]}; the style "
+                             f"has {len(cycle)}, and no two curves may look alike. vector_style names another look: "
+                             f"{[v for v in possible if v != 'color' or not groups]}. The curves: {labels}")
+        out[part] = [cycle[p % len(cycle)] for p in places]
+    for part, places in spare.items():
+        cycle = cycles[part]()
+        if max(places) < len(cycle):
+            out[part] = [cycle[p] for p in places]
+    def seen(part, value):
+        """What the eye sees of a value: two names of one colour are the same."""
+        named = getattr(bokeh.colors.named, value.lower(), None) if part == "colors" else None
+        return str(value).lower() if named is None else named.to_hex().lower()
+
+    looks = {}
+    for v in range(n):
+        this = tuple(seen(part, out[part][v]) if out[part] else None for part in out)
+        if this in looks:
+            raise ValueError(f"facet_by / group_by: the curves {labels[looks[this]]!r} and {labels[v]!r} would look alike ("
+                             + ", ".join(f"{words[p]}: {out[p][v]}" for p in out if out[p])
+                             + "); give the style different values")
+        looks[this] = v
+    return out
+
+
+def _rowExpression(text, key, menus=None, isWhole=None):
+    """PHASE_5_6 delivery 2: a selection or a weight as dfdraw writes it (pandas' query: "a > 1 and b < 2", "a > 1 & b < 2",
+    "not a", "0 < a < 1", "a in [1, 2]") as the expression RootInteractive calculates for each row, in Python or in the
+    browser: "&", "and", "|", "or" join conditions with pandas' order (after the comparisons).
+    v0.2: a part of "and", "or", "not" that is no comparison (a column or an alias of 1 and 0, or true and false) is the
+    condition "it equals 1", after "not" "it equals 0": a row with a missing value is in neither.
+    v0.4 (review C2): "&" and "|" of whole numbers inside a comparison calculate with bits, "(sec & 4) > 0". isWhole tells
+    whether a name holds whole numbers (a column, or a parameter that is one number).
+    menus: {parameter with options: the parameter that holds the entries' expressions}, for the names used as conditions
+    or as the whole weight.
+    Returns (the expression, the parts that must be conditions because nothing compares them: [(text, menu or None)])."""
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError(f"facet_by / group_by: {key}: {text!r}; each value is a column, an alias or an expression, or None")
+    try:
+        words = [(tokenize.NAME, {"&": "and", "|": "or"}[t.string]) if t.string in ("&", "|") else (t.type, t.string)
+                 for t in tokenize.generate_tokens(io.StringIO(text.strip()).readline)]
+        tree = ast.parse(tokenize.untokenize(words).strip(), mode="eval")
+    except (SyntaxError, tokenize.TokenError) as err:
+        raise ValueError(f"facet_by / group_by: {key}: {text!r} is not an expression ({err})") from None
+    parts = []
+
+    def joined(values, op):
+        out = values[0]
+        for v in values[1:]:
+            out = ast.BinOp(left=out, op=op(), right=v)
+        return out
+
+    def compared(a, op, b):
+        return ast.Compare(left=a, ops=[op], comparators=[b])
+
+    def one_of(a, op, b):
+        """a in [1, 2]: a == 1 | a == 2. pandas reads "==" and "!=" with a list in the same way."""
+        if not isinstance(b, (ast.List, ast.Tuple, ast.Set)):
+            raise ValueError(f"facet_by / group_by: {key}: {text!r}: 'in' needs a list of values, for example "
+                             f"\"{ast.unparse(a)} in [1, 2]\"")
+        inside = isinstance(op, (ast.In, ast.Eq))
+        if not b.elts:                       # no value: no row, or every row
+            nothing = joined([compared(a, ast.Eq(), a), compared(a, ast.NotEq(), a)], ast.BitAnd)
+            return nothing if inside else ast.BinOp(left=ast.Constant(1), op=ast.Sub(), right=nothing)
+        return joined([compared(a, ast.Eq() if inside else ast.NotEq(), v) for v in b.elts], ast.BitOr if inside else ast.BitAnd)
+
+    def comparison(node):
+        values, out = [value(v) for v in [node.left] + node.comparators], []
+        for a, op, b in zip(values, node.ops, values[1:]):
+            listed = isinstance(op, (ast.In, ast.NotIn)) or (isinstance(op, (ast.Eq, ast.NotEq))
+                                                             and isinstance(b, (ast.List, ast.Tuple, ast.Set)))
+            out.append(one_of(a, op, b) if listed else compared(a, op, b))
+        return joined(out, ast.BitAnd)
+
+    def condition(node, wanted=True):
+        """The rows where the condition is true (wanted), or false."""
+        if isinstance(node, ast.BoolOp):
+            both = isinstance(node.op, ast.And) == wanted                 # not (a and b): not a or not b
+            return joined([condition(v, wanted) for v in node.values], ast.BitAnd if both else ast.BitOr)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.Not, ast.Invert)):
+            return condition(node.operand, not wanted)
+        if isinstance(node, ast.Compare):
+            done = comparison(node)
+            # 1 - condition: the same in Python and in the browser
+            return done if wanted else ast.BinOp(left=ast.Constant(1), op=ast.Sub(), right=done)
+        if isinstance(node, ast.Name) and node.id in (menus or {}):
+            parts.append((node.id, node.id))
+            node = ast.Name(menus[node.id])
+        else:
+            node = value(node)
+            parts.append((ast.unparse(node), None))
+        # v0.4 (review C1): compared directly; "1 * value" made 0 of a missing value that is null
+        return compared(node, ast.Eq(), ast.Constant(int(wanted)))
+
+    def whole(node):
+        """Whether the node is made of whole numbers only (no condition, no unknown name)."""
+        if isinstance(node, ast.Constant):
+            return isinstance(node.value, int) and not isinstance(node.value, bool)
+        if isinstance(node, ast.Name):
+            return isWhole is not None and isWhole(node.id)
+        if isinstance(node, ast.BoolOp):
+            return all(whole(v) for v in node.values)
+        if isinstance(node, ast.BinOp):
+            return not isinstance(node.op, ast.Div) and whole(node.left) and whole(node.right)
+        return isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd, ast.Invert)) and whole(node.operand)
+
+    def bits(node):
+        """Whether "&" or "|" joins the bits of numbers: all are whole numbers, or one is a number such as 4 (not 0 or 1)."""
+        return isinstance(node, ast.BoolOp) and (whole(node) or any(
+            isinstance(v, ast.Constant) and whole(v) and v.value not in (0, 1) for v in node.values))
+
+    class Values(ast.NodeTransformer):
+        def generic_visit(self, node):
+            if bits(node):
+                # the review of GPT43.RI: inside "&" and "|" of numbers, "~4" turns the bits; it is not "not"
+                parts = [ast.UnaryOp(op=v.op, operand=value(v.operand)) if isinstance(v, ast.UnaryOp)
+                         and isinstance(v.op, ast.Invert) and whole(v.operand) else value(v) for v in node.values]
+                return joined(parts, ast.BitAnd if isinstance(node.op, ast.And) else ast.BitOr)
+            if isinstance(node, (ast.BoolOp, ast.Compare)) or (isinstance(node, ast.UnaryOp)
+                                                               and isinstance(node.op, (ast.Not, ast.Invert))):
+                return condition(node)
+            return super().generic_visit(node)
+
+    def value(node):
+        return Values().visit(node)
+
+    body = tree.body
+    if isinstance(body, ast.Name) and body.id in (menus or {}):
+        parts.append((body.id, body.id))
+        body = ast.Name(menus[body.id])
+    else:
+        body = value(body)
+        done = not bits(tree.body) and (isinstance(tree.body, (ast.Compare, ast.BoolOp)) or (
+            isinstance(tree.body, ast.UnaryOp) and isinstance(tree.body.op, (ast.Not, ast.Invert))))
+        if key == "selection_vector" and not done:
+            parts.append((ast.unparse(body), None))
+    return ast.unparse(body), parts
+
+
+def _vectorOf(entry, key):
+    """selection_vector or weights_vector as a list of texts or None (all rows, no weight); not given: [None]."""
+    value = entry.get(key)
+    if value is None:
+        return [None]
+    value = list(value) if isinstance(value, (list, tuple)) else [value]
+    if not value:
+        raise ValueError(f"facet_by / group_by: {key} is an empty list")
+    return [None if _isNone(v) else v for v in value]
+
+
+def _checkRows(cdsDict, table, expression, parts, text, key, median):
+    """What can be checked in Python: a selection holds only true and false (or 1 and 0), also each part of it that nothing
+    compares, and a weight is not negative when a median is asked for. Returns the parts that only the browser calculates
+    (an alias, a slider): the profile checks them there."""
+    data = (cdsDict.get(table) or {}).get("data")
+
+    def values(of):
+        """The values without the missing ones; None: the browser calculates them."""
+        names = {node.id for node in ast.walk(ast.parse(of, mode="eval")) if isinstance(node, ast.Name)}
+        if data is None or not all(v in data or v in math_functions for v in names):
+            return None
+        try:
+            out = np.asarray(evaluateRows(compile(of, of, "eval"), {v: data[v] for v in names if v in data},
+                                          {"__builtins__": {}}))
+        except Exception as err:
+            raise ValueError(f"facet_by / group_by: {key}: {text!r} cannot be calculated from the table's columns "
+                             f"({type(err).__name__}: {err})") from None
+        if out.dtype.kind not in "biuf":
+            raise ValueError(f"facet_by / group_by: {key}: {of!r} is not a number or a condition ({out.dtype})")
+        return out[~np.isnan(out)] if out.dtype.kind == "f" else out
+
+    in_browser = []
+    for part in parts:
+        found = values(part)
+        if found is None:
+            in_browser.append(part)
+        elif not np.isin(found, (0, 1)).all():
+            raise ValueError(f"facet_by / group_by: {key}: {part!r} has values other than true and false (1 and 0); a selection "
+                             f"is a condition, for example \"{part if part.isidentifier() else f'({part})'} > 0\"")
+    found = values(expression)
+    if key == "weights_vector" and median and found is not None and (found < 0).any():
+        raise ValueError(f"facet_by / group_by: weights_vector: {text!r} has negative values; a weighted median needs "
+                         f"weights >= 0")
+    return in_browser
+
+
+class _MenuEvents(list):
+    """The events of a parameter that holds the expressions of a menu's entries: each event is given to the menu, and gets
+    the expression of the chosen entry as its value."""
+    def __init__(self, menu, expressions):
+        super().__init__()
+        self.menu, self.expressions = menu, expressions
+
+    def append(self, event):
+        super().append(event)
+        from bokeh.models import CustomJS
+        attribute, callback = event
+        self.menu.setdefault("subscribed_events", []).append([attribute, CustomJS(
+            args={**callback.args, "entries_of_menu": self.expressions},
+            code="const chosen = entries_of_menu.find(e => e[0] === String(this.value ?? 'None'));\n"
+                 "if (chosen != null) (function() {" + callback.code + "\n}).call({value: chosen[1]})")])
+
+
+def _readSelection(cdsDict, paramDict, table, text, key, median):
+    """v0.2: the text of a selection or a weight, read and checked. A parameter with options as a condition, or as the whole
+    weight, is a menu: each option is treated as an entry of the list (None, "a & b", "not a"); a second parameter holds
+    the options' expressions. Returns (the expression, what the profile must check in the browser: [[part, name for the
+    message, menu or None, option or None]], the menu that is the whole weight or None)."""
+    second = {name: f"{name}_as_{'condition' if key == 'selection_vector' else 'weight'}" for name, p in paramDict.items()
+              if p.get("options") is not None and not isinstance(p.get("value"), list)}
+    data = (cdsDict.get(table) or {}).get("data")
+
+    def isWhole(name):
+        if name in paramDict:
+            value = paramDict[name].get("value")
+            return paramDict[name].get("options") is None and isinstance(value, (int, float)) and float(value).is_integer()
+        return data is not None and name in data and getattr(getattr(data[name], "dtype", None), "kind", "") in ("i", "u")
+    expression, parts = _rowExpression(text, key, second, isWhole)
+    check = [[p, text, None, None] for p in _checkRows(cdsDict, table, expression, [p for p, menu in parts if menu is None],
+                                                       text, key, median)]
+    menus = list(dict.fromkeys(menu for _, menu in parts if menu is not None))
+    for menu in menus:
+        expressions = []
+        for option in paramDict[menu]["options"]:
+            if _isNone(option):
+                expressions.append([str(option), "1"])
+                continue
+            made, of_option = _rowExpression(str(option), key, isWhole=isWhole)
+            check += [[p, str(option), menu, str(option)] for p in
+                      _checkRows(cdsDict, table, made, [p for p, _ in of_option], str(option), key, median)]
+            expressions.append([str(option), made])
+        if second[menu] not in paramDict:
+            now = dict(expressions).get(str(paramDict[menu]["value"]))
+            if now is None:
+                raise ValueError(f"facet_by / group_by: {key}: the value {paramDict[menu]['value']!r} of the parameter {menu!r} "
+                                 f"is not one of its options {paramDict[menu]['options']}")
+            paramDict[second[menu]] = {"name": second[menu], "value": now, "options": list(dict.fromkeys(e for _, e in expressions)),
+                                       "subscribed_events": _MenuEvents(paramDict[menu], expressions)}
+    return expression, check, menus[0] if expression in second.values() else None
+
+
+def _smallest(column):
+    """A calculated selection or weight in the smallest size that holds exactly the same numbers: 1 byte per row for a
+    selection, 4 for one multiplied with a weight of 32 bits; before, 4 and 8 bytes."""
+    values = np.asarray(column)
+    if values.dtype.kind not in "iuf" or values.dtype.itemsize < 4:
+        return column
+    for size in (np.uint8, np.float32):
+        if values.dtype == size:
+            break
+        with np.errstate(invalid="ignore", over="ignore"):
+            smaller = values.astype(size)
+        if np.array_equal(smaller, values, equal_nan=values.dtype.kind == "f") and not (size == np.uint8 and np.signbit(values).any()):
+            return smaller
+    return column
+
+
+def _isNone(value):
+    """An entry that means all rows, or no weight."""
+    return value is None or (isinstance(value, str) and value.strip().lower() == "none")
+
+
+def _profileOfSeries(cdsDict, paramDict, source, wanted, grid):
+    """The profile `source` for several selections and weights: a second histogram with the same axes and options, whose
+    weight is a list with one series per wanted (selection, weight). The series share the bins of the rows, which are
+    calculated once. Returns (the name of its profile, {(selection, weight): series})."""
+    projection = cdsDict[source]
+    hist = cdsDict[projection["source"]]
+    own = hist.get("weights")
+    if own in paramDict:
+        raise ValueError(f"facet_by / group_by: the histogram {hist['name']!r} takes its weight from the parameter {own!r}; "
+                         f"with selection_vector or weights_vector write the weights into weights_vector")
+    own_kind = (hist.get("series_kind") or {}).get(str(own), "weighted")
+    counts = bool(projection.get("counts"))
+    median = bool(hist.get("quantiles")) and not counts
+    series, kinds, conditions, unweighted, read = {}, {}, [], [], {}
+
+    for selection, weight in wanted:
+        factors, check, menu = [], [], None
+        for text, key in ((selection, "selection_vector"), (weight, "weights_vector")):
+            if text is not None:
+                if (text, key) not in read:
+                    read[(text, key)] = _readSelection(cdsDict, paramDict, hist.get("source"), text, key, median)
+                expression, of_text, menu = read[(text, key)]
+                factors.append(expression)
+                check += of_text
+        if not factors:
+            series[(selection, weight)] = own
+        else:
+            # a number first: the browser's product of a condition and a number is false, not 0, where the condition fails;
+            # 1 or 1.0, so that one column as a selection and as a weight are two series, each with its own statistics
+            series[(selection, weight)] = "*".join(["1" if weight is None else "1.0"] +
+                                                   [f"({f})" for f in factors + ([own] if own is not None else [])])
+        text = str(series[(selection, weight)])
+        kinds[text] = "weighted" if weight is not None or (own is not None and own_kind == "weighted") else "unweighted"
+        conditions += [[text] + c for c in check]
+        if weight is not None and menu is not None and not (own is not None and own_kind == "weighted"):
+            # the menu's entry "None": the statistics without a weight
+            unweighted.append([text, menu, [str(o) for o in paramDict[menu]["options"] if _isNone(o)]])
+    values = list(dict.fromkeys(series.values()))
+    # names that an expression can hold: the profile's columns are found by them
+    name = re.sub(r"\W", "_", f"{hist['name']}_of_{grid}", flags=re.ASCII)
+    while name in cdsDict or f"{name}_weights" in paramDict:
+        name += "_"
+    parameter = f"{name}_weights"
+    leave = ("cdsOrig", "cdsFull", "cdsSel", "filters", "sources", "legend_field", "marker", "colorZvar")
+    copied = {k: v for k, v in hist.items() if k not in leave}
+    if isinstance(copied.get("quantile_method"), dict):
+        copied.pop("quantile_method")        # one rule per series: of the histogram's own series
+    if counts:                               # rows are counted; nothing is averaged
+        copied = {k: v for k, v in copied.items() if not k.startswith("quantile")}
+        copied.update({"statistics": "dfdraw", "unbinned_projections": True})
+    axis = "counts" if counts else projection["axis"]
+    copied.update({"name": name, "weights": parameter, "series_kind": kinds, "series_of_grid": True})
+    paramDict[parameter] = {"name": parameter, "value": values, "options": values, "subscribed_events": []}
+    statistics, series_kind, method = checkProfileStatistics(copied, paramDict, cdsDict)
+    cdsDict[name] = copied
+    cdsDict[f"{name}_{axis}"] = {
+        **{k: v for k, v in projection.items() if k not in leave}, "name": f"{name}_{axis}", "source": name,
+        "weights": parameter, "statistics": statistics, "series_kind": series_kind, "quantile_method": method,
+        "conditions": conditions, "unweighted_entries": unweighted}
+    return f"{name}_{axis}", {k: str(v) for k, v in series.items()}
+
+
+def _checkSeveralCurves(variables, entry, cdsDict, paramDict):
+    """PHASE_5_6 delivery 2: a grid entry with several curves in each plot, from three lists:
+    - several Y: `source` and Y are lists of one length, or one of them is a single value used for all: Y number i is the
+      column Y[i] of the profile source[i]. Each Y has its own histogram, so a row that misses one Y still counts for the
+      others;
+    - selection_vector: conditions on the rows (columns, aliases or expressions; None: all rows);
+    - weights_vector: weights of the rows (None: no weight).
+    vector_compose "inner" (the default): curve i takes the i-th Y, selection and weight; a list of one value counts for
+    all curves. "outer": every combination, Y outermost, then the selection, then the weight. A selection is joined to the
+    page's cuts, a weight multiplied with the histogram's own.
+    Each profile is checked as a grid of its own; then X, the facets and the groups must be the same. Returns the grid's
+    description, as checkFacetGridEntry, with "curves": one description per curve."""
+    own = variables[-1] if isinstance(variables[-1], dict) else {}
+    sources = entry["source"] if isinstance(entry.get("source"), list) else [entry.get("source")]
+    sources = [_countsOf(cdsDict, paramDict, s) for s in sources]
+    ys = variables[1] if isinstance(variables[1], list) else [variables[1]]
+    if not sources or not ys:
+        raise ValueError(f"facet_by / group_by: an empty list; got source {entry.get('source')!r}, Y {variables[1]!r}")
+    n = max(len(sources), len(ys))
+    if len(sources) not in (1, n) or len(ys) not in (1, n):
+        raise ValueError(f"facet_by / group_by: several Y are pairs in the order of the lists: {len(sources)} sources "
+                         f"{sources} and {len(ys)} Y columns {ys}; give lists of one length, or one value for all")
+    pairs = list(zip(sources * n if len(sources) == 1 else sources, ys * n if len(ys) == 1 else ys))
+    selections, weights = _vectorOf(entry, "selection_vector"), _vectorOf(entry, "weights_vector")
+    compose = entry.get("vector_compose") or "inner"
+    if compose not in VECTOR_COMPOSE:
+        raise ValueError(f"facet_by / group_by: vector_compose {compose!r}; one of {list(VECTOR_COMPOSE)}")
+    names = {}
+    for key, of, values, nothing in (("selection_labels", "selection_vector", selections, "all rows"),
+                                     ("weights_labels", "weights_vector", weights, "no weight")):
+        given = entry.get(key)
+        if given is not None and (entry.get(of) is None or not isinstance(given, (list, tuple)) or len(given) != len(values)):
+            raise ValueError(f"{key} must be a list with one name per value of {of} ({len(values)}); got {given!r}")
+        names[of] = [str(w) for w in given] if given is not None else [nothing if v is None else str(v) for v in values]
+    lengths = [len(pairs), len(selections), len(weights)]
+    if compose == "outer":
+        order = list(itertools.product(*[range(k) for k in lengths]))
+    else:
+        n = max(lengths)
+        if any(k not in (1, n) for k in lengths):
+            raise ValueError(f"facet_by / group_by: {lengths[0]} Y, {lengths[1]} selections and {lengths[2]} weights: they are "
+                             f"combined in the order of the lists, so give lists of one length or one value for all; "
+                             f"vector_compose 'outer' draws all combinations")
+        order = [tuple(0 if k == 1 else i for k in lengths) for i in range(n)]
+    n = len(order)
+    # each profile with the selections and weights it needs, as series of one second histogram
+    vectors = entry.get("selection_vector") is not None or entry.get("weights_vector") is not None
+    profiles, checked = {}, {}
+    single = {k: v for k, v in own.items() if k not in SEVERAL_Y_KEYS + VECTOR_KEYS + ("curve_shown",)}
+
+    def described(source, y):
+        """The profile's description, checked as a grid of its own."""
+        # the labels are put into the entry so that the layout knows of several curves (a legend without groups)
+        one = {**{k: w for k, w in entry.items() if k not in VECTOR_KEYS + ("curve_shown",)}, "source": source,
+               "curve_labels": (entry.get("curve_labels") or ["several"]) if n > 1 else None, "_curves": n}
+        return checkFacetGridEntry([variables[0], [y], {**single, "source": source}], one, cdsDict, paramDict, several=True)
+
+    curves = []
+    for i, j, k in order:
+        source, y = pairs[i]
+        if (source, y) not in checked:
+            checked[(source, y)] = described(source, y)
+            if len(checked[(source, y)]["series"]) > 1:
+                raise ValueError(f"facet_by / group_by: the profile {source!r} has several weights "
+                                 f"{checked[(source, y)]['series']} of its own; write them into weights_vector instead")
+        one = checked[(source, y)]
+        if vectors:
+            if source not in profiles:
+                wanted = list(dict.fromkeys((selections[b], weights[c]) for a, b, c in order if pairs[a][0] == source))
+                profiles[source] = _profileOfSeries(cdsDict, paramDict, source, wanted, entry.get("name", f"grid_{source}"))
+            of_series, series = profiles[source]
+            one = {**one, "source": of_series, "weight": series[(selections[j], weights[k])]}
+        curves.append(one)
+    first = curves[0]
+    for (i, _, _), other in list(zip(order, curves))[1:]:
+        for what, a, b in [("X", first["x_label"], other["x_label"])] + [
+                (f"the {name}", [(x["name"], x["nbins"], list(x["edges"])) for x in first[key]],
+                 [(x["name"], x["nbins"], list(x["edges"])) for x in other[key]]) for key, name in
+                (("facets", "facet variables"), ("groups", "group variables"))] + [
+                ("the X axis", first["x_bins"], other["x_bins"])]:
+            if a != b:
+                raise ValueError(f"facet_by / group_by: several Y need one X, one set of facets and one of groups; {what} of "
+                                 f"{pairs[0][0]!r}: {a}, of {pairs[i][0]!r}: {b}")
+
+    def number(values):
+        """Each value's number among the different ones."""
+        return [list(dict.fromkeys(values)).index(v) for v in values]
+
+    # the different Y, selections and weights; the names of the curves say only what differs. (A curve written twice is
+    # drawn twice: then each place in the list of Y counts as one more Y)
+    parts = list(zip(number([pairs[i] for i, _, _ in order]), number([selections[j] for _, j, _ in order]),
+                     number([weights[k] for _, _, k in order])))
+    if len(set(parts)) != n:
+        parts = [(v, p[1], p[2]) for v, p in enumerate(parts)]
+    differ = [len({p[i] for p in parts}) > 1 for i in range(3)]
+    n_y = len({p[0] for p in parts})
+    y_names = [c["y_name"] for c in curves]
+    if len(set(y_names)) != n_y:
+        y_names = [c["y_label"] for c in curves]
+    labels = entry.get("curve_labels")
+    if labels is None:
+        labels = [", ".join(t for t, use in zip((y_names[v], names["selection_vector"][j], names["weights_vector"][k]), differ)
+                            if use) or y_names[v] for v, (_, j, k) in enumerate(order)]
+        if len(set(labels)) != n:
+            raise ValueError(f"facet_by / group_by: the curves have the names {labels}; give curve_labels, a list of "
+                             f"different names")
+    elif not isinstance(labels, list) or len(labels) != n or len(set(map(str, labels))) != n:
+        raise ValueError(f"curve_labels must be a list of {n} different names, one per curve; got {labels!r}")
+    labels = [str(w) for w in labels]
+    vtype = "line" if first["histtype"] else entry.get("visualization_type")          # a histogram's outline is a line
+    look = _curveLook(entry, own, first["style"], parts, labels, first["groups"], vtype)
+    if first["histtype"] and look["colors"]:
+        look["dashes"] = None                # the colour is enough, as in dfdraw; dashes make short steps hard to see
+    two = first["two"] and _twoGroupsLook(entry, first["style"], first["groups"], vtype,
+                                          [part for part in ("markers", "dashes") if look[part]], first["histtype"])
+    shown = set(labels) if entry.get("curve_shown") is None else \
+        _shownValues(paramDict, "curve_shown", entry["curve_shown"], labels, "curves")
+    # the Y title (dfdraw's rule, curvesLabel): one Y by its own title; several Y by the names given, if nothing else differs,
+    # else by the variables of one statistic; else by the titles of the Y
+    titles = [c["y_label"] for c in curves]
+    if n_y > 1 and not vectors and entry.get("curve_labels") is not None:
+        titles = labels
+    elif n_y > 1 and len({y for _, y in pairs}) == 1:
+        titles = y_names
+    heading = [w for w, use in zip(("variable", "selection", "weight"), differ) if use]
+    return {**first, "series": labels, "shown_curves": shown, "curves": curves, "look": look, "two": two,
+            "curves_title": ", ".join(heading).capitalize(),
+            "y_label": curvesLabel(titles)}
+
+
+def _histogramType(own, entry, counts, vtype, style):
+    """PHASE_5_6 delivery 2 (requirement R17): how the counts are drawn: one of HIST_TYPES, or None for lines or markers
+    through the counts (visualization_type). Left out both: dfdraw's hist.histtype."""
+    for key in ("histtype", "hist_errors"):
+        if not counts and own.get(key):
+            raise ValueError(f"facet_by / group_by: {key} is used with the counts of a histogram; the source "
+                             f"{own.get('source')!r} is a profile")
+    if own.get("hist_errors") not in (None, True, False):
+        raise ValueError(f"facet_by / group_by: hist_errors must be True or False; got {own['hist_errors']!r}")
+    if not counts:
+        return None
+    given = entry.get("histtype")
+    if given is not None and vtype is not None:
+        raise ValueError(f"facet_by / group_by: histtype {given!r} and visualization_type {vtype!r} are two ways to draw the "
+                         f"counts; give one of them")
+    if vtype is not None:
+        return None
+    kind = given if given is not None else styleValue("hist.histtype", NOT_GIVEN, style)
+    if kind not in HIST_TYPES:
+        raise ValueError(f"facet_by / group_by: histtype {kind!r}; one of {list(HIST_TYPES)}")
+    return kind
+
+
+def _pairsOf(hist, hvars, groups):
+    """The number of combinations of two group variables; 0 where the numbers of bins are not known yet."""
+    nbins = hist.get("nbins")
+    try:
+        n = [int(nbins[hvars.index(v)] if isinstance(nbins, list) else nbins) for v in groups]
+    except (TypeError, ValueError, IndexError):
+        return 0
+    return n[0] * n[1]
+
+
+def _twoGroupsLook(entry, style, group_axes, vtype, used, histtype=None):
+    """PHASE_5_6 delivery 2 (requirement R14, dfdraw's PHASE_13_120, sections 6 and 7): two group variables. All combinations
+    are drawn: the first variable gives the colour, the second one the marker and the line style together. With several Y the
+    line style is theirs, with several selections or weights the marker (`used`): the second variable then has the other one.
+    Two legends name the two variables. Options for two variables: group_labels [[names of the first], [names of the second]]
+    (one of them may be None), group_colors one per bin of the first, group_markers one per bin of the second.
+    No colour, marker or line style has two meanings: more bins than the style has are refused by name."""
+    first, second = group_axes
+    n0, n1 = first["nbins"], second["nbins"]
+    names = [first["name"], second["name"]]
+    possible = {"line": ["dashes"], "scatter": ["markers"]}.get(vtype or "line", ["markers", "dashes"])
+    free = [part for part in possible if part not in used]
+    words = {"markers": "marker", "dashes": "line style"}
+    if not free:
+        raise ValueError(f"facet_by / group_by: two group variables {names} together with several curves: the "
+                         f"{' and the '.join(words[p] for p in used if p in possible)} tell the curves apart, so nothing is left "
+                         f"for {names[1]!r}. Use it as a facet variable, or draw fewer lists")
+    labels = entry.get("group_labels")
+    if labels is None:
+        labels = [None, None]
+    if len(labels) != 2 or not all(v is None or (isinstance(v, (list, tuple)) and len(v) == n) for v, n in zip(labels, (n0, n1))):
+        raise ValueError(f"group_labels: with two group variables a list of two lists, {n0} names for {names[0]!r} and {n1} for "
+                         f"{names[1]!r} (None: the bins), or one name for each of the {n0 * n1} pairs; got {labels!r}")
+    given = [v is not None for v in labels]
+    labels = [[str(t) for t in v] if v is not None else [_intervalLabel(a["texts"], b) for b in range(a["nbins"])]
+              for v, a in zip(labels, group_axes)]
+    colors, markers = entry.get("group_colors"), entry.get("group_markers")
+    if colors is None:
+        many = styleValue("colors.many_groups", NOT_GIVEN, style)
+        colors = paletteColors(style["colors.palette"]) if "colors.palette" in style else \
+            groupColors(styleValue("colors.palette"), n0, "tab20" if many is None else many)
+        colors = list(dict.fromkeys(colors))
+        if n0 > len(colors):
+            raise ValueError(f"facet_by / group_by: {names[0]!r} has {n0} bins, the style has {len(colors)} colours; no colour is "
+                             f"used twice. Give group_colors, or a longer colors.palette")
+    elif len(colors) != n0:
+        raise ValueError(f"group_colors has {len(colors)} entries; with two group variables one for each of the {n0} bins of "
+                         f"{names[0]!r}, or one for each of the {n0 * n1} pairs")
+    width = styleValue("hist.linewidth" if histtype else "lines.linewidth", NOT_GIVEN, style)
+    dashes = [lineDash(code, width) for code in dict.fromkeys(styleValue("channels.cycles.linestyle", NOT_GIVEN, style))]
+    if markers is not None:
+        if "markers" not in free:
+            raise ValueError(f"facet_by / group_by: group_markers: the marker tells the curves apart here; {names[1]!r} has the "
+                             f"line style")
+        if len(markers) != n1:
+            raise ValueError(f"group_markers has {len(markers)} entries; with two group variables one for each of the {n1} bins of "
+                             f"{names[1]!r}, or one for each of the {n0 * n1} pairs")
+        markers = [bokehMarker(m) for m in markers]
+    else:
+        markers = list(dict.fromkeys(bokehMarker(m) for m in styleValue("channels.cycles.marker", NOT_GIVEN, style)))
+    room = len(markers) if "markers" in free else len(dashes)
+    if n1 > room:
+        raise ValueError(f"facet_by / group_by: {names[1]!r} has {n1} bins, the style has {room} "
+                         f"{words[free[0]]}s; none is used twice. Exchange the two variables, or give the style more "
+                         f"(channels.cycles.{'marker' if 'markers' in free else 'linestyle'})")
+
+    def bins(axis, named):
+        return "" if named else f" ({axis['nbins']} bin{'' if axis['nbins'] == 1 else 's'})"
+    word = {("markers", "dashes"): "Markers and line styles", ("markers",): "Markers", ("dashes",): "Line styles"}[tuple(free)]
+    return {"colors": list(colors[:n0]), "markers": markers[:n1] if "markers" in free else None,
+            "dashes": [dashes[k % len(dashes)] for k in range(n1)] if "dashes" in free else None, "labels": labels,
+            "titles": [f"Colors: {names[0]}{bins(first, given[0])}", f"{word}: {names[1]}{bins(second, given[1])}"]}
+
+
+def checkFacetGridEntry(variables, entry, cdsDict, paramDict, several=False):
     """PHASE_5_3 stage 2 (proposal v0.9, section 4.9): a figure entry with facet_by / group_by, checked in Python
     before the page is written; each wrong description is refused with a ValueError that names the wrong key,
     variable or value. Returns the grid's description: the projection, its histogram, X, the facet and group axes
@@ -798,7 +2133,22 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict):
     # finding C5: an option of the entry's own description that the grid does not use is refused by name; the
     # options of a group of figures (a dict alone in the figure array) are not checked, they serve other figures too
     own = variables[-1] if isinstance(variables[-1], dict) else {}
-    unused = [k for k in own if k not in GRID_ENTRY_KEYS]
+    # PHASE_5_6 delivery 2: lists of sources or of Y columns, selections and weights are several curves, each checked as
+    # a grid of its own (several=True)
+    if not several and (any(isinstance(v, list) and len(v) > 1 for v in (entry.get("source"), variables[1]))
+                        or any(entry.get(k) is not None for k in ("selection_vector", "weights_vector"))):
+        return _checkSeveralCurves(variables, entry, cdsDict, paramDict)
+    if not several:
+        if isinstance(entry.get("source"), list) and len(entry["source"]) == 1:
+            entry = {**entry, "source": entry["source"][0]}
+        alone = [k for k in SEVERAL_Y_KEYS + VECTOR_KEYS if own.get(k) is not None]
+        if alone:
+            raise ValueError(f"facet_by / group_by: {alone} are used with several curves (a list of sources or of Y columns, "
+                             f"selection_vector or weights_vector)")
+    if not several:
+        entry = {**entry, "source": _countsOf(cdsDict, paramDict, entry.get("source"))}
+    counts = isinstance(entry["source"], str) and bool((cdsDict.get(entry["source"]) or {}).get("counts"))
+    unused = [k for k in own if k not in GRID_ENTRY_KEYS and k not in SEVERAL_Y_KEYS + VECTOR_KEYS]
     if unused:
         raise ValueError(f"facet_by / group_by: the grid does not use the option(s) {unused}; a grid entry accepts "
                          f"{list(GRID_ENTRY_KEYS)}")
@@ -807,8 +2157,70 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict):
         raise ValueError(f"facet_by / group_by: visualization_type {vtype!r}; a grid draws {list(GRID_TYPES)} (lines "
                          f"when not given)")
     for key in entry:
-        if key in ("group_labels", "group_colors") and entry[key] is not None and not isinstance(entry[key], list):
+        if key in ("group_labels", "group_colors", "group_markers") and entry[key] is not None \
+                and not isinstance(entry[key], list):
             raise ValueError(f"{key} must be a list, one per group; got {entry[key]!r}")
+    # PHASE_5_6 group B: the entry's style (dfdraw's key names), its error bars and markers, each refused by name
+    style = checkStyle(entry.get("style"))
+    histtype = _histogramType(own, entry, counts, vtype, style)
+    error = entry.get("error", "none")
+    if counts:
+        if own.get("error") not in (None, "none"):
+            raise ValueError(f"facet_by / group_by: error {own['error']!r} is the error of a mean; for the counts of a histogram "
+                             f"give hist_errors=True (the square root of the sum of the squared weights)")
+        error = "none"
+    if error not in GRID_ERRORS:
+        raise ValueError(f"facet_by / group_by: error {error!r}; the error bars are one of {list(GRID_ERRORS)} "
+                         f"(none when not given)")
+    # group B v0.2 (review summary 3.6): an option or style key that changes nothing in this grid is refused by name
+    # group C: only what the entry itself gives; options given once for the page serve other figures too
+    marked = vtype == "scatter+line"
+    if not marked and own.get("group_markers") is not None:
+        raise ValueError(f"facet_by / group_by: ['group_markers'] are used only with visualization_type "
+                         f"'scatter+line', not {vtype!r}")
+    used_keys = {"colors.palette", "colors.many_groups"}
+    # group C: the layout's keys; a font of single plots does nothing in facets, and the other way round
+    in_facets = entry.get("facet_by") is not None
+    used_keys |= {k for k in LAYOUT_KEYS if k not in (
+        ("auto_title.fontsize", "auto_title.sel_fontsize", "legend.fontsize", "legend.position") if in_facets else
+        ("auto_title.facet_fontsize", "legend.facet_fontsize", "legend.facet_figure_fontsize", "facet.sharex", "facet.sharey",
+         "facet.label_format"))}
+    if marked or error != "none":
+        used_keys.add("lines.linewidth")                 # the line's and the error bars' width
+    if error != "none":
+        used_keys.add("profile.capsize")
+    if marked:
+        used_keys |= {"profile.markersize", "markers.cycle"}
+    if histtype:
+        used_keys |= {"hist.histtype", "hist.alpha", "hist.linewidth"} | ({"hist.edgecolor"} if histtype != "step" else set())
+    if counts and entry.get("hist_errors"):
+        used_keys |= {"hist.error_capsize", "hist.error_elinewidth"}
+    if isinstance(entry.get("group_by"), list) and len(entry["group_by"]) == 2:
+        used_keys |= {"channels.cycles.marker"} if marked or vtype == "scatter" else set()
+        used_keys |= {"channels.cycles.linestyle"} if vtype != "scatter" else set()
+    if several:                                          # what tells several Y apart (_curveLook)
+        used_keys.add("channels.default.vector")
+        if vtype in ("scatter", "scatter+line"):
+            used_keys.add("channels.cycles.marker")
+        if vtype != "scatter":
+            used_keys |= {"channels.cycles.linestyle", "lines.linewidth"}
+    own_style = own.get("style") or {}
+    unused_keys = sorted(k for k in own_style if k not in used_keys)
+    if unused_keys:
+        raise ValueError(f"facet_by / group_by: the style key(s) {unused_keys} are not used by this grid "
+                         f"(visualization_type {vtype!r}, error {error!r}); it uses {sorted(used_keys)}")
+    cycle = style.get("markers.cycle", ["o"])
+    if not isinstance(cycle, (list, tuple)) or not cycle:
+        raise ValueError(f"markers.cycle must be a non-empty list of marker codes; got {cycle!r}")
+    if style.get("colors.many_groups") is not None:          # None, the default of the style table: as left out
+        if style["colors.many_groups"] not in MANY_GROUPS:
+            raise ValueError(f"colors.many_groups {style['colors.many_groups']!r}: one of "
+                             f"{list(MANY_GROUPS)}")
+        if "colors.palette" in style and own_style.get("colors.many_groups") is not None:
+            raise ValueError("colors.many_groups applies to the default palette only; a colors.palette written in "
+                             "the style is used as it is (its colours repeat beyond its length)")
+    markers = [bokehMarker(m) for m in entry["group_markers"]] if marked and entry.get("group_markers") is not None \
+        else None
     source = entry.get("source")
     if not isinstance(source, str) or (cdsDict.get(source) or {}).get("type") != "projection":
         raise ValueError(f"facet_by / group_by: the source {source!r} is not a histogram projection (a profile); the "
@@ -816,6 +2228,24 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict):
     projection = cdsDict[source]
     hist_name = projection["source"]
     hist = cdsDict[hist_name]
+    dfdraw = hist.get("statistics") == "dfdraw"
+    if error == "sem" and not dfdraw:
+        raise ValueError(f"facet_by / group_by: error 'sem' needs the histogram {hist_name!r} with statistics "
+                         f"'dfdraw' (its profile has no column sem otherwise); give statistics='dfdraw' or error 'std'")
+    min_entries = entry.get("min_entries")
+    if min_entries is not None:
+        value = paramDict[min_entries]["value"] if isinstance(min_entries, str) and min_entries in paramDict \
+            else min_entries
+        # group B v0.2 (review summary 3.6): every value a slider or menu of the parameter can reach, its range's ends
+        # and its options, is a whole number >= 0 too (a fractional position of a slider's step acts as the next whole
+        # number, count >= 2.5 being count >= 3, so the step is not checked)
+        # group C: the range and the options may be a list, a tuple or a numpy array; 3.0 is the whole number 3
+        param = paramDict[min_entries] if isinstance(min_entries, str) and min_entries in paramDict else {}
+        reach = [v for key in ("options", "range") if param.get(key) is not None for v in param[key]]
+        if not all(isinstance(v, numbers.Real) and not isinstance(v, (bool, np.bool_)) and math.isfinite(v)
+                   and float(v).is_integer() and v >= 0 for v in [value] + reach):
+            raise ValueError(f"facet_by / group_by: min_entries {min_entries!r} must be a whole number >= 0, or the "
+                             f"name of a parameter with such a value (a point with fewer entries is not drawn)")
     hvars = list(hist.get("variables") or [])
     y_axis = projection["axis"]
     x_names = variables[0] if isinstance(variables[0], list) else [variables[0]]
@@ -823,19 +2253,35 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict):
     if len(x_names) != 1 or len(y_names) != 1 or not isinstance(x_names[0], str) or not isinstance(y_names[0], str):
         raise ValueError(f"facet_by / group_by: the grid draws one X and one Y column of the profile; got X {x_names!r}, "
                          f"Y {y_names!r}")
+    if histtype and min_entries is not None and min_entries != 0:
+        raise ValueError(f"facet_by / group_by: min_entries {min_entries!r}: a histogram draws every bin, also with few rows; "
+                         f"with visualization_type 'line', 'scatter' or 'scatter+line' the bins with fewer rows are left out")
     m = re.fullmatch(r"bin_center_(\d+)", x_names[0])
     if m is None or int(m.group(1)) == y_axis or int(m.group(1)) >= len(hvars):
         raise ValueError(f"facet_by / group_by: X must be bin_center_j of an axis of {hist_name!r} other than the "
                          f"profile's axis {y_axis}; got {x_names[0]!r}")
     x_axis = int(m.group(1))
-    # finding C5: both are required (proposal section 4.9: one or two variables each); a group-only entry failed
-    # with an IndexError
-    for key in ("facet_by", "group_by"):
-        if entry.get(key) is None:
-            raise ValueError(f"facet_by / group_by: {key} is missing; a grid names one or two facet variables "
-                             f"(facet_by) and one or two group variables (group_by)")
-    facets = _facetNames(entry, "facet_by")
-    groups = _facetNames(entry, "group_by")
+    # PHASE_5_6 group C (requirement R1): one of the two may be left out; each names one or two variables
+    if entry.get("facet_by") is None and entry.get("group_by") is None:
+        raise ValueError("facet_by / group_by: a grid needs facet_by or group_by, or both; each names one or two "
+                         "variables of the histogram")
+    facets = _facetNames(entry, "facet_by") if entry.get("facet_by") is not None else []
+    groups = _facetNames(entry, "group_by") if entry.get("group_by") is not None else []
+    without_groups = [k for k in ("group_labels", "group_colors", "group_markers", "group_shown")
+                      if own.get(k) is not None] if not groups else []
+    if without_groups:
+        raise ValueError(f"facet_by / group_by: {without_groups} are used only with group_by")
+    # PHASE_5_6 delivery 2, two group variables: colour for the first, marker and line style for the second one, in the new
+    # drawing; the older line and marker grids keep a colour for each pair, and so does a grid that gives a look for each pair
+    per_pair = [k for k in ("group_labels", "group_colors", "group_markers") if isinstance(entry.get(k), list)
+                and len(groups) == 2 and len(entry[k]) == _pairsOf(hist, hvars, groups)
+                and not any(isinstance(v, (list, tuple)) for v in entry[k])]
+    two = len(groups) == 2 and bool(marked or error != "none" or several or counts) and not per_pair
+    if (two or counts) and not entry.get("_curves"):
+        entry = {**entry, "_curves": 1}
+    # the page's own default ncols is -1 (not given); only the entry, or options given once for the page, set it
+    structure = _gridStructure({**entry, "ncols": own.get("ncols", None if entry.get("ncols") == -1 else entry.get("ncols"))},
+                               facets, style)
     for key, names in (("facet_by", facets), ("group_by", groups)):
         for v in names:
             if v not in hvars:
@@ -851,6 +2297,13 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict):
         raise ValueError(f"group_by: {both} also in facet_by; a variable is a facet or a group, not both")
     used = {y_axis, x_axis} | {hvars.index(v) for v in facets + groups}
     left = [hvars[j] for j in range(len(hvars)) if j not in used]
+    if counts:
+        if y_names[0] not in COUNT_COLUMNS:
+            raise ValueError(f"facet_by / group_by: the source {hist_name!r} is a histogram, so Y is one of "
+                             f"{list(COUNT_COLUMNS)}; got {y_names[0]!r}. A mean or median needs a profile, for example "
+                             f"{hist_name + '_0'!r}")
+        y_names = [COUNT_COLUMNS[y_names[0]]]
+        error = f"{y_names[0]}_error" if entry.get("hist_errors") else "none"
     if left:
         raise ValueError(f"facet_by / group_by: the histogram's axis {left} is neither X nor a facet nor a group; its "
                          f"bins would be drawn on one line. Give it to facet_by or group_by, or leave it out of the "
@@ -912,11 +2365,20 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict):
         return out
 
     facet_axes, group_axes = axes_of(facets), axes_of(groups)
+    n_cells = int(np.prod([a["nbins"] for a in facet_axes])) if facet_axes else 1
+    if structure and n_cells > styleValue("grid.max_cells", NOT_GIVEN, style):
+        raise ValueError(f"facet_by / group_by: the grid has {n_cells} cells; at most "
+                         f"{styleValue('grid.max_cells', NOT_GIVEN, style)} are drawn (the style's grid.max_cells)")
     n_groups = int(np.prod([a["nbins"] for a in group_axes])) if group_axes else 1
-    for key in ("group_labels", "group_colors"):
+    weights = projection.get("weights")
+    if isinstance(weights, str) and weights in paramDict and isinstance(paramDict[weights]["value"], list) \
+            and len(paramDict[weights]["value"]) > 1:
+        two = False                          # the profile's own list of weights takes marker and line style
+    if two:
+        two = _twoGroupsLook(entry, style, group_axes, "line" if histtype else vtype, [], histtype)
+    for key in () if two else ("group_labels", "group_colors") + (("group_markers",) if marked else ()):
         if entry.get(key) is not None and len(entry[key]) != n_groups:
             raise ValueError(f"{key} has {len(entry[key])} entries; the grid has {n_groups} groups")
-    weights = projection.get("weights")
     if isinstance(weights, str) and weights in paramDict and isinstance(paramDict[weights]["value"], list):
         series = [str(w) for w in paramDict[weights]["value"]]
     else:
@@ -939,7 +2401,16 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict):
                          f"differ")
     return {"source": source, "hist": hist_name, "x": x_names[0], "y": y_names[0], "x_axis": x_axis,
             "facets": facet_axes, "groups": group_axes, "n_groups": n_groups, "series": series,
-            "shown_groups": shown_groups, "shown_curves": shown_curves}
+            "shown_groups": shown_groups, "shown_curves": shown_curves,
+            # PHASE_5_6 group C
+            "structure": structure, "x_label": hvars[x_axis], "y_name": "Count" if counts else hvars[y_axis],
+            # PHASE_5_6 delivery 2
+            "two": two, "counts": counts, "histtype": histtype,
+            "x_bins": (nbins[x_axis] if isinstance(nbins, list) else nbins, list(ranges[x_axis])),
+            "y_label": "Count" if counts else f"<{hvars[y_axis]}>" if y_names[0] == "mean" else f"{y_names[0]}({hvars[y_axis]})",
+            # PHASE_5_6 group B
+            "style": style, "error": error, "markers": markers, "min_entries": min_entries,
+            "count_column": "count" if dfdraw or counts else "entries"}
 
 
 def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunctionDict, memoized_columns, aliasDict,
@@ -955,35 +2426,153 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
       number at a time (a DownsamplerCDS with a ColumnFilter on bin_index_j, then on "weights"), each step shared by
       the lines below it. Not an intersection filter: it counts incrementally over rows of a fixed number, and the
       profile's number of rows changes with a live number of X bins (test B8).
-    - Group k has Category10 colour k (group_colors overrides), curve v its own dash; one legend for the grid: the
+    - Group k has colour k of the style table's colors.palette (styleTable.py; by default dfdraw's tab10, which is
+      Category10; group_colors overrides), curve v its own dash; one legend for the grid: the
       group labels (group_labels, by default the bin interval) then the curve labels.
     - group_shown and curve_shown name list parameters; they change only the lines' visibility.
     - visualization_type "scatter" (review of step 2, finding C5): markers instead of lines, the group's colour and one
       marker shape per curve (CURVE_MARKERS); the legend shows the curves by their marker.
+    - PHASE_5_6 group B, as dfdraw draws a profile:
+      - visualization_type "scatter+line": per group a marker joined by a line, both reading the group's rows; the
+        marker of group k is dfdraw's markers.cycle[k] (group_markers overrides), its size profile.markersize (size
+        overrides, in pixels), the line's width matplotlib's lines.linewidth; with several curves, curve v its dash;
+      - error "sem" or "std": an error bar of y -/+ that column at each point, with caps of profile.capsize, in the
+        group's colour, reading the same rows (so the same points); "none" (the default) draws none. v0.2: a bin with
+        one row has no bar (dfdraw's statistics); an invisible segment between the bar's ends puts them in the cell's
+        automatic Y range;
+      - min_entries (a number, or a parameter for a slider): a point of a bin with fewer rows is not drawn (dfdraw's
+        rule on rows: the column count with dfdraw's statistics, else entries), joined to the entry's filter by a
+        logical "and" (v0.2);
+      - the colours: more than 10 groups switch tab10 to tab20 as colors.many_groups says (v0.2: left out, "tab20"
+        for the new drawing and "repeat" for the older grids); a colors.palette written in the style is used as it
+        is; a size that names a parameter follows its slider (v0.2);
+      - a style key that changes nothing in this grid is refused by name (v0.2);
+      - the values come from the entry's style, then the defaults of the style table (styleTable.py); the markers,
+        lines and error bars of group k are shown and hidden together.
+    - PHASE_5_6 delivery 2, several Y, selections and weights (_checkSeveralCurves, _curveLook): curve v is its own
+      profile, another column of the same one, or one of its series, with its own rows, minimum of entries and error bars;
+      it is named by curve_labels (by default what differs: the Y variable, the selection, the weight) and shown by
+      curve_shown; the groups keep the colour, several Y take the line style, several selections or weights the marker.
+    - PHASE_5_6 delivery 2, two group variables (_twoGroupsLook): colour for the first, marker and line style for the second;
+      group k is k1 * n2 + k2 as before.
+    - PHASE_5_6 delivery 2, counts: the source is a histogram with the axes X, facets and groups, Y is bin_count (the sum of
+      the weights) or count (the rows). histtype "step", "stepfilled" or "bar" draws it as dfdraw does (hist.histtype when
+      left out), visualization_type as lines or markers; hist_errors=True adds the square root of the sum of the squared
+      weights.
     Returns the grid (GridBox) and the memoized columns."""
-    from bokeh.models import LegendItem
+    from bokeh.models import LegendItem, Whisker
     desc = checkFacetGridEntry(variables, entry, cdsDict, paramDict)
+    style, structure = desc["style"], desc["structure"]
     source, x_name, y_name = desc["source"], desc["x"], desc["y"]
     facet_axes, group_axes, series = desc["facets"], desc["groups"], desc["series"]
+    # PHASE_5_6 delivery 2: with several Y, selections or weights, each curve is a profile, or one series of it, with its
+    # own look (several); a profile with a list of weights of its own draws all its series, as before (with_weights)
+    several = desc.get("curves")
+    look = desc["look"] if several else None
     with_curves = len(series) > 1
-    name = entry.get("name", f"grid_{source}")
-    columns = [x_name, y_name] + [f"bin_index_{a['axis']}" for a in facet_axes + group_axes]
-    if with_curves:
-        columns.append("weights")
-    _, _, memoized_columns, used = getOrMakeColumns(columns, [source] * len(columns), cdsDict, paramDict,
-                                                    jsFunctionDict, memoized_columns, aliasDict,
-                                                    cdsFullGetter=getOrMakeCdsFull)
-    sources.update(used)
-    filter_name = None
-    if entry.get("filter") is not None:
-        filter_columns, _, memoized_columns, used = getOrMakeColumns([entry["filter"]], [source], cdsDict, paramDict,
-                                                                     jsFunctionDict, memoized_columns, aliasDict,
-                                                                     cdsFullGetter=getOrMakeCdsFull)
+    with_weights = with_curves and not several
+    two, counts, histtype = desc["two"], desc["counts"], desc["histtype"]
+    name = entry.get("name", f"grid_{desc['hist'] if counts else source}")
+    error = desc["error"]
+
+    profiles = []                            # v0.2: those whose selections are checked in the browser
+
+    def checkInBrowser(of):
+        """The columns that must hold a condition, and the menus' chosen entries, are given to the profile."""
+        nonlocal memoized_columns
+        conditions, unweighted = of.get("conditions") or [], of.get("unweighted_entries") or []
+        profile = getOrMakeCdsOrig(cdsDict, paramDict, of["name"])
+        if not (conditions or unweighted) or profile.conditions or profile.unweighted_entries:
+            return
+        table = cdsDict[of["source"]].get("source")
+        # a parameter alone is no column: 1 * the parameter is one
+        texts = [f"1*({c[1]})" if c[1] in paramDict else c[1] for c in conditions]
+        columns, _, memoized_columns, used = getOrMakeColumns(texts, [table] * len(texts), cdsDict, paramDict, jsFunctionDict,
+                                                              memoized_columns, aliasDict, cdsFullGetter=getOrMakeCdsFull)
         sources.update(used)
-        filter_name = filter_columns[0]["name"]
-    rows = makeCdsSel(cdsDict, paramDict, source, filter_name)       # the profile's rows that pass the entry's filter
+        profile.conditions = [[c[0], column["name"]] + c[2:] for c, column in zip(conditions, columns or [])]
+        profile.unweighted_entries = unweighted
+        menus = list(dict.fromkeys([c[3] for c in conditions if c[3] is not None] + [u[1] for u in unweighted]))
+        profile.chosen = [[m, str(paramDict[m]["value"])] for m in menus]
+        for m in menus:                      # before the events that calculate the menu's column
+            paramDict[m]["subscribed_events"].insert(0, ["value", CustomJS(args={"profile": profile, "menu": m}, code="""
+                profile.chosen = profile.chosen.map(c => c[0] === menu ? [menu, String(this.value ?? "None")] : c)""")])
+        if conditions:
+            profiles.append(profile)
+
+    def prepared(one):
+        """The rows of one profile that the grid draws, and the names of its columns: {"rows", "x", "y", "ends" (of the
+        error bars, or None), "facets", "groups"}; `one` is the description of a grid with one Y."""
+        nonlocal memoized_columns
+        source = one["source"]
+        columns = [one["x"], one["y"]] + ([f"bin_{end}_{one['x_axis']}" for end in ("bottom", "top")] if histtype else [])
+        columns += [f"bin_index_{a['axis']}" for a in one["facets"] + one["groups"]]
+        if with_weights or one.get("weight") is not None:
+            columns.append("weights")
+        _, _, memoized_columns, used = getOrMakeColumns(columns, [source] * len(columns), cdsDict, paramDict,
+                                                        jsFunctionDict, memoized_columns, aliasDict,
+                                                        cdsFullGetter=getOrMakeCdsFull)
+        sources.update(used)
+        checkInBrowser(cdsDict[source])
+        filter_name = None
+        # PHASE_5_6 group B: min_entries is a condition on the rows of each bin, joined to the entry's own filter with a
+        # logical 'and': the bitwise '&' would lose a filter with an even number (2 & true is 0)
+        conditions = [f"({entry['filter']})"] if entry.get("filter") is not None else []
+        params_of_filter = paramDict
+        if one["min_entries"] is not None:
+            minimum = one["min_entries"]
+            if isinstance(minimum, str) and paramDict[minimum].get("options") is not None:
+                # group C: a menu. In an expression a parameter with options names a column (one of its options); here
+                # its value is a number. The condition reads the same value through a second name without options, whose
+                # events are those of the menu (the menu's text "3" is compared as the number 3)
+                menu = paramDict[minimum]
+                minimum = f"{minimum}_as_number"
+                params_of_filter = {**paramDict, minimum: {"name": minimum, "value": menu["value"],
+                                                           "subscribed_events": menu.setdefault("subscribed_events", [])}}
+            conditions.append(f"({one['count_column']} >= {minimum})")
+        if conditions:
+            filter_columns, _, memoized_columns, used = getOrMakeColumns(
+                [" and ".join(conditions)], [source], cdsDict, params_of_filter, jsFunctionDict, memoized_columns, aliasDict,
+                cdsFullGetter=getOrMakeCdsFull)
+            sources.update(used)
+            filter_name = filter_columns[0]["name"]
+        # PHASE_5_6 group B: the ends of the error bars, y -/+ the error column, computed once on the profile's rows
+        ends = None
+        if error != "none":
+            # group B v0.2 (review summary 3.3): one row has no spread, so no bar, as in dfdraw (the profile's std and
+            # sem are 0 there; 0 / 0 is NaN in the browser, and a Whisker leaves out a NaN end). The classic statistics
+            # have no count of rows (entries is the sum of the weights), so their bars stay as before
+            # (a count of one row has its error)
+            size_of = f"({error} if {one['count_column']} > {0 if counts else 1} else 0 / 0)" if one["count_column"] == "count" else error
+            made, _, memoized_columns, used = getOrMakeColumns([f"{one['y']} - {size_of}", f"{one['y']} + {size_of}"],
+                                                               [source] * 2, cdsDict, paramDict, jsFunctionDict,
+                                                               memoized_columns, aliasDict, cdsFullGetter=getOrMakeCdsFull)
+            sources.update(used)
+            ends = (made[0]["name"], made[1]["name"])
+        # the profile's rows that pass the entry's filter
+        return {"rows": makeCdsSel(cdsDict, paramDict, source, filter_name), "x": one["x"], "y": one["y"], "ends": ends,
+                "facets": one["facets"], "groups": one["groups"], "x_axis": one["x_axis"]}
+
+    if several:
+        rows_of = {}
+        for one in several:                  # curves of one profile and one Y column share their rows
+            key = (one["source"], one["y"])
+            if key not in rows_of:
+                if one.get("weight") is not None:            # a menu of columns in a selection writes into the table's model
+                    getOrMakeCdsFull(cdsDict, paramDict, cdsDict[cdsDict[one["source"]]["source"]].get("source"))
+                try:
+                    rows_of[key] = prepared(one)
+                except KeyError as err:
+                    if one.get("weight") is None:
+                        raise
+                    raise ValueError(f"facet_by / group_by: selection_vector {entry.get('selection_vector')!r}, weights_vector "
+                                     f"{entry.get('weights_vector')!r}: {err.args[0]}") from err
+        drawn_from = [rows_of[(one["source"], one["y"])] for one in several]
+    else:
+        drawn_from = [prepared(desc)] * len(series)
+    error_ends = drawn_from[0]["ends"]
     profile = getOrMakeCdsOrig(cdsDict, paramDict, source)
-    labels = getattr(profile, "weights_labels", None) or {}
+    labels = {} if several else getattr(profile, "weights_labels", None) or {}
     # the rows narrowed one bin number (or curve) at a time; each step is shared by the lines below it
     narrowed = {}
 
@@ -995,73 +2584,324 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
         return narrowed[key]
 
     nb = [a["nbins"] for a in facet_axes]
-    cells = [(0, c) for c in range(nb[0])] if len(nb) == 1 else [(r, c) for r in range(nb[0]) for c in range(nb[1])]
-    if not facet_axes:
-        cells = [(0, 0)]
+    cells = [(0, 0)] if not nb else [(0, c) for c in range(nb[0])] if len(nb) == 1 else \
+        [(r, c) for r in range(nb[0]) for c in range(nb[1])]
     group_bins = [tuple(int(x) for x in idx) for idx in np.ndindex(*[a["nbins"] for a in group_axes])] \
         if group_axes else [()]
-    palette = entry.get("group_colors") or list(all_palettes["Category10"][10])
-    group_labels = entry.get("group_labels") or [
+    # PHASE_5_6: the default colours come from the style table (colors.palette, dfdraw's tab10 = Category10). With more
+    # than 10 groups, tab10 becomes tab20 (the Architect, 2026-12-23) as colors.many_groups says (D2, 2026-12-24): left
+    # out, "tab20" for the new drawing (markers joined by lines, or error bars) and "repeat" for the older grids. A
+    # palette written in the style is used as it is (group B v0.2, review summary 3.5)
+    many = styleValue("colors.many_groups", NOT_GIVEN, style)
+    if many is None:
+        many = "tab20" if entry.get("visualization_type") == "scatter+line" or desc["error"] != "none" or counts else "repeat"
+    palette = entry.get("group_colors") or (paletteColors(style["colors.palette"]) if "colors.palette" in style
+                                            else groupColors(styleValue("colors.palette"), desc["n_groups"], many))
+    group_labels = (None if two else entry.get("group_labels")) or [
         ", ".join(_intervalLabel(a["texts"], b) for a, b in zip(group_axes, gb)) or y_name for gb in group_bins]
     # finding C5: a scatter grid draws markers, the marker telling the curves apart (section 4.4); else lines
     scatter = entry.get("visualization_type") == "scatter"
+    marked = entry.get("visualization_type") == "scatter+line"        # PHASE_5_6 group B
+    # group B v0.2 (review summary 3.4): a size that names a parameter follows its slider, as in an ordinary figure
     size = entry.get("size", 2)
+    size_name = None
     if isinstance(size, str) and size in paramDict:
-        size = paramDict[size]["value"]
-    width, height = options.get("plot_width", 600), (entry.get("facetGrid") or {}).get("plot_height") or 200
+        size_name, size = size, paramDict[size]["value"]
+    if marked:
+        # PHASE_5_6 group B: dfdraw's marker by group rank, its size in points (a given size is in pixels, as in
+        # every RootInteractive figure), the line's and error bars' width, the caps (full width = 2 x capsize)
+        group_markers = desc["markers"] or [bokehMarker(m) for m in styleValue("markers.cycle", NOT_GIVEN, style)]
+        # the entry's own options (the merged options hold the page's default size 2 for every figure)
+        own = variables[-1] if isinstance(variables[-1], dict) else {}
+        size = own["size"] if "size" in own else ptToPx(styleValue("profile.markersize", NOT_GIVEN, style))
+        size_name = None
+        if isinstance(size, str) and size in paramDict:
+            size_name, size = size, paramDict[size]["value"]
+    line_px = ptToPx(styleValue("lines.linewidth", NOT_GIVEN, style)) if marked or error_ends else 2
+    cap_px = 2 * ptToPx(styleValue("profile.capsize", NOT_GIVEN, style))
+    error_px = line_px
+    if counts:                               # dfdraw's error bars of a histogram
+        error_px = ptToPx(styleValue("hist.error_elinewidth", NOT_GIVEN, style))
+        cap_px = 2 * ptToPx(styleValue("hist.error_capsize", NOT_GIVEN, style))
+    if histtype:
+        line_px = ptToPx(styleValue("hist.linewidth", NOT_GIVEN, style))
+        hist_alpha = styleValue("hist.alpha", NOT_GIVEN, style)
+        hist_edge = styleValue("hist.edgecolor", NOT_GIVEN, style)
+        size, size_name = 10, None           # the coloured square in the legend
+    group_dashes = None
+    if two:                                  # group k = k1 * n2 + k2: colour k1, marker and line style k2
+        n2 = group_axes[1]["nbins"]
+        palette = [two["colors"][k // n2] for k in range(len(group_bins))]
+        if two["markers"]:
+            group_markers = [two["markers"][k % n2] for k in range(len(group_bins))]
+        if two["dashes"]:
+            group_dashes = [two["dashes"][k % n2] for k in range(len(group_bins))]
+    # group C: the entry's own options (merged with those given once for the page), then the page's arguments
+    width, height = entry.get("plot_width", 600), (entry.get("facetGrid") or {}).get("plot_height") or 200
     figures, renderers = {}, []
+    # what tells the curves apart: several Y, selections and weights by _curveLook, a profile's own list as before
+    curve_markers = look["markers"] or [("circle", 0.0)] * len(series) if several else [(m, 0.0) for m in CURVE_MARKERS]
+    curve_dashes = look["dashes"] or ["solid"] * len(series) if several else CURVE_DASHES
     for (r, c) in cells:
-        fig = figure(width=width, height=height, tools=options["tools"], x_axis_type=options["x_axis_type"],
-                     y_axis_type=options["y_axis_type"], sizing_mode="stretch_width", name=f"{name}[{r},{c}]")
-        cell_bins = [(facet_axes[0]["axis"], c)] if len(facet_axes) == 1 else \
-            [(facet_axes[0]["axis"], r), (facet_axes[1]["axis"], c)] if facet_axes else []
-        cell_rows = rows
-        for a, b in cell_bins:
-            cell_rows = narrow(cell_rows, f"bin_index_{a}", b, f"{name}[{r},{c}] rows" if (a, b) == cell_bins[-1]
-                               else f"{name}[{r},*] rows")
+        fig = figure(width=width, height=height, tools=entry["tools"], x_axis_type=entry["x_axis_type"],
+                     y_axis_type=entry["y_axis_type"], sizing_mode="stretch_width", name=f"{name}[{r},{c}]")
+        if structure:                        # the automatic Y range follows the shown groups and curves
+            # v0.2: without a shown curve the range is that of all curves, so that the axis has numbers
+            # the review of Claude20.RI: while nothing is drawn, the axes keep their last numbers
+            fig.x_range = KeptDataRange1d(counts=counts)
+            fig.y_range = KeptDataRange1d(counts=counts, from_zero=counts, only_visible=bool(desc["shown_groups"]) and bool(desc["shown_curves"]))
+        cell_bins = [c] if len(facet_axes) == 1 else [r, c] if facet_axes else []
+        cell_sources, cell_columns, cell_curves = [], [], []
         for k, gb in enumerate(group_bins):
-            group_rows = cell_rows
-            for a, b in zip(group_axes, gb):
-                group_rows = narrow(group_rows, f"bin_index_{a['axis']}", b, f"{name}[{r},{c}]:{k} rows")
             for v, w in enumerate(series):
+                one = drawn_from[v]
+                x_name, y_name, error_ends = one["x"], one["y"], one["ends"]
+                of_curve = f" of {v}" if several else ""
+                rows = one["rows"]
+                for i, (a, b) in enumerate(zip(one["facets"], cell_bins)):
+                    rows = narrow(rows, f"bin_index_{a['axis']}", b, (f"{name}[{r},{c}] rows" if i + 1 == len(cell_bins)
+                                                                      else f"{name}[{r},*] rows") + of_curve)
+                for a, b in zip(one["groups"], gb):
+                    rows = narrow(rows, f"bin_index_{a['axis']}", b, f"{name}[{r},{c}]:{k} rows" + of_curve)
                 line_name = f"{name}[{r},{c}]:{k}" + (f":{v}" if with_curves else "")
-                line_rows = narrow(group_rows, "weights", w, f"{line_name} rows") if with_curves else group_rows
+                weight = w if with_weights else several[v].get("weight") if several else None
+                line_rows = rows if weight is None else narrow(rows, "weights", weight, f"{line_name} rows")
                 shown = str(k) in desc["shown_groups"] and w in desc["shown_curves"]
-                if scatter:
-                    renderer = fig.scatter(x=x_name, y=y_name, source=line_rows, marker=CURVE_MARKERS[v], size=size,
-                                           fill_color=palette[k % len(palette)], line_color=palette[k % len(palette)],
-                                           name=line_name, visible=shown)
+                colour = palette[k % len(palette)] if not (look and look["colors"]) else look["colors"][v]
+                dash = group_dashes[k] if group_dashes else curve_dashes[v]
+                drawn = []
+                if histtype:
+                    steps = HistogramOutline(source=line_rows, left=f"bin_bottom_{one['x_axis']}", height=y_name,
+                                             right=f"bin_top_{one['x_axis']}", bars=histtype == "bar",
+                                             log=entry["y_axis_type"] == "log", name=f"{line_name} steps")
+                    filled = histtype != "step"
+                    drawn.append(fig.line(x="x", y="y", source=steps, line_color=hist_edge if filled else colour, line_dash=dash,
+                                          line_alpha=hist_alpha, line_width=line_px, name=line_name, visible=shown))
+                    if filled:               # under its line: matplotlib draws the filled shape and its edge together
+                        drawn.append(fig.varea(x="x", y1="base", y2="y", source=steps, fill_color=colour, fill_alpha=hist_alpha,
+                                               name=f"{line_name}/area", visible=shown))
+                        i = fig.renderers.index(drawn[0])
+                        fig.renderers[i:] = [drawn[1], drawn[0]]
+                elif scatter:
+                    marker, angle = group_markers[k] if two and two["markers"] else curve_markers[v]
+                    drawn.append(fig.scatter(x=x_name, y=y_name, source=line_rows, marker=marker, angle=angle, size=size,
+                                             fill_color=colour, line_color=colour, name=line_name, visible=shown))
+                    if size_name is not None:
+                        paramDict[size_name]["subscribed_events"].append(["value", drawn[-1].glyph, "size"])
                 else:
-                    renderer = fig.line(x=x_name, y=y_name, source=line_rows, line_color=palette[k % len(palette)],
-                                        line_dash=CURVE_DASHES[v], line_width=2, name=line_name, visible=shown)
-                renderer.tags = [{"group": str(k), "curve": w}]
-                renderers.append(renderer)
+                    drawn.append(fig.line(x=x_name, y=y_name, source=line_rows, line_color=colour,
+                                          line_dash=dash, line_width=line_px if marked else 2,
+                                          name=line_name, visible=shown))
+                if marked:
+                    marker, angle = look["markers"][v] if look and look["markers"] else group_markers[k % len(group_markers)]
+                    drawn.append(fig.scatter(x=x_name, y=y_name, source=line_rows, marker=marker, angle=angle,
+                                             size=size, fill_color=colour, line_color=colour,
+                                             name=f"{line_name}/markers", visible=shown))
+                    if size_name is not None:
+                        paramDict[size_name]["subscribed_events"].append(["value", drawn[-1].glyph, "size"])
+                if error_ends is not None:
+                    # the bar from y - error to y + error at each point of the line, with dfdraw's caps
+                    # v0.2: no cap where the bar ends inside the marker
+                    caps = [MarkerTeeHead(size=cap_px, line_color=colour, line_width=error_px,
+                                          marker_size=size if marked or scatter else 0) for _ in range(2)]
+                    if size_name is not None and (marked or scatter):
+                        for cap in caps:
+                            paramDict[size_name]["subscribed_events"].append(["value", cap, "marker_size"])
+                    bars = Whisker(source=line_rows, base=x_name, lower=error_ends[0], upper=error_ends[1],
+                                   dimension="height", line_color=colour, line_width=error_px, name=f"{line_name}/errors",
+                                   visible=shown,
+                                   lower_head=caps[0], upper_head=caps[1])
+                    fig.add_layout(bars)
+                    drawn.append(bars)
+                    # group B v0.2 (review summary 3.2): the cell's automatic Y range (DataRange1d) counts glyphs, not
+                    # annotations; this segment, not visible, holds the bars' two ends, so a long bar is not cut off
+                    drawn.append(fig.segment(x0=x_name, x1=x_name, y0=error_ends[0], y1=error_ends[1],
+                                             source=line_rows, line_alpha=0, nonselection_line_alpha=0,
+                                             muted_line_alpha=0,
+                                             name=f"{line_name}/reach", visible=shown))
+                for renderer in drawn:
+                    renderer.tags = [{"group": str(k), "curve": w}]
+                    renderers.append(renderer)
+                cell_sources.append(line_rows)
+                cell_columns.append(y_name)
+                cell_curves.append(drawn[0])
+        if structure:
+            _noDataText(fig, cell_sources, ["count"] * len(cell_sources) if counts else cell_columns, profiles, cell_curves, counts)
+        if not figures:                      # the first cell; only where the quantiles may be counted
+            counted = {}
+            for one in several or [desc]:
+                algorithm = cdsDict[one["source"]].get("quantile_algorithm")
+                options_of = paramDict[algorithm].get("options") if algorithm in paramDict else [algorithm]
+                if one["y"].startswith("quantile_") and "counted" in (options_of or []):
+                    counted[one["source"]] = getOrMakeCdsOrig(cdsDict, paramDict, one["source"])
+            if counted:
+                _countedText(fig, cell_sources, cell_columns, list(counted.values()))
         figures[(r, c)] = fig
     # the grid's legend: group k by a stand-in line of its colour, then curve v by one of its dash (section 4.4);
     # drawn by renderers without rows, so that it stays the same whatever is shown or selected
     first = figures[cells[0]]
     empty = ColumnDataSource(data={x_name: [], y_name: []})
-    items = []
-    for k, label in enumerate(group_labels):
-        r = first.line(x=x_name, y=y_name, source=empty, line_color=palette[k % len(palette)], line_width=2)
-        items.append(LegendItem(label=str(label), renderers=[r]))
-    if with_curves:
-        for v, w in enumerate(series):
-            if scatter:
-                r = first.scatter(x=x_name, y=y_name, source=empty, marker=CURVE_MARKERS[v], size=max(size, 6),
-                                  fill_color="gray", line_color="gray")
-            else:
-                r = first.line(x=x_name, y=y_name, source=empty, line_color="gray", line_dash=CURVE_DASHES[v],
-                               line_width=2)
-            items.append(LegendItem(label=str(labels.get(w, w)), renderers=[r]))
-    first.add_layout(Legend(items=items))
+    # group C, for a legend inside a cell: Bokeh draws a symbol only for a source with a row, so the one row without a
+    # position of the older legend strip, which draws no point and counts for no range. (A plain ColumnDataSource with
+    # one row does the same, but made every cut 2.5 times slower with 100 cells: measured, the reason is not known.)
+    no_position = LegendRows(sources=[], names=[x_name, y_name], column_names=[x_name, y_name])
+
+    # PHASE_5_6 delivery 2, several Y: the entries of the legend(s), {"label", "color", "dash", "marker", "angle"}: the
+    # groups by colour (and by marker, where it is theirs), then the curves by what tells them apart, in black, as in dfdraw;
+    # without groups the curves alone, in their colours
+    group_entries, second_entries, curve_entries = [], [], []
+    use_entries = bool(several or two or histtype)
+    if use_entries:
+        def entry_of(label, color, dash, marker):
+            if histtype in ("stepfilled", "bar") and dash == "solid":        # the colour of an area, as matplotlib's legend
+                return {"label": str(label), "color": color, "dash": "none", "marker": "square", "angle": 0.0}
+            return {"label": str(label), "color": color, "dash": "none" if scatter else dash,
+                    "marker": marker[0] if marker else None, "angle": marker[1] if marker else 0.0}
+        # legend symbol "line" leaves the markers out, but not where the marker tells the curves apart
+        symbols = scatter or (marked and structure["legend"]["symbol"] == "line+marker")
+        if two:                              # PHASE_5_6 delivery 2: one legend for each variable, none for the pairs
+            group_entries = [entry_of(label, color, "solid", ("circle", 0.0) if scatter else None)
+                             for label, color in zip(two["labels"][0], two["colors"])]
+            second_entries = [entry_of(label, "black", two["dashes"][j] if two["dashes"] else "solid",
+                                       two["markers"][j] if two["markers"] else None) if not histtype else
+                              {"label": label, "color": "black", "dash": two["dashes"][j], "marker": None, "angle": 0.0}
+                              for j, label in enumerate(two["labels"][1])]
+        elif group_axes:
+            own_marker = None if not symbols else ("circle", 0.0) if scatter else None if look and look["markers"] else "group"
+            group_entries = [entry_of(label, palette[k % len(palette)], "solid",
+                                      group_markers[k % len(group_markers)] if own_marker == "group" else own_marker)
+                             for k, label in enumerate(group_labels)]
+        curve_entries = [] if not with_curves else [
+            {"label": str(labels.get(w, w)), "color": "gray", "dash": curve_dashes[v], "marker": None, "angle": 0.0}
+            for v, w in enumerate(series)] if not several else [entry_of(
+            w, look["colors"][v] if look["colors"] else "black", curve_dashes[v],
+            look["markers"][v] if look["markers"] else None if group_axes or not symbols else
+            group_markers[0] if marked else ("circle", 0.0)) for v, w in enumerate(series)]
+
+    def legendOfEntries(fig, entries):
+        """A legend inside a cell with these entries, drawn by Bokeh's legend, which draws a marker without its angle."""
+        items = []
+        for e in entries:
+            stand_ins = []
+            if e["dash"] != "none":
+                stand_ins.append(fig.line(x=x_name, y=y_name, source=no_position, line_color=e["color"], line_dash=e["dash"],
+                                          line_width=line_px if marked else 2))
+            if e["marker"] is not None:
+                marker = "diamond" if e["marker"] == "square" and e["angle"] else e["marker"]
+                stand_ins.append(fig.scatter(x=x_name, y=y_name, source=no_position, marker=marker, size=size,
+                                             angle=0.0 if marker != e["marker"] else e["angle"], fill_color=e["color"],
+                                             line_color=e["color"]))
+            items.append(LegendItem(label=e["label"], renderers=stand_ins))
+        return Legend(items=items)
+
+    def standInLegend(fig, turned=True, with_marker=True):
+        """The entries of a legend in the figure `fig`; turned False: a legend inside a cell, drawn by Bokeh's legend,
+        which draws a marker without its angle; with_marker False: only the lines (legend symbol "line")."""
+        items = []
+        empty_or_row = empty if turned else no_position
+        for k, label in enumerate(group_labels):
+            r = fig.line(x=x_name, y=y_name, source=empty_or_row, line_color=palette[k % len(palette)],
+                         line_width=line_px if marked else 2)
+            stand_ins = [r]
+            if marked and with_marker:       # PHASE_5_6 group B: the legend shows the group's marker on its line
+                marker, angle = group_markers[k % len(group_markers)]
+                if not turned and marker == "square" and angle:
+                    marker, angle = "diamond", 0.0
+                stand_ins.append(fig.scatter(x=x_name, y=y_name, source=empty_or_row, marker=marker, angle=angle, size=size,
+                                             fill_color=palette[k % len(palette)], line_color=palette[k % len(palette)]))
+            items.append(LegendItem(label=str(label), renderers=stand_ins))
+        if with_curves:
+            for v, w in enumerate(series):
+                if scatter:
+                    r = fig.scatter(x=x_name, y=y_name, source=empty_or_row, marker=CURVE_MARKERS[v], size=max(size, 6),
+                                    fill_color="gray", line_color="gray")
+                else:
+                    r = fig.line(x=x_name, y=y_name, source=empty_or_row, line_color="gray", line_dash=CURVE_DASHES[v],
+                                 line_width=2)
+                items.append(LegendItem(label=str(labels.get(w, w)), renderers=[r]))
+        return Legend(items=items)
+
+    description = None
+    if not structure:
+        if group_axes or with_curves:
+            first.add_layout(standInLegend(first))
+    else:                                    # PHASE_5_6 group C: title, selection and legend by dfdraw's common rule
+        options_of = structure["legend"]
+        inside = None
+        fit = entry.get("page_layout") is not None
+        if options_of["mode"] in ("all", "first"):
+            for key in cells if options_of["mode"] == "all" else cells[:1]:
+                _legendInside(figures[key], legendOfEntries(figures[key], group_entries + second_entries + curve_entries)
+                              if use_entries else
+                              standInLegend(figures[key], turned=False,
+                                            with_marker=options_of["symbol"] == "line+marker"), options_of,
+                              (entry.get("facetGrid") or {}).get("plot_height") or 200)
+        legends = []
+        if options_of["mode"] == "shared" or (with_weights and not group_axes) or (
+                fit and options_of["mode"] in ("all", "first")):
+            common = {k: options_of[k] for k in ("title_fontsize", "fontsize", "min_fontsize", "max_rows", "ncol")}
+            if group_axes:
+                heading = options_of["title"]
+                if heading is NOT_GIVEN and two:
+                    heading = two["titles"][0]
+                elif heading is NOT_GIVEN:                     # dfdraw's: the variables, and the bins of the ranges
+                    heading = "Colors: " + ", ".join(a["name"] for a in group_axes) + (
+                        "" if entry.get("group_labels") else
+                        f" ({' x '.join(str(a['nbins']) for a in group_axes)} global bins)")
+                with_marker = options_of["symbol"] == "line+marker"
+                legends.append({"title": heading, **common, "entries": group_entries if use_entries else [
+                    {"label": str(label), "color": palette[k % len(palette)], "dash": "none" if scatter else "solid",
+                     "marker": (group_markers[k % len(group_markers)][0] if marked else CURVE_MARKERS[0])
+                     if (marked and with_marker) or scatter else None,
+                     "angle": group_markers[k % len(group_markers)][1] if marked and with_marker else 0.0}
+                    for k, label in enumerate(group_labels)]})
+                if two:
+                    legends.append({"title": two["titles"][1], **common, "entries": second_entries})
+            if curve_entries and several:    # dfdraw's heading; without groups its legend of the curves has none
+                heading = desc["curves_title"] if group_axes else None if options_of["title"] is NOT_GIVEN else options_of["title"]
+                legends.append({"title": heading, **common, "entries": curve_entries})
+            elif with_curves:
+                legends.append({"title": "Curves", **common, "entries": [
+                    {"label": str(labels.get(w, w)), "color": "gray", "dash": "none" if scatter else CURVE_DASHES[v],
+                     "marker": CURVE_MARKERS[v] if scatter else None, "angle": 0.0} for v, w in enumerate(series)]})
+        if fit and options_of["mode"] in ("all", "first"):
+            # the page calculates the font of the legends inside from the height of the plots; where they do not fit at
+            # the smallest font, one legend stands above the cells instead (dfdraw's rule for low plots)
+            texts = [e["label"] for e in group_entries + second_entries + curve_entries] if use_entries else \
+                [str(t) for t in group_labels] + ([str(labels.get(w, w)) for w in series] if with_curves else [])
+            ncol, nlines = _insideRows(len(texts), options_of)
+            inside = {"legends": [m for f in figures.values() for m in f.legend], "above": legends,
+                      "rows": nlines, "ncol": ncol, "labels": texts,
+                      "title": None if options_of["title"] is NOT_GIVEN else options_of["title"],
+                      "title_fontsize": options_of["title_fontsize"],
+                      "fontsize": options_of["fontsize"], "max_height_fraction": options_of["max_height_fraction"],
+                      "min_fontsize": min(options_of["fontsize"], options_of["min_fontsize"])}
+            legends = []
+        if structure["texts"] or legends or inside:
+            description = GridDescription(texts=structure["texts"], legends=legends, marker_size=max(size, 1),
+                                          min_plot_fraction=options_of["min_plot_fraction"], text="", disable_math=True,
+                                          sizing_mode="stretch_width", margin=0, name=f"{name}/description")
+            if size_name is not None:
+                paramDict[size_name]["subscribed_events"].append(["value", description, "marker_size"])
     # the controls: only the lines' visibility changes (section 4.5); a multi-select gives texts
     for key, part in (("group_shown", "group"), ("curve_shown", "curve")):
         if entry.get(key) is not None:
             paramDict[entry[key]]["subscribed_events"].append(["value", CustomJS(
-                args={"renderers": renderers, "part": part}, code="""
+                args={"renderers": renderers, "part": part, "figures": [figures[c] for c in cells] if structure else []}, code="""
         // PHASE_5_3 stage 2: show the lines of the shown groups and curves; nothing else changes
         const shown = new Set(this.value.map(String))
+        // PHASE_5_6 delivery 2 v0.2: without a shown curve the Y axis keeps its last range: that of the curves that were
+        // shown before; else it follows the shown curves
+        const before = renderers.filter(r => r.visible)
+        const any = renderers.some(r => {
+            const t = Object.assign({}, r.tags[0])
+            t[part + "_on"] = shown.has(t[part])
+            return (t.group_on ?? true) && (t.curve_on ?? true)
+        })
+        for (const range of new Set(figures.map(f => f.y_range))) {
+            if (range.only_visible === undefined || (!any && before.length === 0)) continue
+            range.setv({renderers: any ? [] : before.filter(r => r.glyph != null), only_visible: any}, {silent: true})
+        }
         for (const r of renderers) {
             const t = Object.assign({}, r.tags[0])
             t[part + "_on"] = shown.has(t[part])
@@ -1077,16 +2917,43 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
     grid_desc = dict(entry.get("facetGrid") or {})
     nrows = (nb[0] if len(nb) == 2 else 1) if facet_axes else 1
     ncols = (nb[1] if len(nb) == 2 else nb[0]) if facet_axes else 1
-    grid_desc["cells"] = [[f"{name}[{r},{c}]" for c in range(ncols)] for r in range(nrows)]
+    names = [[f"{name}[{r},{c}]" for c in range(ncols)] for r in range(nrows)]
+    wrapped = structure.get("ncols")
+    if wrapped is not None:                  # PHASE_5_6 group C: one facet variable, row by row
+        names = [names[0][i:i + wrapped] for i in range(0, ncols, wrapped)]
+        if grid_desc.get("columnHeadings") is not None and len(grid_desc["columnHeadings"]) == ncols:
+            headings = grid_desc.pop("columnHeadings")               # one per facet value: each cell's own heading
+            grid_desc["cellTitles"] = [headings[i:i + wrapped] for i in range(0, ncols, wrapped)]
+    grid_desc["cells"] = names
     if not any(k in grid_desc for k in ("columnHeadings", "rowHeadings", "cellTitles")) and facet_axes:
-        col_axis = facet_axes[-1]
-        grid_desc["columnHeadings"] = [f"{col_axis['name']} {_intervalLabel(col_axis['texts'], b)}"
-                                       for b in range(ncols)]
+        def heading(axis, b):
+            form = structure.get("label_format")
+            texts = axis["texts"] if form is None else _shortEdgeTexts(axis["edges"]) if form == "auto" \
+                else [format(e, form) for e in axis["edges"]]
+            return f"{axis['name']} {_intervalLabel(texts, b)}"
+        headings = [heading(facet_axes[-1], b) for b in range(ncols)]
+        if wrapped is not None:
+            grid_desc["cellTitles"] = [headings[i:i + wrapped] for i in range(0, ncols, wrapped)]
+        else:
+            grid_desc["columnHeadings"] = headings
         if len(facet_axes) == 2:
-            grid_desc["rowHeadings"] = [f"{facet_axes[0]['name']} {_intervalLabel(facet_axes[0]['texts'], b)}"
-                                        for b in range(nrows)]
+            grid_desc["rowHeadings"] = [heading(facet_axes[0], b) for b in range(nrows)]
+    if structure:
+        grid_desc.update({k: structure[k] for k in ("compact", "commonX", "commonY", "subplot_spacing", "figure_margins")
+                          if k in structure})
+        grid_desc["fit"] = entry.get("page_layout") is not None
+        grid_desc.pop("title", None)                 # it is in the description
+        grid_desc["legend"] = "none"                 # no strip: the legend is in the description or inside the cells
+        grid_desc["description"] = description
+        for axis, one, each in (("x", "xTitle", "cellXTitle"), ("y", "yTitle", "cellYTitle")):
+            if f"{axis}label" in structure:
+                for_grid, text = structure[f"{axis}label"]
+                grid_desc.pop(one, None)
+                grid_desc[one if for_grid else each] = text if text is not None else desc[f"{axis}_label"]
     grid, _ = buildFacetGrid({"facetGrid": grid_desc}, [], {f"{name}[{r},{c}]": f for (r, c), f in figures.items()})
     grid.name = name
+    if structure and inside:
+        grid.inside = inside
     return grid, memoized_columns
 
 
@@ -1268,10 +3135,12 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
         "arrayCompression": None,
         "removeExtraColumns": False,
         "axis_label_text_font_size":"12pt",
-        "major_label_text_font_size":"12pt"
+        "major_label_text_font_size":"12pt",
+        "page_layout": None       # PHASE_5_6 group C: "window", the figures and the controls on one screen (pageFit)
         #p.xaxis.axis_label_text_font_size = "40pt"
     }
     options.update(kwargs)
+    page_fit = pageFit(options)
     pageMissing = options.get("missing", "include")
     # PHASE_5_4 stage 3 (8.3): the title-row numbers and the table lines (the selection table counts in any case)
     controlCounts = options.get("controlCounts", True)
@@ -1446,6 +3315,7 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                 # PHASE_5 Batch 3 (A-D4, A-D3): what the expression reads beyond this table's own columns - other tables'
                 # columns and aliases, the options of column selectors - read by compileVarName when the alias is used
                 transform._ri_dependencies = sorted(evaluator.dependencies, key=repr)
+                transform._ri_size = result.get("size")           # PHASE_5_6 delivery 2 v0.3: 32-bit numbers, see sizeOfColumn
                 fields = variablesAlias
             else:
                 raise NotImplementedError(f"alias {i['name']!r}: the expression {i['expr']!r} is not a column expression "
@@ -1639,6 +3509,7 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                         sources.update(used_names_local)
             rangeKind = variables[0] in ("slider", "range", "spinnerRange")
             popupState = None
+            widgetToggle = None
             popup = statsText = controlName = None        # PHASE_5_4 stage 3: kept with the control for the statistics
             if rangeKind and optionWidget["callback"] == "parameter":
                 bad = [k for k in ("missing", "outside") if k in optionWidget]
@@ -1715,6 +3586,9 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
             if variables[0] == 'multiSelectBitmask':
                 localWidget, widgetFilter = makeBokehMultiSelectBitmaskWidget(column[0], **optionWidget)
                 widgetFull = localWidget
+            if page_fit is not None and isinstance(localWidget, MultiSelect) and "size" not in optionWidget:
+                # the page layout: a list is as high as its entries, at most 12 lines, then it scrolls inside
+                localWidget.size = min(MAX_LIST_LINES, max(1, len(localWidget.options)))
             if variables[0] == 'toggle':
                 label = variables[1][0]
                 if "label" in optionWidget:
@@ -1732,7 +3606,9 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                 if optionWidget["callback"] == "parameter":
                     value = paramDict[variables[1][0]]["value"]
                 formatter = optionWidget.get("format", "0.[0000]")
-                localWidget = Spinner(title=label, value=value, format=formatter, sizing_mode="stretch_width")
+                # a number of bins is at least 1 (PHASE_5_6_1, chapter 3): the field does not take less
+                low = {"low": 1} if optionWidget["callback"] == "parameter" and _isNumberOfBins(cdsDict, variables[1][0]) else {}
+                localWidget = Spinner(title=label, value=value, format=formatter, sizing_mode="stretch_width", **low)
                 widgetFull = localWidget
             if variables[0] == 'spinnerRange':
                 label = variables[1][0]
@@ -1760,6 +3636,8 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                         this.js_on_change("value", CustomJS(args={"other": other, "filter": widgetFilter, "relative_step": relativeStep,
                                                                   "index": index}, code=_SPINNER_JS))
                 widgetFull=localWidget=row([localWidgetMin, localWidgetMax])
+            if rangeKind and isinstance(widgetFilter, RangeFilter) and column[0].get("size") == "single":
+                widgetFilter.single = True             # PHASE_5_6 delivery 2 v0.4: limits rounded as the column's numbers
             if popupState is not None and listKind:
                 missing, outside, off, label, _ = popupState
                 controlName = optionWidget.get("name", variables[1][0])
@@ -1811,6 +3689,14 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                     filter.change.emit()
                     """))
                 widgetFull = row([widgetFull, widgetToggle], sizing_mode=optionLocal.get("sizing_mode", "inherit"))
+            # PHASE_5_6_1: the control's fixed name: the parameter it moves, or its own name, or its column as written
+            ofParameter = optionWidget["callback"] == "parameter"
+            if not (ofParameter and variables[0] == "spinnerRange"):          # that pair moves nothing
+                registerControl(options, variables[1][0] if ofParameter else optionWidget.get("name", variables[1][0]), variables[0],
+                                [localWidgetMin, localWidgetMax] if variables[0] == "spinnerRange" else [localWidget],
+                                popup=popup, toggle=widgetToggle, widgetFilter=widgetFilter,
+                                integer=ofParameter and _isNumberOfBins(cdsDict, variables[1][0]),
+                                table=None if ofParameter else cds_names[0], column=variables[1][0], isParameter=ofParameter)
             plotArray.append(widgetFull)
             if "name" in optionWidget:
                 plotDict[optionWidget["name"]] = widgetFull
@@ -1878,6 +3764,9 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
             popup = _makeControlPopup(label, ("include", outside, off, label, True), widgetFilter, [localWidget],
                                       widgetName, texts=_QUERY_TEXTS)
             statsText = _statsText(widgetName) if controlCounts else None
+            # PHASE_5_6_1: a query without a name is called by its table, never by its place on the page
+            registerControl(options, optionWidget.get("name", "textQuery" if cds_used is None else f"{cds_used}.textQuery"), "textQuery",
+                            [localWidget], popup=popup, table=cds_used)
             localWidget = _listTitleRow(localWidget, popup, statsText)
             plotArray.append(localWidget)
             plotDict[widgetName] = localWidget
@@ -1895,6 +3784,7 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
             # PHASE_5 Group 6c (TQ-D3): the state of the functions built from this text, if any
             if paramDict[variables[1][0]].get("text_function_transforms"):
                 markTextFunctionField(localWidget, paramDict[variables[1][0]]["text_function_transforms"])
+            registerControl(options, variables[1][0], "text", [localWidget], column=variables[1][0], isParameter=True)
             plotArray.append(localWidget)
             if "name" in optionWidget:
                 plotDict[optionWidget["name"]] = localWidget
@@ -1906,12 +3796,18 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
 
         if "facet_by" in optionLocal or "group_by" in optionLocal:
             # PHASE_5_3 stage 2 (proposal v0.9, section 4): a facet grid drawn from one histogram's profile
+            # PHASE_5_6 group C: the entry's style changes only the keys it gives; the others come from the style given
+            # once for all figures of the page
+            if isinstance(optionLocal.get("style"), dict) and optionLocal["style"] is not optionGroup.get("style"):
+                optionLocal["style"] = {**checkStyle(optionGroup.get("style")), **optionLocal["style"]}
             grid, memoized_columns = drawFacetGridEntry(variables, optionLocal, options, cdsDict, paramDict, jsFunctionDict,
                                                         memoized_columns, aliasDict, sources, colorAll)
             plotArray.append(grid)
             if "name" in optionLocal:
                 plotDict[optionLocal["name"]] = grid
             cds_name = optionLocal["source"]        # the last figure's table, as for any other entry
+            if isinstance(cds_name, list):
+                cds_name = cds_name[0]              # several Y (PHASE_5_6 delivery 2)
             continue
 
         x_transform = optionLocal.get("x_transform", None)
@@ -1968,6 +3864,10 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                 tools=options['tools'], x_axis_type=options['x_axis_type'],
                             y_axis_type=options['y_axis_type'], sizing_mode=options.get("sizing_mode", "stretch_width"),
                             title=r"\[x\pi\]")
+        # PHASE_5_6 delivery 2: a figure in a tab that was not opened yet calculates nothing and has no points
+        for axis in ("x_range", "y_range"):
+            if type(getattr(figureI, axis)) is DataRange1d:
+                setattr(figureI, axis, KeptDataRange1d(keep=False))
         figureI.xaxis.axis_label_text_font_size = options["axis_label_text_font_size"]
         figureI.xaxis.major_label_text_font_size = options["major_label_text_font_size"]
         figureI.yaxis.axis_label_text_font_size = options["axis_label_text_font_size"]
@@ -2014,12 +3914,12 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
                     if not rescaleColorMapper and cdsDict[cds_name]["type"] == "source":
                         low = np.nanmin(cdsDict[cds_name]["data"][varColor["name"]])
                         high= np.nanmax(cdsDict[cds_name]["data"][varColor["name"]])
-                        mapperC = {"field": varColor["name"], "transform": LinearColorMapper(palette=palette, low=low, high=high)}
+                        mapperC = {"field": varColor["name"], "transform": RowsColorMapper(palette=palette, low=low, high=high)}
                     else:
                         if varColor["name"] in colorMapperDict:
                             mapperC = colorMapperDict[varColor["name"]]
                         else:
-                            mapperC = {"field": varColor["name"], "transform": LinearColorMapper(palette=palette)}
+                            mapperC = {"field": varColor["name"], "transform": RowsColorMapper(palette=palette)}
                             colorMapperDict[varColor["name"]] = mapperC
                     # HACK for projections - should probably just remove the rows as there's no issue with joins at all
                     if cdsDict[cds_name]["type"] == "projection" and not rescaleColorMapper and varColor["name"].split('_')[0] == 'bin':
@@ -2388,6 +4288,8 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
         if iName in cdsDict and any("filter" in w for w in widgets.get("widgetList", [])):
             getOrMakeCdsFull(cdsDict, paramDict, iName)
     histoList = []
+    # PHASE_5_6, the memory work: the columns that hold a grid's selections and weights
+    seriesOfGrids = {i for h in cdsDict.values() if h.get("series_of_grid") for i in paramDict[h["weights"]]["options"]}
     for cdsKey, cdsValue in cdsDict.items():
         # Ignore unused data sources
         if cdsKey not in memoized_columns or "cdsOrig" not in cdsValue:
@@ -2398,7 +4300,7 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
             for key, value in memoized_columns[cdsKey].items():
                 if (cdsKey, value["name"]) in sources:
                     if value["type"] == "server_derived_column":
-                        sent_data[value["name"]] = value["value"]
+                        sent_data[value["name"]] = _smallest(value["value"]) if value["name"] in seriesOfGrids else value["value"]
                     elif value["type"] == "column":
                         sent_data[value["name"]] = cdsValue["data"][value["name"]]
             cdsOrig = cdsValue["cdsOrig"]
@@ -2601,7 +4503,8 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
     if _stats is not None and unattachedIntersections:
         _stats.tags = list(_stats.tags) + unattachedIntersections
     if isinstance(options['layout'], list) or isinstance(options['layout'], dict):
-        pAll = processBokehLayoutArray(options['layout'], plotArray, plotDict)
+        pAll = processBokehLayoutArray(options['layout'] if page_fit is None else _fitLayout(options['layout']),
+                                       plotArray, plotDict)
     if options['doDraw']:
         show(pAll)
     # PHASE_5 Group 4 (R-4): the main table's model exists only if something on the page uses the main table
@@ -3696,7 +5599,8 @@ def makeCDSDict(sourceArray, paramDict, options={}):
                         profile_options = checkProfileStatistics(iSource, paramDict, cdsDict)
                     statistics, series_kind, method = profile_options
                     cdsDict[f"{cds_name}_{str(j)}"].update({"statistics": statistics, "series_kind": series_kind,
-                                                            "quantile_method": method})
+                                                            "quantile_method": method,
+                                                            **checkQuantileAlgorithm(iSource, paramDict)})
 
     for cds_name, iSource in cdsDict.items():
         if iSource["type"] == "source":
@@ -3743,7 +5647,10 @@ def getOrMakeCdsOrig(cdsDict: dict, paramDict: dict, key: str):
             unbinned = iCds.get("unbinned", False)
             quantile_method = iCds.get("quantile_method", "subbin")
             # PHASE_5_3 stage 2: the statistics of the profile and the kind of each weight series
-            profile_statistics = {"statistics": iCds.get("statistics", "classic"), "series_kind": iCds.get("series_kind", None)}
+            algorithm = iCds.get("quantile_algorithm", "automatic")
+            profile_statistics = {"statistics": iCds.get("statistics", "classic"), "series_kind": iCds.get("series_kind", None),
+                                  "quantile_algorithm": paramDict[algorithm]["value"] if algorithm in paramDict else algorithm,
+                                  "quantile_steps": iCds.get("quantile_steps", 1000)}
             quantiles = iCds.get("quantiles", [])
             sum_range = iCds.get("sum_range", [])
             axis_idx = iCds.get("axis", iCds.get("axis_idx", 0))
@@ -3791,6 +5698,10 @@ def getOrMakeCdsOrig(cdsDict: dict, paramDict: dict, key: str):
                 if weightsNew in paramDict:
                     paramDict[weightsNew]["subscribed_events"].append(("value", cdsProfile, "weights"))
                 iCds["cdsOrig"] = cdsProfile
+            if algorithm in paramDict:           # the menu on the page
+                made = iCds["cdsOrig"]
+                for profile in made.sources if isinstance(made, CDSStack) else [made]:
+                    paramDict[algorithm]["subscribed_events"].append(["value", profile, "quantile_algorithm"])
         elif cdsType in ["histo2d", "histoNd"]:
             multi_axis = None
             weights = iCds.get("weights", None)
@@ -3848,6 +5759,7 @@ def getOrMakeCdsOrig(cdsDict: dict, paramDict: dict, key: str):
                 if isinstance(iBins, str) and iBins in paramDict:
                     paramDict[iBins]["subscribed_events"].append(["value", CustomJS(args={"histograms":histogramsLocal, "i": binsIdx}, code="""
                     for (const histogram of histograms){
+                        if((this.value | 0) < 1) return          // no number of bins: the histogram keeps its own
                         histogram.nbins[i] = this.value | 0;
                         histogram.update_nbins();
                         histogram.invalidate_cached_bins();
@@ -3955,7 +5867,7 @@ def getOrMakeCdsOrig(cdsDict: dict, paramDict: dict, key: str):
             if nbins in paramDict:
                 paramDict[nbins]["subscribed_events"].append(["value", CustomJS(args={"histograms":histogramsLocal}, code="""
                         for (const histogram of histograms){
-                            histogram.nbins = this.value | 0;
+                            if((this.value | 0) >= 1) histogram.nbins = this.value | 0;
                             histogram.change_selection();
                             }
                         """)])
@@ -4200,6 +6112,41 @@ def checkQuantileMethod(histogram):
             raise ValueError(f"histogram {name!r}: quantile_method {m!r} reads the rows of a cell, so it needs "
                              f"\"unbinned_projections\": True")
     return dict(method) if isinstance(method, dict) else method
+
+
+QUANTILE_ALGORITHMS = ("automatic", "exact", "counted")
+
+
+def checkQuantileAlgorithm(histogram, paramDict):
+    """PHASE_5_6, the memory work: how the browser finds the median and the quantiles of dfdraw's statistics.
+    - "quantile_algorithm": one of
+      - "automatic" (the default): always the exact numbers of dfdraw, with the smaller memory: whole numbers are counted,
+        other values are put into a temporary buffer (8 bytes per row, 16 with a weight), given back after each calculation;
+      - "exact": always the temporary buffer;
+      - "counted": the rows are counted in "quantile_steps" steps of the range of Y (1000), without the buffer; a quantile is
+        less than one step away from the exact one. Exact numbers where counting needs more memory than the buffer. The
+        steps divide the range of Y, so give Y a range: one value far outside, such as -999, makes all steps wide;
+      or the name of a parameter whose options are among these, for a menu on the page.
+    Without a quantile that is drawn nothing of this is calculated or stored. Returns the two options."""
+    name = histogram.get("name", "?")
+    given = {k: histogram[k] for k in ("quantile_algorithm", "quantile_steps") if histogram.get(k) is not None}
+    if given and histogram.get("statistics", "classic") != "dfdraw":
+        raise ValueError(f"histogram {name!r}: {' and '.join(given)} belong to the statistics 'dfdraw'; the classic statistics "
+                         f"find a median in the bins of Y (quantile_method 'subbin')")
+    algorithm = given.get("quantile_algorithm", "automatic")
+    if isinstance(algorithm, str) and algorithm in paramDict:
+        values = list(paramDict[algorithm].get("options") or []) + [paramDict[algorithm]["value"]]
+        where = f" of the parameter {algorithm!r}"
+    else:
+        values, where = [algorithm], ""
+    for value in values:
+        if value not in QUANTILE_ALGORITHMS:
+            raise ValueError(f"histogram {name!r}: unknown quantile_algorithm {value!r}{where}; the accepted values are "
+                             + ", ".join(repr(x) for x in QUANTILE_ALGORITHMS))
+    steps = given.get("quantile_steps", 1000)
+    if isinstance(steps, bool) or not isinstance(steps, (int, np.integer)) or not 2 <= steps <= 1000000:
+        raise ValueError(f"histogram {name!r}: quantile_steps {steps!r} is not a whole number from 2 to 1000000")
+    return {"quantile_algorithm": algorithm, "quantile_steps": int(steps)}
 
 
 PROFILE_STATISTICS = ("classic", "dfdraw")
@@ -4736,7 +6683,6 @@ def makeCdsSel(cdsDict, paramDict, key, filter=None):
     if cds_used["nPointRender"] in paramDict:
         paramDict[cds_used["nPointRender"]]["subscribed_events"].append(["value", CustomJS(args={"downsampler": cdsSel}, code="""
                         downsampler.nPoints = this.value | 0
-                        downsampler.update()
                     """)])
     cds_used["cdsSel"][filter] = cdsSel
     if filter is not None:

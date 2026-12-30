@@ -1,4 +1,5 @@
 import ast
+import json
 import numpy as np
 
 from RootInteractive.InteractiveDrawing.bokeh.CustomJSNAryFunction import CustomJSNAryFunction
@@ -74,6 +75,110 @@ if($output == null || $output.length !== len){
 }
 """
 
+def evaluateRows(code, data, names=None):
+    """The value of an expression for all rows of a table in Python. PHASE_5_6 delivery 2 v0.2: whole numbers of less than
+    64 bits are calculated with 64 bits where their own size gives a wrong result (nCl - nShared of 8 bits: 10 - 30 was
+    236). A right result keeps its type, so an old page gets the same numbers in the same size.
+    code: compiled; data: {column: values}; names: the globals (default: Python's own)."""
+    values = {**data, **math_functions}
+    names = {} if names is None else names
+    small = {}
+    for c in code.co_names:
+        v = data[c] if c in data and c not in math_functions else None
+        if isinstance(getattr(v, "dtype", None), np.dtype) and v.dtype.kind in "iu" and (       # an array or a pandas column
+                v.dtype.itemsize < 8 or v.dtype.kind == "u" and (v.size == 0 or v.max() <= np.iinfo(np.int64).max)):
+            small[c] = v.astype(np.int64)
+    if not small:
+        return eval(code, names, values)
+    wide = eval(code, names, {**values, **small})
+    try:
+        today = eval(code, names, values)
+    except OverflowError:                    # numpy 2 refuses a number that the small type cannot hold
+        today = None
+    if isinstance(getattr(today, "dtype", None), np.dtype) and np.shape(today) == np.shape(wide):
+        if today.dtype.kind not in "biuf" or wide.dtype.kind not in "biuf":
+            return today
+        if "f" in today.dtype.kind + wide.dtype.kind:
+            # equal within the rounding of single precision, where it is used; half precision (sqrt of 8 bits) is not kept
+            single = np.float32 if np.float32 in (today.dtype, wide.dtype) else np.float64
+            same = np.allclose(today, wide, rtol=4 * np.finfo(single).eps, atol=0, equal_nan=True)
+        else:
+            same = np.array_equal(today, wide)
+        if same:
+            return today
+    if getattr(wide, "size", 0) and wide.dtype.kind == "i":                          # as few bytes as the numbers need
+        return wide.astype(np.result_type(np.min_scalar_type(wide.min()), np.min_scalar_type(wide.max())))
+    return wide
+
+
+# PHASE_5_6 delivery 2 v0.2: "%" and "//" with Python's rules, written as numpy calculates them (npy_divmod). JavaScript's
+# own "%" has the sign of the first number (-3 % 2 is -1), and (a / b) | 0 cuts towards 0 and holds only 32 bits
+JAVASCRIPT_REMAINDER = "($l, $r) => {const $m = $l % $r; return $m !== 0 && ($m < 0) !== ($r < 0) ? $m + $r : $m}"
+JAVASCRIPT_FLOOR_DIVIDE = ("($l, $r) => {const $m = $l % $r; if ($r == 0) return $l / $r; "
+                           "const $d = ($l - $m) / $r - ($m !== 0 && ($m < 0) !== ($r < 0) ? 1 : 0), $f = Math.floor($d); "
+                           "return $d - $f > 0.5 ? $f + 1 : $f}")
+
+# PHASE_5_6 delivery 2, review of GPT43.RI: bits of whole numbers. JavaScript's own operators know 32 bits with a sign:
+# x & 2147483648 is negative, and 1 << 40 is 256. These give Python's result for whole numbers up to 2^53, negative ones
+# too: the lower 32 bits and the rest are calculated one after the other. A missing value counts as 0, as before.
+JAVASCRIPT_BITS = ("($l, $r) => {{if (($l | 0) === $l && ($r | 0) === $r) return $l {0} $r; "
+                   "const $a = Math.trunc($l) || 0, $b = Math.trunc($r) || 0, $h = 4294967296; "
+                   "return (Math.floor($a / $h) {0} Math.floor($b / $h)) * $h + (($a {0} $b) >>> 0)}}")
+JAVASCRIPT_SHIFT = {"<<": "($l, $r) => (Math.trunc($l) || 0) * 2 ** $r", ">>": "($l, $r) => Math.floor((Math.trunc($l) || 0) / 2 ** $r)"}
+
+
+def _fewBits(node, part):
+    """Whether JavaScript's own operators are right for this part: true or false, 8 or 16 bits, or a small constant."""
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, int) and abs(node.value) < 2 ** 31
+    return bool(part.get("is_boolean")) or part.get("size") == "small"
+
+
+# PHASE_5_6 delivery 2 v0.3: comparisons with 32-bit numbers. numpy calculates a 32-bit column with a number, or with whole
+# numbers of 8 or 16 bits, in 32 bits: r > 0.3 rounds 0.3 to 32 bits, too. JavaScript knows only 64 bits, in which the
+# column's 0.3 is 0.300000012, more than 0.3. So each part of an expression carries its "size":
+# - "single": numpy's result has 32 bits; "single" then holds the JavaScript that rounds as numpy does;
+# - "small": whole numbers of 8 or 16 bits, or true and false; "number": one number (a constant, a slider);
+# - none: everything else, calculated with 64 bits.
+# Only comparisons use the rounded form. The values that an expression gives keep their 64 bits, as before.
+def sizeOfColumn(dtype):
+    """The size of a table's column."""
+    if not isinstance(dtype, np.dtype):
+        return None
+    if dtype.kind == "f" and dtype.itemsize <= 4:
+        return "single"
+    return "small" if dtype.kind == "b" or (dtype.kind in "iu" and dtype.itemsize <= 2) else None
+
+
+def sizeTogether(a, b):
+    """The size of the result of two parts, by numpy's rule."""
+    sizes = {a.get("size"), b.get("size")}
+    if None in sizes:
+        return None
+    if "single" in sizes:
+        return "single"
+    if sizes == {"small", "number"}:                         # q + 1 stays small, q * 0.1 has 64 bits
+        number = a if a["size"] == "number" else b
+        return "small" if isinstance(number.get("value"), int) else None
+    return "small" if "small" in sizes else "number"
+
+
+def asSingle(part):
+    """The JavaScript of a part as numpy uses it together with 32-bit numbers."""
+    if part["size"] == "single":
+        return part["single"]
+    return f"Math.fround({part['implementation']})" if part["size"] == "number" else part["implementation"]
+
+
+def withSize(result, size, single=None):
+    """The part with its size; `single`: its JavaScript before the rounding to 32 bits."""
+    if size is not None:
+        result["size"] = size
+    if size == "single":
+        result["single"] = f"Math.fround({single})"
+    return result
+
+
 class ColumnEvaluator:
     # This class walks the Python abstract syntax tree of the expressions to detect its dependencies
     def __init__(self, context, cdsDict, paramDict, funcDict, code, aliasDict, firstGeneratedID=0):
@@ -130,12 +235,17 @@ class ColumnEvaluator:
             args.append(self.visit(iArg))
         implementation += ", ".join([i["implementation"] for i in args])
         implementation += ')'
-        return {
+        result = {
             "implementation": implementation,
             "type": "javascript",
             "name": self.code,
             "is_customjs_func": left.get("is_customjs", False)
         }
+        sizes = {i.get("size") for i in args}
+        if isinstance(node.func, ast.Name) and left["implementation"] == JAVASCRIPT_GLOBALS.get(node.func.id) \
+                and node.func.id in math_functions and "single" in sizes and sizes <= {"single", "number"}:
+            withSize(result, "single", f"{left['implementation']}({', '.join(asSingle(i) for i in args)})")
+        return result
 
     def visit_Num(self, node: ast.Constant):
         if isinstance(node.value, bool):
@@ -144,14 +254,18 @@ class ColumnEvaluator:
             "implementation": "true" if node.n else "false",
             "type": "constant",
             "value": node.n,
-            "is_boolean": True            
+            "is_boolean": True,
+            "size": "small"
             }
         # Kept for compatibility with old Python
         return {
             "name": str(node.n),
-            "implementation": str(node.n),
+            # PHASE_5_6 delivery 2 v0.2: a text with its quotes; before, det == 'TPC' read a variable TPC
+            "implementation": json.dumps(node.value) if isinstance(node.value, str) else str(node.n),
             "type": "constant",
-            "value": node.n
+            "value": node.n,
+            "is_text": isinstance(node.value, str),
+            "size": "number" if isinstance(node.value, (int, float)) else None
         }
     
     def visit_Subscript(self, node: ast.Subscript):
@@ -166,19 +280,21 @@ class ColumnEvaluator:
                 "name": self.code,
                 "implementation": f"{param_name}[{index}]",
                 "type": "parameter_element",
+                "size": "number",
                 "table": sliceValue.get("table", None)
             }
         self.isSource = False
         slice_index = sliceValue["implementation"]
-        return {
+        implementation = f"{value['implementation'].replace('{index_suffix}', '')}[{slice_index}]"
+        return withSize({
             "name": self.code,
-            "implementation": f"{value['implementation'].replace('{index_suffix}', '')}[{slice_index}]",
+            "implementation": implementation,
             "type": "javascript",
             "table": sliceValue.get("table", None)
-            }
+            }, value.get("size"), implementation)
 
     def visit_Attribute(self, node: ast.Attribute):
-        value_n = self.visit(node.value)
+        value_n = self.visit_Name(node.value, before_a_dot=True) if isinstance(node.value, ast.Name) else self.visit(node.value)
         if value_n.get("type", None) != "table":
             raise NotImplementedError("Attribute access is only supported on data sources and joins")
         value = value_n["attrChain"][0]
@@ -235,12 +351,12 @@ class ColumnEvaluator:
                 # PHASE_5 Batch 3 (A-D5): an alias of another table is read from that table ($tmp_n, make_vfunc), not as a
                 # column of this one
                 self.dependencies.add((value, node.attr))
-            return {
+            return withSize({
                 "name": node.attr,
                 "implementation": tmp_name + "{index_suffix}",    # PHASE_5 Batch 3 (A-D1): the row's value, not the column
                 "type": "alias",
                 "table": value
-            }
+            }, getattr(self.aliasDict[value][node.attr].get("transform", None), "_ri_size", None), tmp_name + "{index_suffix}")
         if self.cdsDict[value]["type"] == "join":
             if value != self.context:
                 tmp_name = f"$tmp_{self.helper_idx}"
@@ -276,12 +392,13 @@ class ColumnEvaluator:
             if attrChainStr not in self.aliasDependencies:
                 self.aliasDependencies[attrChainStr] = "$parameter_" + str(self.helper_idx)
                 self.helper_idx += 1
-            return {
+            implementation = self.aliasDependencies[attrChainStr]+"{index_suffix}"
+            return withSize({
                 "name": node.attr,
-                "implementation": self.aliasDependencies[attrChainStr]+"{index_suffix}",
+                "implementation": implementation,
                 "type": "column",
                 "table": value
-            }
+            }, self.sizeOfJoined(cds, attrChain, node.attr), implementation)
         if value in self.cdsDict and self.cdsDict[value]["type"] == "stack":
             self.isSource = False
             if node.attr != "$source_index":
@@ -304,19 +421,43 @@ class ColumnEvaluator:
         else:
             self.dependencies.add((value, node.attr))
         try:
-            is_boolean = "data" in self.cdsDict[value] and self.cdsDict[value]["data"][node.attr].dtype.kind == "b"
+            dtype = self.cdsDict[value]["data"][node.attr].dtype if "data" in self.cdsDict[value] else None
         except AttributeError:
-            is_boolean = False
-        return {
+            dtype = None
+        kind = getattr(dtype, "kind", "")
+        return withSize({
             "name": node.attr,
             "implementation": tmp_name+"{index_suffix}",
             "type": "column",
-            "is_boolean": is_boolean,
+            "is_boolean": kind == "b",
+            "is_text": kind in ("O", "U", "S"),
             "table": value
-        }
+        }, sizeOfColumn(dtype), tmp_name+"{index_suffix}")
 
-    def visit_Name(self, node: ast.Name):
+    def sizeOfJoined(self, join, chain, column):
+        """The size of a column read through a join: that of the table which holds it (None: an alias, or not known)."""
+        side = next((t for t in reversed(chain) if t in (join["left"], join["right"])), None)
+        for table in (side,) if side is not None else (join["left"], join["right"]):
+            held = self.cdsDict.get(table) or {}
+            if held.get("type") == "join":
+                found = self.sizeOfJoined(held, [], column)
+                if found is not None:
+                    return found
+            elif column in self.aliasDict.get(table, {}):
+                return None
+            elif "data" in held and column in held["data"]:
+                return sizeOfColumn(getattr(held["data"][column], "dtype", None))
+        return None
+
+    def _is_own_column(self, name):
+        """The table in use has a column (or an alias) of this name."""
+        table = self.cdsDict.get(self.context) or {}
+        return name in (table["data"] if table.get("type") == "source" and "data" in table else ()) or name in (self.aliasDict or {}).get(self.context, {})
+
+    def visit_Name(self, node: ast.Name, before_a_dot=False):
         # There are two cases, either we are selecting the namespace or the column from the current one
+        # PHASE_5_6 (registered as P9 and P15): only the name before a dot, as in `ev.z`, must be a table. A bare name that is both
+        # a table and a column of the table in use is the column; before, the column was not sent and the page stayed empty
         if node.id == "auto":
             self.isSource = False
             self.isAuto = True
@@ -358,15 +499,18 @@ class ColumnEvaluator:
             return {
                 "name": node.id,
                 "implementation": node.id if "options" not in self.paramDict[node.id] else node.id+"{index_suffix}",
-                "type": "paramTensor" if isinstance(self.paramDict[node.id]["value"], list) else "parameter"
+                "type": "paramTensor" if isinstance(self.paramDict[node.id]["value"], list) else "parameter",
+                "size": "number" if "options" not in self.paramDict[node.id] and isinstance(
+                    self.paramDict[node.id]["value"], (int, float, np.number)) else None
             }
-        if node.id in [self.context, "self"]:
+        column = not before_a_dot and node.id != "self" and self._is_own_column(node.id)
+        if node.id in [self.context, "self"] and not column:
             return {
                 "name": node.id,
                 "type": "table",
                 "attrChain": [node.id]
             }
-        if node.id in self.cdsDict:
+        if node.id in self.cdsDict and not column:
                 return {
                     "name": node.id,
                     "type": "table",
@@ -424,11 +568,12 @@ class ColumnEvaluator:
         else:
             raise NotImplementedError("Automatically generated JS functions from server derived columns are not supported")
         code = compile(ast.Expression(body=node), self.code, "eval")
-        locals = {**self.cdsDict[self.context]["data"], **math_functions}
+        value = evaluateRows(code, self.cdsDict[self.context]["data"])
         return {
             "name": column_id,
-            "value": eval(code, {}, locals),
-            "type": "server_derived_column"
+            "value": value,
+            "type": "server_derived_column",
+            "size": sizeOfColumn(getattr(value, "dtype", None))
             }
 
     def visit_BinOp(self, node):
@@ -441,10 +586,10 @@ class ColumnEvaluator:
         elif isinstance(op, ast.Sub):
             operator_infix = " - "
         elif isinstance(op, ast.Mult):
-            left_boolean = left.get("is_boolean", False)
-            right_boolean = right.get("is_boolean", True)
-            is_boolean = left_boolean and right_boolean
-            operator_infix = " && " if left_boolean else " * "
+            # PHASE_5_6 delivery 2 v0.2: only two conditions are joined by "and"; a condition times a number is a number,
+            # 0 where the condition fails. Before, it was "false" there, and a histogram counted false as a row
+            is_boolean = left.get("is_boolean", False) and right.get("is_boolean", False)
+            operator_infix = " && " if is_boolean else " * "
         elif isinstance(op, ast.Div) or isinstance(op, ast.FloorDiv):
             operator_infix = " / "
         elif isinstance(op, ast.Mod):
@@ -464,15 +609,31 @@ class ColumnEvaluator:
         else:
             raise NotImplementedError(f"Binary operator {ast.dump(op)} not implemented for expressions on the client")
         implementation = f"({left['implementation']}){operator_infix}({right['implementation']})"
-        if isinstance(op, ast.FloorDiv):
-            implementation = f"(({implementation})|0)"
-        return {
+        if isinstance(op, (ast.FloorDiv, ast.Mod)):
+            function = JAVASCRIPT_FLOOR_DIVIDE if isinstance(op, ast.FloorDiv) else JAVASCRIPT_REMAINDER
+            implementation = f"({function})({left['implementation']}, {right['implementation']})"
+        elif isinstance(op, (ast.LShift, ast.RShift)):
+            implementation = f"({JAVASCRIPT_SHIFT[operator_infix.strip()]})({left['implementation']}, {right['implementation']})"
+        elif isinstance(op, (ast.BitAnd, ast.BitOr, ast.BitXor)) and not (_fewBits(node.left, left) and _fewBits(node.right, right)):
+            implementation = f"({JAVASCRIPT_BITS.format(operator_infix.strip())})({left['implementation']}, {right['implementation']})"
+        size, single = sizeTogether(left, right), None
+        if isinstance(op, ast.LShift) or (isinstance(op, (ast.BitAnd, ast.BitOr, ast.BitXor)) and size == "small"
+                                          and not (_fewBits(node.left, left) and _fewBits(node.right, right))):
+            size = None                                                    # the result may need more bits
+        if size == "small" and isinstance(op, ast.Div):                    # whole numbers divided have 64 bits
+            size = None
+        if size == "single":
+            if isinstance(op, (ast.FloorDiv, ast.Mod)):
+                single = f"({function})({asSingle(left)}, {asSingle(right)})"
+            else:
+                single = f"({asSingle(left)}){operator_infix}({asSingle(right)})"
+        return withSize({
             "name": self.code,
             "type": "javascript",
             "implementation": implementation,
             "is_boolean": is_boolean,
             "table": self.merge_cds(left.get("table", None), right.get("table", None))
-        }
+        }, size, single)
         
     def visit_UnaryOp(self, node: ast.UnaryOp):
         op = node.op
@@ -486,14 +647,26 @@ class ColumnEvaluator:
         elif isinstance(op, ast.Invert):
             operator_prefix = "~"
         implementation = f"{operator_prefix}({operand['implementation']})"
-        return {
+        if isinstance(op, ast.Invert):
+            if operand.get("is_boolean"):                              # numpy: ~(a > 1) is "not"
+                operator_prefix = "!"
+                implementation = f"!({operand['implementation']})"
+            elif not _fewBits(node.operand, operand):
+                implementation = f"-1 - (Math.trunc({operand['implementation']}) || 0)"
+        size = "small" if isinstance(op, ast.Not) else operand.get("size")
+        return withSize({
             "name": self.code,
             "type": "javascript",
             "implementation": implementation,
             "table": operand.get("table", None)
-        }
+        }, size, f"{operator_prefix}({asSingle(operand)})" if size == "single" else None)
 
     def visit_Compare(self, node:ast.Compare):
+        # PHASE_5_6 delivery 2 v0.2: true equals 1 and false equals 0, as in Python: JavaScript's "==". With a text, "===":
+        # the text "1" is not the number 1
+        def equal(a, b):
+            return "===" if a.get("is_text") or b.get("is_text") else "=="
+
         js_comparisons = []
         rhs_last = None    
         cds = None  
@@ -506,9 +679,9 @@ class ColumnEvaluator:
             rhs = self.visit(node.comparators[i])
             cds = self.merge_cds(cds, rhs.get("table", None))
             if isinstance(op, ast.Eq):
-                op_infix = " === "
+                op_infix = f" {equal(lhs, rhs)} "
             elif isinstance(op, ast.NotEq):
-                op_infix = " !== "           
+                op_infix = f" !{equal(lhs, rhs)[1:]} "
             elif isinstance(op, ast.Lt):
                 op_infix = " < "
             elif isinstance(op, ast.LtE):
@@ -519,7 +692,10 @@ class ColumnEvaluator:
                 op_infix = " >= "
             else:
                 raise NotImplementedError(f"Binary operator {ast.dump(op)} not implemented for expressions on the client")
-            js_comparisons.append(f"(({lhs['implementation']}){op_infix}({rhs['implementation']}))")
+            # v0.3: with 32-bit numbers both sides are rounded as numpy rounds them
+            left_js, right_js = (asSingle(lhs), asSingle(rhs)) if sizeTogether(lhs, rhs) == "single" else \
+                (lhs['implementation'], rhs['implementation'])
+            js_comparisons.append(f"(({left_js}){op_infix}({right_js}))")
             rhs_last = rhs
         implementation = " && ".join(js_comparisons)
         return {
@@ -527,6 +703,7 @@ class ColumnEvaluator:
             "type": "javascript",
             "implementation": implementation,
             "is_boolean": True,
+            "size": "small",
             "table": cds
         }
     
@@ -717,7 +894,8 @@ def getOrMakeColumns(variableNames, context = None, cdsDict: dict = {}, paramDic
                     newColumn = {
                         "type": "expr",
                         "name": columnName,
-                        "is_boolean": column.get("is_boolean", False)
+                        "is_boolean": column.get("is_boolean", False),
+                        "size": column.get("size")
                     }
                     evaluator.dependencies.update({(evaluator.context, i) for i in evaluator.aliasDependencies})
                     column = newColumn

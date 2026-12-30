@@ -572,6 +572,65 @@ FEATURE_TAXONOMY = {
         "layer": "integration",
         "proof": "headless/test_headless_facet_grid_native.py",
     },
+    # PHASE_5_6 step 1.1: the style table of the native ND grid (tests first)
+    "DISPLAY.nd_grid_style": {
+        "name": "The style table of the native ND grid (dfdraw's style keys and defaults)",
+        "description": "One table of style values with dfdraw's key names and defaults, compared with dfdraw where it "
+                       "is installed, and RootInteractive's own safeguards (grid.max_cells); the order of priority "
+                       "given value, then style, then default (None, 0 and False count as given); unknown keys refused "
+                       "by name; points converted once to CSS pixels; dfdraw's matplotlib markers and line styles "
+                       "mapped to Bokeh's; the grid's default colours taken from the table (PHASE_5_6 step 1.1)",
+        "priority": "P1",
+        "backends": ["python"],
+        "layer": "unit",
+        "proof": "test_styleTable.py",
+    },
+    # PHASE_5_6 group B: dfdraw's profile drawing on the native ND grid (tests first)
+    "DISPLAY.nd_grid_drawing": {
+        "name": "dfdraw's profile drawing on the native ND grid (markers joined by lines, error bars, min_entries)",
+        "description": "visualization_type scatter+line: per group a marker joined by a line on the same points; error "
+                       "sem or std as bars with caps; min_entries as a number or a slider (dfdraw's rule on rows); "
+                       "colours and markers by group rank from the style table, tab20 beyond 10 groups, group_colors "
+                       "and group_markers; the entry's style; a group shown and hidden with its markers and bars; the "
+                       "old types unchanged; wrong options refused by name (PHASE_5_6 group B)",
+        "priority": "P1",
+        "backends": ["python", "node"],
+        "layer": "integration",
+        "proof": "headless/test_headless_facet_grid_native_drawing.py",
+    },
+    # PHASE_5_6 group C: the layout around the cells of the native ND grid (tests first)
+    "DISPLAY.nd_grid_layout": {
+        "name": "the layout around the cells of the native ND grid, by dfdraw's common rule",
+        "description": "logarithmic axes; facets only and groups only; one facet variable wrapped into rows (ncols); "
+                       "ranges common to all cells, a row or a column, with the axis numbers where no neighbour shows "
+                       "them; title, selection, legend and axis labels (PHASE_5_6 group C)",
+        "priority": "P1",
+        "backends": ["python", "node", "browser"],
+        "layer": "integration",
+        "proof": "headless/test_headless_facet_grid_native_layout_corrections.py, "
+                 "headless/test_headless_facet_grid_native_layout.py",
+    },
+    # PHASE_5_6 group C, fourth part: figures and controls on one screen (tests first)
+    "DISPLAY.page_layout": {
+        "name": "the figures and the controls of a page on one screen (page_layout='window')",
+        "description": "plots as high as the window allows, small distances, dfdraw's subplot_spacing and "
+                       "figure_margins; a tab of figures scrolls only as the last resort and for itself, controls never; "
+                       "numbers that do not touch (PHASE_5_6 group C)",
+        "priority": "P1",
+        "backends": ["python", "node", "browser"],
+        "layer": "integration",
+        "proof": "headless/test_headless_page_layout.py",
+    },
+    # PHASE_5_6_1: snapshots (tests first)
+    "DISPLAY.page_states": {
+        "name": "the state of a page saved, restored and continued (the option snapshots, the tab Snapshots)",
+        "description": "the values of all controls and parameters under a name, in the browser, in a JSON file or in a new "
+                       "page; restored whatever was on the page before; what does not fit is reported (PHASE_5_6_1)",
+        "priority": "P1",
+        "backends": ["python", "browser"],
+        "layer": "integration",
+        "proof": "headless/test_headless_snapshots.py",
+    },
     "DISPLAY.axis_label": {
         "name": "Parametric axis label (ConcatenatedString)",
         "description": "Axis title from a template with a parameter, option metadata (AxisTitle) and None; follows "

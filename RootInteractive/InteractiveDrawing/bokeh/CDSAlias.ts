@@ -20,6 +20,20 @@ function hasGetIntermediate(obj: any): obj is { get_intermediate_column: (key: s
   return typeof obj.get_intermediate_column === "function";
 }
 
+// PHASE_5_6 delivery 2 v0.4 (review C1): a function that has no value for a row may return null (or nothing) or NaN. Both
+// mean "missing". JavaScript counts null as 0, so a selection "not flag" took these rows; null becomes NaN here, once,
+// for every reader of the column. A column of texts keeps its null.
+function missing_as_nan(column: any): any {
+  if(!Array.isArray(column)) return column            // a typed array cannot hold null
+  let missing = false
+  for(let i = 0; i < column.length; i++){
+    const v = column[i]
+    if(v == null) missing = true
+    else if(typeof v !== "number" && typeof v !== "boolean") return column
+  }
+  return missing ? column.map((v: any) => v ?? NaN) : column
+}
+
 export class CDSAlias extends ColumnarDataSource {
   properties: CDSAlias.Props
 
@@ -167,12 +181,13 @@ export class CDSAlias extends ColumnarDataSource {
         } else {
           new_column = column.transform.v_compute(fields, this.source, data[key])
         }
+        if(!(new_column instanceof Promise)) new_column = missing_as_nan(new_column)
         if(new_column instanceof Promise){
           if(data[key] == null){
             data[key] = new Array(len).fill(.0)
           }
           new_column.then((new_column: any) => {
-            data[key] = new_column
+            data[key] = missing_as_nan(new_column)
             cached_columns.add(key)
             _locked_columns.delete(key)
             // Brute force invalidation of all columns that depend on this one
@@ -213,7 +228,7 @@ export class CDSAlias extends ColumnarDataSource {
             // NaN; the function shows the error on its text field (problem).
             const previous = data[key]
             const has_previous = previous != null && previous.length === len
-            const result = new Array(len)
+            let result = new Array(len)
             const nvars = fields.length
             const row = new Array(nvars)
             let failed: unknown = null
@@ -228,6 +243,7 @@ export class CDSAlias extends ColumnarDataSource {
               failed = error
             }
             if(failed == null){
+              result = missing_as_nan(result)
               if(has_previous && Array.isArray(previous)){
                 for (let i = 0; i < len; i++) previous[i] = result[i]
               } else {

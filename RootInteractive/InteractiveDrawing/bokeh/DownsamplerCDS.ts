@@ -115,8 +115,17 @@ export class DownsamplerCDS extends ColumnDataSource {
   // else can still make such a plot read its data (the colour or marker mapper of a series list changes its factors:
   // Scatter.transformchange); it must then get columns of the old length, or Bokeh throws "Size mismatch" and stops
   // the other listeners of that change. The plot reads its current data when its tab is shown (toggle_watched emits).
+  // The same holds while many controls are set together (hold).
   private _stale(): boolean {
-    return this._is_trivial && !this.watched && this._needs_update && this._served_length != null
+    return this._is_trivial && !(this.watched && !this._held) && this._needs_update && this._served_length != null
+  }
+
+  // PHASE_5_6, the memory work: a selection of rows (not a table passed through) whose tab was not opened yet. Bokeh reads the
+  // data of every plot when the page opens, also of plots in closed tabs. Such a plot has no rows until its tab is opened
+  // (toggle_watched and on_visible_change emit then); its source is not asked either, so that nothing is calculated for it.
+  private _not_opened(): boolean {
+    if(this.watched || !this._needs_update) return false
+    return this._is_trivial ? this._served_length == null : this._downsampled_indices.length === 0
   }
 
   private _stale_column(columnName: string){
@@ -182,6 +191,7 @@ export class DownsamplerCDS extends ColumnDataSource {
       this._needs_update = false
       return
     }
+    this._is_trivial = false                        // also after a larger nPoints, when all rows were passed through
     if(nPoints < 0 || nPoints >= l){
       this._downsampled_indices = []
       const booleans = filter!.v_compute()
@@ -229,7 +239,9 @@ export class DownsamplerCDS extends ColumnDataSource {
 
   update_selection(){
     if(this._is_trivial) return
-    const downsampled_indices = this.data.index
+    // PHASE_5_6 (registered as P2): the rows of this view. Before, its column "index" was read, which exists only when a tooltip
+    // or a figure asked for it: a box selection over the markers of a grid was an error of the page
+    const downsampled_indices = this._downsampled_indices
     const selected_indices = Array.from(this.selected.indices).map((x:number)=>downsampled_indices[x])
     selected_indices.sort((a,b)=>a-b)
     const original_indices = this.source.selected.indices
@@ -267,9 +279,26 @@ export class DownsamplerCDS extends ColumnDataSource {
         
   }
 
+  // PHASE_5_6_1 (rule 7 of the snapshots): while many controls are set together, the plots read nothing new, as in a tab
+  // that is not open; then everything is calculated once. A tab opened or left in between is respected.
+  private _held?: boolean
+
+  hold(): void {
+    this._held = true
+  }
+
+  release(): void {
+    if(!this._held) return
+    this._held = false
+    this.on_visible_change()
+  }
+
   get_column(columnName: string){
-    if(this.watched && this._needs_update){
+    if(this.watched && !this._held && this._needs_update){
       this.update()
+    }
+    if(this._not_opened()){
+      return []
     }
     const {data, source, _downsampled_indices, _is_trivial, _cached_columns} = this
     if(_is_trivial){
@@ -300,8 +329,11 @@ export class DownsamplerCDS extends ColumnDataSource {
   }
 
   get_length(){
-    if(this.watched && this._needs_update){
+    if(this.watched && !this._held && this._needs_update){
       this.update()
+    }
+    if(this._not_opened()){
+      return 0
     }
     if(this._is_trivial){
       if(this._stale()){
@@ -320,19 +352,19 @@ export class DownsamplerCDS extends ColumnDataSource {
   invalidate(){
     this._needs_update = true
     this._cached_columns.clear()
-    if(this.watched){
+    if(this.watched && !this._held){
       this.change.emit()
     }
   }
 
   toggle_watched(){
-    if(this.watched && this._needs_update){
+    if(this.watched && !this._held && this._needs_update){
       this.change.emit()
     }
   }
 
   on_visible_change(){
-    if(this.watched && this._needs_update){
+    if(this.watched && !this._held && this._needs_update){
       this.change.emit()
     }   
   }
