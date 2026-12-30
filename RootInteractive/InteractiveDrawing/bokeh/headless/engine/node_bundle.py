@@ -27,8 +27,8 @@ BOKEH_DIR = Path(__file__).resolve().parents[2]                 # RootInteractiv
 EXPECTED_MODELS = (
     "BokehVisJSGraph3D", "CDSAlias", "CDSCompress", "CDSJoin", "CDSStack", "ClientLinearFitter", "ColumnFilter",
     "ConcatenatedString", "CustomJSNAryFunction", "DownsamplerCDS", "HistoNdCDS", "HistoNdProfile", "HistoStatsCDS",
-    "HistogramCDS", "LazyIntersectionFilter", "LazyTabs", "MultiSelectFilter", "OrtFunction", "PopupButton", "RIFilter",
-    "RIStatistics", "RangeFilter", "StatsText",
+    "HistogramCDS", "LazyIntersectionFilter", "LazyTabs", "MultiSelectFilter", "OrtFunction", "PagePerformance", "PageStates",
+    "PopupButton", "RIFilter", "RIStatistics", "RangeFilter", "SnapshotsTab", "StatsText",
 )
 BOKEH_BUNDLES = ("bokeh.min.js", "bokeh-widgets.min.js", "bokeh-tables.min.js")
 
@@ -40,7 +40,7 @@ def bokeh_js_dir() -> Path:
 
 def _custom_model_names() -> List[str]:
     """Names of the custom models Bokeh would bundle now (cheap: no compilation)."""
-    import RootInteractive.InteractiveDrawing.bokeh.bokehTools  # noqa: F401  registers the models
+    import RootInteractive.InteractiveDrawing.bokeh.bokehDrawSA  # noqa: F401  registers the models, also the page's own
     # private Bokeh function (pinned Bokeh); if a Bokeh upgrade removes or renames it, this fails loudly at the
     # first Node run, never silently (4.2c-1 review, Claude10 P2-4)
     from bokeh.util.compiler import _get_custom_models
