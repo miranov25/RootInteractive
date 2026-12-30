@@ -239,7 +239,9 @@ export class DownsamplerCDS extends ColumnDataSource {
 
   update_selection(){
     if(this._is_trivial) return
-    const downsampled_indices = this.data.index
+    // PHASE_5_6 (registered as P2): the rows of this view. Before, its column "index" was read, which exists only when a tooltip
+    // or a figure asked for it: a box selection over the markers of a grid was an error of the page
+    const downsampled_indices = this._downsampled_indices
     const selected_indices = Array.from(this.selected.indices).map((x:number)=>downsampled_indices[x])
     selected_indices.sort((a,b)=>a-b)
     const original_indices = this.source.selected.indices

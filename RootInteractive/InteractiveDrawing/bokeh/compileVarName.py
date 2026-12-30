@@ -294,7 +294,7 @@ class ColumnEvaluator:
             }, value.get("size"), implementation)
 
     def visit_Attribute(self, node: ast.Attribute):
-        value_n = self.visit(node.value)
+        value_n = self.visit_Name(node.value, before_a_dot=True) if isinstance(node.value, ast.Name) else self.visit(node.value)
         if value_n.get("type", None) != "table":
             raise NotImplementedError("Attribute access is only supported on data sources and joins")
         value = value_n["attrChain"][0]
@@ -449,8 +449,15 @@ class ColumnEvaluator:
                 return sizeOfColumn(getattr(held["data"][column], "dtype", None))
         return None
 
-    def visit_Name(self, node: ast.Name):
+    def _is_own_column(self, name):
+        """The table in use has a column (or an alias) of this name."""
+        table = self.cdsDict.get(self.context) or {}
+        return name in (table["data"] if table.get("type") == "source" and "data" in table else ()) or name in (self.aliasDict or {}).get(self.context, {})
+
+    def visit_Name(self, node: ast.Name, before_a_dot=False):
         # There are two cases, either we are selecting the namespace or the column from the current one
+        # PHASE_5_6 (registered as P9 and P15): only the name before a dot, as in `ev.z`, must be a table. A bare name that is both
+        # a table and a column of the table in use is the column; before, the column was not sent and the page stayed empty
         if node.id == "auto":
             self.isSource = False
             self.isAuto = True
@@ -496,13 +503,14 @@ class ColumnEvaluator:
                 "size": "number" if "options" not in self.paramDict[node.id] and isinstance(
                     self.paramDict[node.id]["value"], (int, float, np.number)) else None
             }
-        if node.id in [self.context, "self"]:
+        column = not before_a_dot and node.id != "self" and self._is_own_column(node.id)
+        if node.id in [self.context, "self"] and not column:
             return {
                 "name": node.id,
                 "type": "table",
                 "attrChain": [node.id]
             }
-        if node.id in self.cdsDict:
+        if node.id in self.cdsDict and not column:
                 return {
                     "name": node.id,
                     "type": "table",

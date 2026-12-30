@@ -1,7 +1,7 @@
 // PHASE_5_6_1, part 2 (Claude10.RI, 2026-12-29): the time and the memory of a page.
-// - Time of a change: from the moment of the user's action (the browser's own time of the event) until all calculations are done
-//   ("calculated": the page does nothing else in this time, so it is the CPU time of the page's program), and until the result is
-//   on the screen ("shown": the browser draws at most every 16 ms and two pictures are awaited, so less than about 33 ms cannot be seen).
+// - Time of a change: from the moment when the page begins to react until all calculations are done ("calculated": the page does
+//   nothing else in this time, so it is the CPU time of the page's program), and until the result is on the screen
+//   ("shown": the browser draws at most every 16 ms and two pictures are awaited, so less than about 33 ms cannot be seen).
 // - Memory: the arrays that the tables, histograms, filters and figures of the page hold, each counted once. The browser itself
 //   needs more: its program, the drawing and copies made for a moment. A page cannot ask for those; page_monitor.py can.
 import {Model} from "model"
@@ -88,11 +88,11 @@ export class PagePerformance extends Model {
     this._count()
   }
 
-  // a control was moved: the browser's time of the event, when it gives one, counts also how long the event waited
+  // a control was moved. How long the action waited before, because the page was busy, is not counted: the browser does not tell
+  // it for the controls of Bokeh (measured 2026-12-30: no event for keys, the time of the picture while a slider is dragged)
   changed(restore: boolean = false): void {
     if (this.measuring != "" || (this.page_states?.busy && !restore)) return
-    const event = (window as any).event?.timeStamp
-    this._since = Number.isFinite(event) && event > 0 && event <= performance.now() ? event : performance.now()
+    this._since = performance.now()
     if (restore) this._restored = this.page_states.asked
     if (!this._running) void this._follow()
   }

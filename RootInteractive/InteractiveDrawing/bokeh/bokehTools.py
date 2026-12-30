@@ -1250,6 +1250,16 @@ def _edgeTexts(edges):
     return [repr(float(e)) for e in edges]
 
 
+def _shortEdgeTexts(edges):
+    """The edges with as few digits as tell them apart, at least 3: dfdraw's facet.label_format "auto"
+    (plots/_facet_label_format.py, _endpoint_map_auto)."""
+    for digits in range(3, 18):
+        texts = [f"{0. if e == 0 else e:.{digits}g}" for e in edges]
+        if len(set(texts)) == len(texts):
+            return texts
+    return [repr(float(e)) for e in edges]
+
+
 def _intervalLabel(texts, b):
     """The bin interval [low, high), the last one closed [low, high]; `texts` are the edges as _edgeTexts gives them."""
     close = "]" if b == len(texts) - 2 else ")"
@@ -1407,7 +1417,8 @@ def _gridStructure(entry, facets, style=None):
     - ncols: the cells of one facet variable in rows of ncols; left out, all in one row, as before;
     - sharex, sharey (or share_x, share_y): True or "all", False or "none", "row", "col";
     - xlabel, ylabel, and shared_xlabel, shared_ylabel: True one label for the grid, False one per cell, a text;
-    - facet_label_format: the format of the numbers in the headings, e.g. ".1f".
+    - facet_label_format: the numbers in the headings: "auto" (the default: as few digits as tell them apart), None (long
+      numbers), or a format, e.g. ".1f".
     A value that the entry does not give comes from the style (facet.sharex, ...), else dfdraw's default holds. The texts
     above the cells (title, selection, legend) are read by _gridTexts.
     Returns {} when none is given, the style has no layout key, and both facet_by and group_by are given (the grid is
@@ -1464,15 +1475,17 @@ def _gridStructure(entry, facets, style=None):
                              f" and facetGrid {title} are two texts for one label: {text!r}, {old[title]!r}")
         # (one label for the grid, dfdraw's default, or one per cell; its text or None = the variable's name)
         out[f"{axis}label"] = (shared is not False, text if text is not None else old.get(title))
-    label_format = entry.get("facet_label_format")
-    if label_format is not None and (facets or "facet.label_format" not in style):
+    label_format = entry.get("facet_label_format", "auto")
+    if label_format == "auto":
+        out["label_format"] = "auto"
+    elif label_format is not None and (facets or "facet.label_format" not in style):
         if not facets:
             raise ValueError("facet_by / group_by: facet_label_format is used with facet_by")
         try:
             format(1.0, label_format)
         except (ValueError, TypeError):
             raise ValueError(f"facet_by / group_by: facet_label_format {label_format!r} is not a number format, e.g. "
-                             f"'.1f'") from None
+                             f"'.1f', nor 'auto' (short numbers)") from None
         headings = [k for k in ("columnHeadings", "rowHeadings", "cellTitles") if old.get(k) is not None]
         if headings:
             raise ValueError(f"facet_by / group_by: facet_label_format and facetGrid {headings[0]} are both given; the "
@@ -2914,8 +2927,9 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
     grid_desc["cells"] = names
     if not any(k in grid_desc for k in ("columnHeadings", "rowHeadings", "cellTitles")) and facet_axes:
         def heading(axis, b):
-            texts = axis["texts"] if "label_format" not in structure \
-                else [format(e, structure["label_format"]) for e in axis["edges"]]
+            form = structure.get("label_format")
+            texts = axis["texts"] if form is None else _shortEdgeTexts(axis["edges"]) if form == "auto" \
+                else [format(e, form) for e in axis["edges"]]
             return f"{axis['name']} {_intervalLabel(texts, b)}"
         headings = [heading(facet_axes[-1], b) for b in range(ncols)]
         if wrapped is not None:

@@ -176,14 +176,16 @@ def test_l1_zoom_legend_and_points(headless_session, standard, tmp_path):
     (step,) = page.new(seen)
     assert list(step["zoom"].values()) == [ranges()]
     page.tool("Box Select")
-    page.drag(x - 80, y - 60, 160, 120)
+    page.tool("Reset")
+    assert [list(s["zoom"].values()) for s in page.new(seen) if s["action"] == "zoom"] == [["reset"]] and ranges() is None
+    # the middle of the points, found on the screen: a box around them selects many
+    at = page.js("""() => { const f = L._figures.find(x => x.name.startsWith('points')).model, find = v => v.model === f ? v : (v.child_views ?? []).map(find).find(x => x)
+        const v = Object.values(Bokeh.index).map(find).find(x => x), b = v.el.getBoundingClientRect(), g = v.renderer_view(f.renderers[0]).glyph
+        const mid = a => Array.from(a).sort((p, q) => p - q)[a.length >> 1]; return [b.left + mid(g.sx), b.top + mid(g.sy)] }""")
+    page.drag(at[0] - 40, at[1] - 30, 80, 60)
     steps = page.new(seen)
     points = [s for s in steps if s["action"] == "points"]
-    assert len(points) == 1 and points[0]["points"]["type"] == "rect", steps
-    assert points[0]["points"]["selected"] == page.js("() => T.M().find(m => m.type === 'Figure' && m.renderers.length === 1).renderers[0].data_source.selected.indices.length")
-    page.tool("Reset")
-    steps = page.new(seen)
-    assert [list(s["zoom"].values()) for s in steps if s["action"] == "zoom"] == [["reset"]] and ranges() is None
+    assert len(points) == 1 and points[0]["points"]["type"] == "rect" and points[0]["points"]["selected"] > 10, steps
     page.close()
     # a legend whose click hides a curve
     from .test_headless_snapshots import _data

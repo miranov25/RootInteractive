@@ -70,7 +70,7 @@ DFDRAW_RULE_DEFAULTS = {
     "legend.min_fontsize": 6, "legend.max_rows": 3, "legend.inside_max_rows": 10, "legend.max_height_fraction": 0.5,
     "legend.min_plot_fraction": 0.55,
     "facet.sharex": True, "facet.sharey": True, "facet.shared_xlabel": True, "facet.shared_ylabel": True,
-    "facet.label_format": None,
+    "facet.label_format": "auto",           # as few digits as tell the edges apart; None: long numbers; or a format, ".1f"
 }
 AXES_TITLESIZE = 14                         # dfdraw's axes.titlesize in pt, the normal font of a title over facets
 

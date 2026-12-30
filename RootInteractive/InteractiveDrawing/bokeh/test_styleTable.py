@@ -318,7 +318,7 @@ def test_the_common_rules_names_and_values():
         "legend.min_plot_fraction": 0.55}
     assert {k: v for k, v in rule.items() if k.startswith("facet.")} == {
         "facet.sharex": True, "facet.sharey": True, "facet.shared_xlabel": True, "facet.shared_ylabel": True,
-        "facet.label_format": None}
+        "facet.label_format": "auto"}
     assert set(rule) <= set(S.LAYOUT_KEYS) and not set(rule) & set(S.DFDRAW_DEFAULTS)
     dfdraw_style = pytest.importorskip("dfextensions.dfdraw.style", reason="dfdraw is not installed here")
     theirs = dfdraw_style.DEFAULT_STYLE

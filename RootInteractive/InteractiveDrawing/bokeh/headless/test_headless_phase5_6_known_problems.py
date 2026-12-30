@@ -19,7 +19,7 @@ from .test_headless_facet_grid_native_drawing import KnownDefect
 GRID = pytest.mark.feature("DISPLAY.nd_grid_drawing")
 LAYOUT = pytest.mark.feature("DISPLAY.nd_grid_layout")
 NAMES = pytest.mark.feature("DISPLAY.nd_grid_drawing")
-KNOWN_WRONG = True                        # the code commit changes it to False
+KNOWN_WRONG = False                       # True before the code commit
 
 
 def _known(why):
