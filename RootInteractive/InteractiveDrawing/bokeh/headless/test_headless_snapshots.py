@@ -95,22 +95,25 @@ def _write(path, df=None, snapshots=True, widgets=None, parameters=None, widget_
 JS = r"""() => {
   const D = Bokeh.documents[0], M = () => [...D._all_models.values()], S = M().find(m => m.type === "PageStates")
   const figures = v => { if (v.model?.type === "Figure") return [v]
-    const kids = v.model?.tabs != null ? [v.child_views[v.model.active]] : v.child_views ?? []
+    const kids = typeof v.model?.active === "number" ? [v.child_views[v.model.active]] : v.child_views ?? []
     return kids.filter(x => x != null).flatMap(figures) }
   const tabs = M().filter(m => m.type === "LazyTabs" && m.renderers.some(r => r.length > 0))
   const T = window.T = {S, M, get: n => S.resolve().find(c => c.spec.name === n), idle: () => S.idle(),
     // every number of the drawn series of the open tab, also the hidden columns of a mark
-    drawn: () => { const o = {}; Object.values(Bokeh.index).flatMap(figures).forEach((f, i) => f.model.renderers.forEach((r, j) => {
+    drawn: (needed = true) => { const o = {}; Object.values(Bokeh.index).flatMap(figures).forEach((f, i) => f.model.renderers.forEach((r, j) => {
       if (r.type !== "GlyphRenderer" || !r.visible) return
       for (const c of ["x", "y", "upper", "lower", "x0", "x1", "y0", "y1", "top", "bottom", "left", "right"]) {
         const field = r.glyph[c]?.field; if (field == null) continue
-        const a = r.data_source.get_column(field); if (a != null) o[`${i} ${j} ${r.glyph.type} ${c}`] = Array.from(a, x => typeof x === "number" && !Number.isFinite(x) ? String(x) : x) } })); return o },
+        const a = r.data_source.get_column(field); if (a != null) o[`${i} ${j} ${r.glyph.type} ${c}`] = Array.from(a, x => typeof x === "number" && !Number.isFinite(x) ? String(x) : x) } }))
+      if (needed && Object.keys(o).length === 0) throw new Error("no drawn series is found: this comparison would compare nothing"); return o },
     open: async i => { for (const t of tabs) if (i < t.tabs.length) t.active = i; await S.idle(); await new Promise(r => setTimeout(r, 30)); await S.idle() },
     // the rows that all controls keep, of the main table
     rows: () => { const o = {}; M().filter(m => m.type === "LazyIntersectionFilter").forEach((m, i) => { const b = m.v_compute(); let h = 2166136261, n = 0
       for (let j = 0; j < b.length; j++) if (b[j]) { n++; h = Math.imul(h ^ j, 16777619) } o[i] = [n, h >>> 0] }); return o },
     all: async () => { await S.idle(); const o = {controls: S.capture().controls, rows: T.rows(), drawn: []}, n = Math.max(1, ...tabs.map(t => t.tabs.length)), was = tabs.map(t => t.active)
-      for (let i = 0; i < n; i++) { await T.open(i); o.drawn.push(T.drawn()) } tabs.forEach((t, i) => { t.active = was[i] }); await S.idle(); return o },
+      for (let i = 0; i < n; i++) { await T.open(i); o.drawn.push(T.drawn(false)) }
+      if (o.drawn.every(x => Object.keys(x).length === 0)) throw new Error("no drawn series is found: this comparison would compare nothing")
+      tabs.forEach((t, i) => { t.active = was[i] }); await S.idle(); return o },
     // as a user: the models of the controls are changed, the small buttons are pressed
     set: async (controls) => { const r = await S.restore({controls: {...S.capture().controls, ...controls}, parameters: S.parameters}); await S.idle(); return r }}
 }"""
@@ -480,7 +483,160 @@ def test_s2_after_an_error_the_state_before_is_back(pages):
     # a small button that does not react is reported
     page.js("() => { const p = T.get('tgl').popup; window.was = p.js_event_callbacks; p.js_event_callbacks = {} }")
     out = page.js("() => T.S.restore({controls: {...T.S.start, tgl: {value: ['min', 'max'], state: 'off'}}})")
-    assert out["failed"] and out["problems"] == ["tgl: its button is ¬, not off"], out
+    assert out["failed"] and out["problems"] == ["stopped, the state before is back: tgl: its button is ¬, not off"], out
+    _same(before, page.all(), "a button that does not react")
+    # the state that was marked stays marked, and the page says that nothing is restored
+    page.save("B")
+    page.save("other")
+    page.go("B")
+    page.js("() => { T.S.snapshots.get('other').controls = {...T.S.start, tgl: {value: ['min', 'max'], state: 'off'}} }")
+    assert page.go("other")["failed"] and page.js("() => [T.S.chosen, T.S.changed]") == ["B", False]
+    assert page.message().startswith("Not restored: stopped, the state before is back")
+    page.close()
+
+
+@pytest.mark.browser_display
+@FEATURE
+@_known
+def test_s2_an_error_in_one_figure_does_not_stop_the_others(pages):
+    """One histogram fails while the page calculates: it is reported, all other figures and tables calculate, and nothing stays held."""
+    page = _pages(pages).open()
+    page.js(COUNT)                                       # the page also writes the error to the console
+    kinds = ["LazyIntersectionFilter", "HistogramCDS"]
+    for kind in kinds:
+        page.go("start")
+        page.js("""k => { const m = T.M().find(m => m.type === k), f = m.release.bind(m); window.calculated = {}
+            m.release = () => { m.release = f; f(); throw new Error('broken figure') } }""", kind)
+        out = page.js("c => T.S.restore({controls: {...T.S.start, ...c}})", A)
+        page.js("() => T.idle()")
+        assert out["problems"] == ["a calculation stopped with an error: broken figure"] and not out["failed"], out
+        assert page.js("() => T.M().filter(m => m._held).map(m => m.type)") == [], kind
+        assert sum(k.startswith("HistogramCDS") for k in page.js("() => calculated")) == 2
+        _check_numpy(_data(), page.all())
+    page.close(errors=["broken figure"])
+
+
+@pytest.mark.browser_display
+@FEATURE
+@_known
+def test_s2_a_query_with_an_error(pages):
+    """A text that cannot be used: the page says so, when it is saved and when it is restored, and takes the query of the code: the same
+    rows, whatever was on the page before."""
+    page, df = _pages(pages).open(), _data()
+    for text, words in (("return tgl > ", "SyntaxError"), ("return tgl > nothing", "nothing is not defined")):
+        page.go("start")
+        page.set({"nBins": {"value": 12}, "tgl": {"value": [-.5, "max"], "state": "on"}, "query": {"value": "return tgl > .25"}})
+        page.js("t => { T.get('query').models[0].value = t }", text)
+        page.js("() => T.idle()")
+        assert page.js("() => T.rows()")["0"][0] == int((df.tgl > .25).sum())            # the page keeps the query before
+        page.save("wrong")
+        assert "the text of query has an error" in page.message()
+        for before in ({}, {"query": {"value": "return tgl < 0"}}, {"query": {"value": "return tgl > .9"}}):
+            page.go("start")
+            if before:
+                page.set(before)
+            out = page.go("wrong")
+            assert len(out["problems"]) == 1 and not out["failed"], out
+            assert words in out["problems"][0] and f"the text of the code is used, not {text}" in out["problems"][0]
+            assert out["problems"][0] in page.message()
+            now = page.all()
+            assert now["controls"]["query"]["value"] == "return true" and now["controls"]["nBins"]["value"] == 12
+            assert now["rows"]["0"][0] == int((df.tgl >= -.5).sum())
+            _check_numpy(df, now)
+    page.close(errors=["cannot be built", "nothing is not defined"])
+
+
+def _computed(path):
+    """A range on the column scaled = scale * tgl, whose ends follow the parameter scale."""
+    aliases = [{"name": "scaled", "variables": ["tgl"], "parameters": ["scale"], "func": "return scale*tgl"}]
+    widgets = [["range", ["scaled"]], ["slider", ["scale"]], *WIDGETS]
+    return path.write("scaled.html", aliasArray=aliases, widgets=widgets, widget_layout=[list(range(len(widgets)))],
+                      parameters=[{"name": "scale", "value": 1., "range": [1, 4]}, *PARAMETERS])
+
+
+COMPUTED = {"parameter, then range": ([("scale", 3), ("scaled", [-2, 2.5])], lambda t: (3 * t >= -2) & (3 * t <= 2.5), [-2, 2.5]),
+            "only the parameter": ([("scale", 3)], lambda t: t < 9, ["min", "max"]),
+            "one end": ([("scale", 3), ("scaled", [-2, 3])], lambda t: 3 * t >= -2, [-2, "max"]),
+            "a cut at the first ends": ([("scale", 3), ("scaled", [-2, 2]), ("scaled", "first")], lambda t: (3 * t >= t.min()) & (3 * t <= t.max()), "first"),
+            "range, then parameter": ([("scaled", [-.5, .5]), ("scale", 3)], lambda t: abs(3 * t) <= .5, [-.5, .5]),
+            "outside of the ends": ([("scale", 3), ("scaled", [.5, 2]), ("scale", 1)], lambda t: t >= .5, [.5, 2]),
+            "all outside": ([("scale", 3), ("scaled", [1.5, 2]), ("scale", 1)], lambda t: t > 9, [1.5, 2])}
+
+
+def _same_rows(a, b, where):
+    """As _same; an end of the range outside of the values may be written as "max", because all rows up to there are kept."""
+    a, b = copy.deepcopy(a), copy.deepcopy(b)
+    if "outside" in where:
+        for x in (a, b):
+            assert x["controls"]["scaled"]["value"][1] in (2, "max"), (where, x["controls"]["scaled"])
+            x["controls"]["scaled"]["value"][1] = None
+    _same(a, b, where)
+
+
+@pytest.mark.browser_display
+@FEATURE
+@_known
+def test_s2_a_range_on_a_column_that_follows_a_parameter(pages):
+    """The same rows at the first click, in another browser and at the second click, compared with numpy, without a message (only a range that keeps no
+    row is named)."""
+    path, tgl = _computed(_pages(pages)), _data().tgl
+    page = pages.open(path)
+    seen, first = {}, [tgl.min(), tgl.max()]
+    assert page.js("() => T.get('scaled').models[0].value") == first
+    for name, (steps, keep, value) in COMPUTED.items():
+        page.go("start")
+        value = first if value == "first" else value            # the slider already stands there on a new page, but keeps every row
+        for control, x in steps:
+            x = first if x == "first" else x
+            page.js("([k, x]) => { T.get(k).models[0].value = x }", [control, x])
+            page.js("() => T.idle()")
+        seen[name] = page.all()
+        assert seen[name]["rows"]["0"][0] == int(keep(tgl).sum()) and seen[name]["controls"]["scaled"]["value"] == value, (name, seen[name]["controls"]["scaled"])
+        page.save(name)
+    file = page.js("() => T.S.file()")
+    for name in ("start", *COMPUTED, *reversed(COMPUTED)):
+        out = page.go(name)
+        assert [x for x in out["problems"] if "outside of the values here" not in x] == [] and len(out["problems"]) == (name == "all outside"), (name, out)
+        if name in seen:
+            _same_rows(seen[name], page.all(), name)
+            page.save(name)                            # saved again, it is still the same
+    page.close()
+    for name in COMPUTED:
+        fresh = pages.open(path)
+        assert fresh.js("t => T.S.load(t)", file)
+        for turn in (1, 2):
+            assert len(fresh.go(name)["problems"]) == (name == "all outside"), (name, turn)
+            _same_rows(seen[name], fresh.all(), f"{name}, another browser, click {turn}")
+        fresh.close()
+
+
+@pytest.mark.browser_display
+@FEATURE
+@_known
+def test_s2_a_value_of_the_code_outside_its_control_and_an_empty_field(pages):
+    """A parameter that starts outside of its slider: a value that does not fit goes to the value of the code, not to the one before. An
+    empty number field changes nothing on the page, so its last number is saved."""
+    path = _pages(pages).write("outside.html", parameters=[{"name": "nBins", "value": 20}, *PARAMETERS[1:2], {"name": "shift", "value": 2., "range": [0, 1]}, PARAMETERS[3]])
+    page = pages.open(path)
+    for before in (.25, .75):
+        page.set({"shift": {"value": before}})
+        out = page.js("() => T.S.restore({controls: {...T.S.start, shift: {value: 3}}})")
+        assert page.controls()["shift"]["value"] == 2 and len(out["problems"]) == 1 and "the value of the code is used" in out["problems"][0], out
+        page.set({"shift": {"value": before}})
+        assert page.go("start")["problems"] == [] and page.controls()["shift"]["value"] == 2
+    page.set({"nBins": {"value": 35}, "shift": {"value": 0}})
+    before = page.all()
+    field = page.page.locator("input.bk-input[type=text]:visible, input.bk-input[type=number]:visible")
+    page.page.locator(".bk-tab", has_text="Parameters").click()
+    field.first.fill("")
+    field.first.press("Tab")
+    page.js("() => T.idle()")
+    assert page.js("() => T.get('nBins').models[0].value") is None
+    page.save("empty")
+    assert page.js("() => T.S.snapshots.get('empty').controls.nBins.value") == 35
+    page.go("start")
+    assert page.go("empty")["problems"] == []
+    _same(before, page.all(), "an empty field")
     page.close()
 
 
@@ -783,6 +939,53 @@ def test_s3_two_windows(pages, told):
     one.page.reload()
     one.ready()
     assert set(one.names()) == {"from B", "third"} and one.js("() => T.S.default_name") == "from B"
+    two.close()
+    one.close()
+
+
+@pytest.mark.browser_display
+@FEATURE
+@_known
+def test_s3_what_another_window_did_meanwhile(pages):
+    """The browser has not told this window what the other one did: a file has all states; a state that was replaced is not marked as the one
+    on the page; "Use text" allows only the text that the user has read; no state is saved in the middle of a restore."""
+    one = _pages(pages).open()
+    two = pages.open(pages.path, one.ctx)
+    for window in (one, two):
+        window.js("() => removeEventListener('storage', T.S._on_storage)")
+    wait = lambda window, what: window.page.wait_for_function(f"() => JSON.parse(localStorage.getItem(T.S.key) ?? '{{}}').snapshots?.some(s => {what})")
+    one.set({"nBins": {"value": 7}})
+    one.save("cut")
+    wait(two, "s.name === 'cut'")
+    assert [s["name"] for s in json.loads(two.js("() => T.S.file()"))["snapshots"]] == ["cut"]
+    assert '"cut"' in two.js("() => T.S.page_text()")
+    # the other window saves another state with this name
+    two.set({"nBins": {"value": 9}})
+    two.save("cut")
+    wait(one, "s.controls.nBins.value === 9")
+    one.save("mine")
+    one.go("cut")
+    assert one.controls()["nBins"]["value"] == 9 and one.js("() => T.S.chosen") == "cut"
+    two.set({"nBins": {"value": 11}})
+    two.save("cut")
+    wait(one, "s.controls.nBins.value === 11")
+    one.js("() => T.S.make_default('mine')")
+    assert one.js("() => [T.S.chosen, T.S.snapshots.get('cut').controls.nBins.value]") == [None, 11] and one.controls()["nBins"]["value"] == 9
+    # the text that the user has read, and another one that came meanwhile
+    entry = lambda t: json.dumps(_file(snapshots=[{"name": "text", "controls": {**one.js("() => T.S.start"), "query": {"value": t, "state": "on"}}}]))
+    one.js("t => T.S.load(t)", entry("window.first = 1; return true"))
+    one.tab()
+    one.click("text")
+    assert "window.first = 1" in one.text()
+    one.js("""() => { const f = JSON.parse(localStorage.getItem(T.S.key)), s = f.snapshots.find(s => s.name === 'text')
+        s.controls.query.value = 'window.second = 1; return true'; s.time = '2999-01-01T00:00:00.000Z'; localStorage.setItem(T.S.key, JSON.stringify(f)) }""")
+    one.click("Use text")
+    assert one.js("() => [window.first, window.second]") == [None, None] and "window.second = 1" in one.text()
+    one.click("Use text")
+    assert one.js("() => [window.first, window.second]") == [None, 1]
+    # a save in the middle of a restore
+    assert one.js("async () => { const go = T.S.go('cut'), name = T.S.save('half'), said = T.S.message; await go; return [name, said, T.S.snapshots.has('half')] }") == \
+        [None, "a state is being restored: save again when the page is ready", False]
     two.close()
     one.close()
 

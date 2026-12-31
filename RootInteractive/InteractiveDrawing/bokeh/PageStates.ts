@@ -9,6 +9,9 @@
 //   everything there. The limits in the code are never changed.
 // - A text of a file is never run without a click of the user ("Use text").
 // - For each name the newest action counts, also "Delete": in the page, in the browser and in another window.
+// Corrected 2026-12-31 (closing review of PHASE_5_6_1): a range on a column computed in the browser is set when the parameters stand,
+// because its ends follow them; a query that cannot be used is reported and the query of the code is used, never the one before; when a
+// control does not take its value the state before comes back; an error in one figure does not stop the others.
 import {Model} from "model"
 import {MenuItemClick} from "core/bokeh_events"
 import {Signal0} from "core/signaling"
@@ -20,9 +23,10 @@ export type Snapshot = {name: string, time?: string, made?: string, data?: any, 
                         parameters?: {[name: string]: any}}
 export type Result = {changed: number, problems: string[], missing: string[], texts: [string, string][], failed: boolean}
 type Spec = {name: string, kind: string, models: string[], popup: string, toggle: string, filter: string,
-             limits: number[] | null, integer: boolean}
-type Control = {spec: Spec, models: any[], popup: any, toggle: any, filter: any}
+             limits: number[] | null, integer: boolean, functions?: string[]}
+type Control = {spec: Spec, models: any[], popup: any, toggle: any, filter: any, functions: any[]}
 type Fitted = {raw: any, state: string | null, notes: string[]}
+type Planned = {c: Control, entry: Entry, to: Fitted}
 type Node_ = {el: Element, attributes: [string, string][], children: (Node_ | Text)[]}
 
 export const START = "start"
@@ -40,6 +44,7 @@ function canonical(x: any): string {
   return text(x)
 }
 export const same = (a: any, b: any): boolean => canonical(a) == canonical(b)
+const sameState = (a: Snapshot, b: Snapshot): boolean => same([a.controls, a.parameters ?? {}], [b.controls, b.parameters ?? {}])
 const copy = (x: any): any => x === undefined ? undefined : JSON.parse(JSON.stringify(x))
 
 // the content of a file, or a text that says why it cannot be used (as checkFile in PageStates.py)
@@ -116,6 +121,7 @@ export class PageStates extends Model {
   private _page: Node_ | null
   private _browser_problem: string
   private _on_storage: ((e: StorageEvent) => void) | null
+  private _numbers: Map<any, number>     // the last number of each number field: an empty field changes nothing on the page
 
   constructor(attrs?: Partial<PageStates.Attrs>) {
     super(attrs)
@@ -164,6 +170,7 @@ export class PageStates extends Model {
     this._page = null
     this._browser_problem = ""
     this._on_storage = null
+    this._numbers = new Map()
     for (const k of ["start", "parameters", "data", "definition", "states"]) {      // Bokeh reads a dictionary as a Map or an object
       this.setv({[k]: plainObject((this as any)[k])} as any, {silent: true})
     }
@@ -186,7 +193,14 @@ export class PageStates extends Model {
     if (doc == null) throw new Error("PageStates: the page is not built yet")
     const get = (id: string) => id != "" ? doc.get_model_by_id(id) : null
     this._controls = this.controls.map((spec) => ({spec, models: spec.models.map(get), popup: get(spec.popup), toggle: get(spec.toggle),
-                                                   filter: get(spec.filter)})).filter((c) => c.models.every((m) => m != null))
+                                                   filter: get(spec.filter), functions: (spec.functions ?? []).map(get).filter((m) => m != null)}))
+      .filter((c) => c.models.every((m) => m != null))
+    for (const {models: [m]} of this._controls) {
+      if (m.type != "Spinner") continue
+      const keep = () => { if (isNumber(m.value)) this._numbers.set(m, m.value) }
+      keep()
+      this.connect(m.properties.value.change, keep)
+    }
     return this._controls
   }
 
@@ -230,9 +244,12 @@ export class PageStates extends Model {
     if (type == "RangeSlider" || c.spec.kind == "spinnerRange") {
       const [lo, hi] = this._ends(c)
       // the slider's own rule: a value nearer to an end than half a step is this end (the arrow keys stop a little before it)
-      const [near_lo, near_hi] = type == "RangeSlider" ? atEnds(c.models[0]) : [raw[0] === lo, raw[1] === hi]
+      // the ends of a computed column can move while the cut stays: there the cut itself says whether it is open
+      const cut = c.filter?.range, at = (i: number, end: number) => cut[i] === end || cut[i] === (i == 0 ? -Infinity : Infinity)
+      const [near_lo, near_hi] = type != "RangeSlider" ? [raw[0] === lo, raw[1] === hi] : cut != null ? [at(0, lo), at(1, hi)] : atEnds(c.models[0])
       return [near_lo ? "min" : raw[0], near_hi ? "max" : raw[1]]
     }
+    if (type == "Spinner" && raw == null) return this._numbers.get(c.models[0]) ?? raw
     if (type == "Slider") return c.filter != null && raw === this._middle(c) ? "middle" : raw
     if (type == "MultiSelect" || type == "MultiChoice") {
       const all = PageStates._entries(c)
@@ -259,7 +276,14 @@ export class PageStates extends Model {
       }
       const [lo, hi] = this._ends(c)
       let a: number = v[0] === "min" ? lo : v[0], b: number = v[1] === "max" ? hi : v[1]
+      if (c.filter != null && a > b && kind != "spinnerRange") {        // an open end, and the other one outside of the values
+        if (v[1] === "max") b = a
+        else if (v[0] === "min") a = b
+      }
       if (kind == "spinnerRange") return {raw: [a, b], notes}           // the two fields take every number, also crossed ones
+      if (c.filter != null && a <= b) {                                 // as on the page: the cut stays when the ends move
+        return {raw: [a, b], notes: a > hi || b < lo ? [`the range ${a} to ${b} is outside of the values here (${lo} to ${hi})`] : notes}
+      }
       if (a > b || a > hi || b < lo) return `the range ${a} to ${b} is empty here (${lo} to ${hi})`
       if (a < lo) { notes.push(`${a} is below the control, ${lo} is used`); a = lo }
       if (b > hi) { notes.push(`${b} is above the control, ${hi} is used`); b = hi }
@@ -290,6 +314,17 @@ export class PageStates extends Model {
     return typeof v == "string" ? {raw: v, notes} : `${text(v)} is no text`
   }
 
+  // the value of the code as it is written there, whether it is between the limits of its control or not
+  private _of_code(c: Control): any {
+    const v = this.start[c.spec.name].value, type = c.models[0].type
+    if (type == "RangeSlider" || c.spec.kind == "spinnerRange") {
+      const [lo, hi] = this._ends(c)
+      return [v[0] === "min" ? lo : v[0], v[1] === "max" ? hi : v[1]]
+    }
+    if (type == "Slider" && v === "middle") return this._middle(c) ?? c.models[0].value
+    return (type == "MultiSelect" || type == "MultiChoice") && v === "all" ? PageStates._entries(c) : copy(v)
+  }
+
   private _fit(c: Control, entry: Entry): Fitted {
     const start = this.start[c.spec.name], notes: string[] = [], states = PageStates._states(c)
     let state: string | null = states == null ? null : entry.state ?? null
@@ -297,17 +332,20 @@ export class PageStates extends Model {
       notes.push(`no state ${text(state)} of its button, ${start.state} is used`)
       state = start.state
     }
-    let fitted = this._fit_value(c, entry.value)
+    let fitted = same(entry.value, start.value) ? {raw: this._of_code(c), notes: []} : this._fit_value(c, entry.value)
     if (typeof fitted == "string") {
       notes.push(`${fitted}; the value of the code is used`)
-      const own = this._fit_value(c, start.value)
-      fitted = typeof own == "string" ? {raw: this._raw(c), notes: [own]} : {raw: own.raw, notes: []}
+      fitted = {raw: this._of_code(c), notes: []}
     }
     return {raw: fitted.raw, state, notes: [...notes, ...fitted.notes]}
   }
 
   private _write(c: Control, raw: any): boolean {
-    if (same(this._raw(c), raw)) return false
+    if (same(this._raw(c), raw)) {
+      // the ends of a computed column may be other ones now: the same value can be another cut
+      if (c.filter != null) for (const m of c.models) m.properties.value.change.emit()
+      return false
+    }
     if (c.spec.kind == "spinnerRange") c.models.forEach((m, i) => { if (m.value !== raw[i]) m.value = raw[i] })
     else c.models[0][PageStates._attribute(c)] = copy(raw)
     return true
@@ -334,7 +372,7 @@ export class PageStates extends Model {
   // ---------------------------------------------------------------- restore
 
   // two restores never overlap
-  restore(state: Snapshot | {controls: Controls, parameters?: any, foreign?: boolean}): Promise<Result> {
+  restore(state: Snapshot | {controls: Controls, parameters?: any, foreign?: boolean, as_typed?: boolean}): Promise<Result> {
     this._waiting++
     this.asked = (state as any).name ?? null
     this.busy = true
@@ -344,7 +382,7 @@ export class PageStates extends Model {
     return next
   }
 
-  private async _restore(state: {controls: Controls, parameters?: any, foreign?: boolean}): Promise<Result> {
+  private async _restore(state: {controls: Controls, parameters?: any, foreign?: boolean, as_typed?: boolean}): Promise<Result> {
     const problems: string[] = [], missing: string[] = [], texts: [string, string][] = []
     const controls = this.resolve(), names = new Set(controls.map((c) => c.spec.name)), given = state.parameters ?? {}
     // first check everything
@@ -359,7 +397,7 @@ export class PageStates extends Model {
       if (!has(this.parameters, name)) problems.push(`${name}: not on this page`)
       else if (!same(this.parameters[name], given[name])) problems.push(this._fixed(name, given[name]))
     }
-    const plan: {c: Control, to: Fitted}[] = []
+    const plan: Planned[] = []
     for (const c of controls) {
       const {name} = c.spec, start: Entry = this.start[name]
       const entry: Entry = {...(has(state.controls, name) ? state.controls[name] : has(given, name) ? {value: given[name]} : {})}
@@ -375,50 +413,96 @@ export class PageStates extends Model {
         texts.push([name, String(entry.value)])
         entry.value = start.value
       }
-      const to = this._fit(c, entry)
-      for (const note of to.notes) problems.push(`${name}: ${note}`)
-      plan.push({c, to})
+      plan.push({c, entry, to: this._fit(c, entry)})
     }
     // then change the page: the parameters first, because a column or a range may follow them
-    plan.sort((a, b) => Number(b.c.popup == null) - Number(a.c.popup == null))
-    const before = plan.map(({c}) => ({c, raw: this._raw(c), state: this._state(c)}))
-    const reached = (list: {c: Control, state: string | null}[]) => list.every((x) => this._state(x.c) == x.state)
-    let changed = 0
+    const ordered = [...plan].sort((a, b) => Number(b.c.popup == null) - Number(a.c.popup == null))
+    const before: Planned[] = ordered.map(({c}) => {
+      const now = this._state(c)
+      return {c, entry: {value: copy(this._value(c)), ...(now != null ? {state: now} : {})}, to: {raw: this._raw(c), state: now, notes: []}}
+    })
+    let changed = 0, stopped: string[] = []
     const release = this._hold()
     try {
-      for (const {c, to} of plan) {
-        const value = this._write(c, to.raw), button = this._press(c, to.state)
-        if (value || button) changed++
-      }
+      changed = await this._set(ordered)
     } catch (e) {
-      await this._until(() => true)
-      for (const b of before) {
-        try { this._write(b.c, b.raw) } catch (_) { /* the control that failed */ }
-        try { this._press(b.c, b.state) } catch (_) { /* its button */ }
-      }
-      await this._until(() => reached(before))
-      await release()
-      return {changed: 0, problems: [`stopped, the state before is back: ${(e as any)?.message ?? e}`], missing: [], texts: [], failed: true}
+      stopped = [String((e as any)?.message ?? e)]
     }
-    await this._until(() => reached(plan.map(({c, to}) => ({c, state: to.state}))))
-    await release()
-    // and look at every control again
-    let failed = false
-    for (const {c, to} of plan) {
-      if (!same(this._raw(c), to.raw)) {
-        problems.push(`${c.spec.name}: is ${text(this._raw(c))}, not ${text(to.raw)}`)
-        failed = true
-      }
-      if (this._state(c) != to.state) {
-        problems.push(`${c.spec.name}: its button is ${this._state(c)}, not ${to.state}`)
-        failed = true
+    if (stopped.length == 0) {
+      const broken = await release()
+      problems.push(...plan.flatMap(({c, to}) => to.notes.map((note) => `${c.spec.name}: ${note}`)))
+      broken.push(...await this._check_texts(plan, problems, state.as_typed === true))
+      for (const x of new Set(broken)) problems.push(`a calculation stopped with an error: ${x}`)
+      // and look at every control again
+      for (const {c, to} of plan) {
+        if (!same(this._raw(c), to.raw)) stopped.push(`${c.spec.name}: is ${text(this._raw(c))}, not ${text(to.raw)}`)
+        if (this._state(c) != to.state) stopped.push(`${c.spec.name}: its button is ${this._state(c)}, not ${to.state}`)
       }
     }
-    return {changed, problems, missing, texts, failed}
+    if (stopped.length > 0) {
+      await pause(0)
+      const again = this._hold()
+      await this._set(before, false)
+      await again()
+      return {changed: 0, problems: [`stopped, the state before is back: ${stopped.join("; ")}`], missing: [], texts: [], failed: true}
+    }
+    return {changed, problems, missing, texts, failed: false}
   }
 
-  // The figures, the combined filters and the counts of rows wait, until the returned function is called: each calculates once
-  private _hold(): () => Promise<void> {
+  // Sets the controls. The ends of a computed column are known only when the parameters stand: such a control comes last and is
+  // fitted again. `stop`: an error of a control goes on to the caller; else the other controls are set all the same
+  private async _set(plan: Planned[], stop: boolean = true): Promise<number> {
+    let changed = 0
+    const put = ({c, to}: Planned): void => {
+      let any = false
+      for (const action of [() => this._write(c, to.raw), () => this._press(c, to.state)]) {
+        try {
+          if (action()) any = true
+        } catch (e) {
+          if (stop) throw e
+        }
+      }
+      if (any) changed++
+    }
+    for (const x of plan) if (x.c.filter == null) put(x)
+    const last = plan.filter((x) => x.c.filter != null)
+    if (last.length > 0) {
+      if (changed > 0) await this._until(() => (this.document as any)?.is_idle === true)
+      for (const x of last) {
+        x.to = this._fit(x.c, x.entry)
+        put(x)
+      }
+    }
+    await this._until(() => plan.every(({c, to}) => this._state(c) == to.state))
+    return changed
+  }
+
+  // why the program text of this control is not in use; "": it is
+  private static _text_problem(c: Control): string {
+    return c.functions.map((m) => m.problem).find((x) => x) ?? ""
+  }
+
+  // A text that cannot be used leaves the one before in use, and with it other rows, depending on what was done before. So the text
+  // of the code is used. Not in the replay of a log (`as_typed`): there the texts before are the same ones
+  private async _check_texts(plan: Planned[], problems: string[], as_typed: boolean): Promise<string[]> {
+    const wrong = plan.filter(({c}) => PageStates._text_problem(c) != ""), own = wrong.filter(({c, to}) => to.raw !== this.start[c.spec.name].value)
+    if (wrong.length == 0) return []
+    const why = (c: Control) => PageStates._text_problem(c).replace(/; (the previous|no result).*$/s, "")
+    for (const x of wrong) {
+      problems.push(`${x.c.spec.name}: its text has an error (${why(x.c)})${own.includes(x) && !as_typed ? `; the text of the code is used, not ${x.to.raw}` : ""}`)
+    }
+    if (as_typed || own.length == 0) return []
+    const release = this._hold()
+    for (const {c, to} of own) {
+      to.raw = this.start[c.spec.name].value
+      this._write(c, to.raw)
+    }
+    return release()
+  }
+
+  // The figures, the combined filters and the counts of rows wait, until the returned function is called: each calculates once. It
+  // returns the errors: after an error in one of them the others go on
+  private _hold(): () => Promise<string[]> {
     const held = [...(this.document as any)._all_models.values()].filter((m: any) => typeof m.hold == "function" && typeof m.release == "function")
     for (const m of held) m.hold()
     return async () => {
@@ -428,7 +512,16 @@ export class PageStates extends Model {
       const place = (m: any) => kinds.includes(m.type) ? kinds.indexOf(m.type) : kinds.length
       const depth = (m: any): number => m.source == null ? 0 : 1 + depth(m.source)
       const order = held.map((m: any) => ({m, place: place(m), depth: depth(m)})).sort((a, b) => a.place - b.place || a.depth - b.depth)
-      for (const {m} of order) m.release()
+      const errors: string[] = []
+      for (const {m} of order) {
+        try {
+          m.release()
+        } catch (e) {
+          console.error(e)
+          errors.push(String((e as any)?.message ?? e))
+        }
+      }
+      return errors
     }
   }
 
@@ -453,8 +546,17 @@ export class PageStates extends Model {
     return this._controls != null && canonical(this.capture().controls) != this._base
   }
 
-  // every action first reads what the browser holds now: another window may have saved a state meanwhile
-  async go(name: string, use_text: boolean = false): Promise<Result | null> {
+  // the program texts of a state, as the user has to read them
+  private _texts(s: Snapshot): [string, string][] {
+    return this.resolve().filter((c) => c.models[0].type == "TextAreaInput").flatMap((c): [string, string][] => {
+      const {name} = c.spec, v = has(s.controls, name) ? s.controls[name].value : s.parameters?.[name]
+      return v === undefined || v === this.start[name].value ? [] : [[name, String(v)]]
+    })
+  }
+
+  // every action first reads what the browser holds now: another window may have saved a state meanwhile.
+  // `use_text`: the program texts of a file may run; the tab gives those that the user has read, and only they run
+  async go(name: string, use_text: boolean | [string, string][] = false): Promise<Result | null> {
     this._sync()
     const s = this.state(name)
     if (s == null) {
@@ -462,15 +564,17 @@ export class PageStates extends Model {
       return null
     }
     let kept = ""
-    if (use_text && s.foreign) {
+    if (s.foreign && (use_text === true || (Array.isArray(use_text) && same(use_text, this._texts(s))))) {
       const {foreign, ...rest} = s
       this._put({...rest, time: this._now(s.time)}, true)
       kept = this._keep()
     }
-    const result = await this.restore(this.state(name)!)
+    const given = this.state(name)!, result = await this.restore(given), now = this.state(name)
     this.last = result
-    this.chosen = name
-    this._base = canonical(this.capture().controls)
+    if (!result.failed) {                    // else the page is in the state before, and this one stays marked
+      this.chosen = now != null && sameState(now, given) ? name : null
+      this._base = canonical(this.capture().controls)
+    }
     const parts = [
       s.data != null && !same(s.data, this.data) ? `made with other data: ${plainText(s.data)}; this page has ${plainText(this.data)}` : "",
       result.problems.length > 0 ? `${result.failed ? "Not restored" : "Does not fit"}: ${result.problems.join("; ")}` : "",
@@ -485,6 +589,10 @@ export class PageStates extends Model {
   save(name: string = ""): string | null {
     this._sync()
     name = name.trim()
+    if (this.busy) {
+      this._say("a state is being restored: save again when the page is ready")
+      return null
+    }
     if (name == START) {
       this._say(`the name ${START} belongs to the state in the code`)
       return null
@@ -496,7 +604,9 @@ export class PageStates extends Model {
     this.chosen = name
     this._base = canonical(now.controls)
     const lost = this.not_saved.length > 0 ? `these parameters cannot be saved: ${this.not_saved.join(", ")}` : ""
-    this._say([this._keep(), lost].filter((x) => x != "").join(". "), old != null ? `${name} is replaced` : "")
+    const wrong = this.resolve().filter((c) => PageStates._text_problem(c) != "").map((c) => c.spec.name)
+    const unused = wrong.length > 0 ? `the text of ${wrong.join(", ")} has an error: it is saved, but the state is restored with the text of the code` : ""
+    this._say([this._keep(), lost, unused].filter((x) => x != "").join(". "), old != null ? `${name} is replaced` : "")
     return name
   }
 
@@ -536,7 +646,7 @@ export class PageStates extends Model {
     for (const s of f.snapshots as Snapshot[]) {
       const is_here = (n: string) => {
         const own = this.snapshots.get(n)
-        return own != null && same([own.controls, own.parameters ?? {}], [s.controls, s.parameters ?? {}])
+        return own != null && sameState(own, s)
       }
       let name = s.name
       for (let i = 1; this.snapshots.has(name) && !is_here(name); i++) name = `${s.name} (file${i > 1 ? ` ${i}` : ""})`
@@ -557,6 +667,7 @@ export class PageStates extends Model {
   // ---------------------------------------------------------------- the file, the new page, the browser
 
   file(own_only: boolean = false): string {
+    if (!own_only) this._sync()              // another window may have saved or deleted a state
     const list = [...this.snapshots.values()].filter((s) => !own_only || this._own.has(s.name)).map((s) => {
       const {data, ...rest} = s
       return data == null || same(data, this.data) ? rest : {...rest, data}
@@ -630,7 +741,10 @@ export class PageStates extends Model {
     for (const s of f.snapshots as Snapshot[]) {
       const old = this.snapshots.get(s.name), names = Object.keys(s.controls)
       if (own && names.length > 0 && !names.some((n) => here.has(n))) continue            // of another page with this name
-      if (old == null || (s.time ?? "") > (old.time ?? "")) this._put({...s, data: s.data ?? f.data}, own)
+      if (old == null || (s.time ?? "") > (old.time ?? "")) {
+        this._put({...s, data: s.data ?? f.data}, own)
+        if (old != null && s.name == this.chosen && !sameState(old, s)) this.chosen = null            // the page shows the old one
+      }
     }
     for (const [name, time] of [...this._gone]) {
       const s = this.snapshots.get(name)

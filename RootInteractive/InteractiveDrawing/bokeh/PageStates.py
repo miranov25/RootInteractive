@@ -76,8 +76,9 @@ def _plain(value):
 
 
 def registerControl(options, name, kind, widgets, popup=None, toggle=None, widgetFilter=None, integer=False, table=None,
-                    column=None, isParameter=False):
-    """Called by the page builder for each control: its fixed name, its models and its state in the code."""
+                    column=None, isParameter=False, functions=()):
+    """Called by the page builder for each control: its fixed name, its models and its state in the code. `functions`: what is
+    built from the text of a text field; each says whether the text can be used."""
     controls = options.get("page_controls")
     if controls is None:
         return
@@ -107,7 +108,7 @@ def registerControl(options, name, kind, widgets, popup=None, toggle=None, widge
         entry["state"] = "off" if toggle.active else "on"
     controls.append({"name": str(name), "kind": kind, "widgets": list(widgets), "popup": popup, "toggle": toggle,
                      "filter": widgetFilter if fromData else None, "limits": limits, "integer": integer, "start": entry,
-                     "table": table, "column": column, "parameter": isParameter})
+                     "table": table, "column": column, "parameter": isParameter, "functions": list(functions)})
 
 
 def _entries(widget):
@@ -281,7 +282,8 @@ def fillPageStates(states, option, controls, page, paramDict, parameterArray, df
     ident = lambda m: m.id if m is not None and m.id in onPage else ""
     states.controls = [{"name": c["name"], "kind": c["kind"], "models": [w.id for w in c["widgets"]], "popup": ident(c["popup"]),
                         "toggle": ident(c["toggle"]), "filter": ident(c["filter"]), "limits": c["limits"],
-                        "integer": c["integer"]} for c in controls]
+                        "integer": c["integer"], "functions": [f for f in map(ident, c.get("functions", ())) if f]}
+                       for c in controls]
     states.start = {c["name"]: c["start"] for c in controls}
     states.parameters, states.not_saved = parameters, notSaved
     states.data = _quickCheck(df, sourceArray)

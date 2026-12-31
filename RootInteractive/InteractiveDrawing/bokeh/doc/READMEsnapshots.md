@@ -78,10 +78,15 @@ python3 -m RootInteractive.InteractiveDrawing.bokeh.headless.dashboards.page_mon
 python3 -m RootInteractive.InteractiveDrawing.bokeh.headless.dashboards.page_monitor replay new_page.html log.json result.json
 ```
 
-## 5. Known problems (2026-12-30)
+## 5. Good to know
 
-- **Do not load a log file from someone you do not trust.** The program text in it (for example of a text query) can run without a question.
-- A restored state can select other rows if a range belongs to a column that is calculated with a parameter, or if its text query has an error.
-- Replay can say "the same" although something changed: with very large X values (time in ms), if other rows but equally many are selected, or if the
-  log is incomplete.
-- The monitor does not look into figure tabs that are inside other tabs.
+- **Program text of a file** (for example a text query in a state or in a log) is shown first and runs only after you press **Use text**. Read it.
+- **A text query with an error** selects nothing new: the page keeps the query before. Such a state is restored with the query of the code, and
+  the page says so.
+- **What does not fit** is named, for example a control that this page does not have. If a control does not take its value, the page goes back to
+  the state before.
+- **Replay** compares which rows are selected and all drawn numbers, for each figure and each axis. A step without numbers is "not checked". A log
+  that was made before 2026-12-31 has to be recorded again.
+- **Not compared by the replay:** the limits of the axes and of the color scale.
+- **A single slider** (`"slider"`, one value) on a column that is calculated with a parameter keeps the rows around its value. If you move the slider
+  first and the parameter after it, the restored state can select a few rows more or less: move the slider last.

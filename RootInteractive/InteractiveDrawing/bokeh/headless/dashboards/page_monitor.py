@@ -14,7 +14,7 @@ Usage, from the repository's root:
   controls changed. Each state is played in every tab with figures, `--rounds` times from the state in the code, then from state to
   state backwards and forwards: the numbers must be the same every time.
 - replay: the steps of a file of "Save log" (tab "Snapshots"), as the user did them: controls, tabs, saved states, zoom. After each step the
-  selected rows and the drawn numbers are compared with the log; exit code 1 if they differ. `compare` works with two such results, too.
+  selected rows and the drawn numbers are compared with the log; exit code 1 if they differ or if the log has no numbers for a step. `compare` works with two such results, too.
 - compare, exit code 0 nothing became worse; 1 stop: a number changed, a state was not restored, 10 % more memory, an error on the page;
   2 not comparable: other page, data or states. More time (30 % and at least 20 ms) is a warning only.
 - rows: the bytes per row, from the same page with two numbers of rows.
@@ -47,19 +47,29 @@ LONG = 5000                                   # a longer series is kept as a fin
 SETUP_JS = r"""() => {
   const D = Bokeh.documents[0], M = () => [...D._all_models.values()], S = M().find(m => m.type === "PageStates"), P = M().find(m => m.type === "PagePerformance")
   if (S == null || P == null) return false
-  const tabs = M().filter(m => m.type === "LazyTabs" && m.renderers.some(r => r.length > 0))
-  const inner = new Set(tabs.flatMap(t => t.renderers.flat()).filter(m => m.type === "LazyTabs"))
-  const top = tabs.find(t => !inner.has(t))
+  // the ways to open the page so that each figure is shown once: a list of [tabs, number of the tab], also for tabs inside tabs;
+  // tabs side by side are opened together. null: no figures inside
+  const views = m => {
+    if (m == null || typeof m !== "object") return null
+    if (m.type === "Figure") return [[]]
+    if (Array.isArray(m.tabs) && typeof m.active === "number") {
+      const all = m.tabs.flatMap((t, i) => (views(t.child) ?? []).map(v => [[m, i], ...v]))
+      return all.length > 0 ? all : null
+    }
+    const kids = (Array.isArray(m.children) ? m.children : []).map(c => views(Array.isArray(c) ? c[0] : c)).filter(v => v != null)
+    return kids.length === 0 ? null : Array.from({length: Math.max(...kids.map(v => v.length))}, (_, i) => kids.flatMap(v => v[Math.min(i, v.length - 1)]))
+  }
+  const ways = views({children: D.roots()}) ?? [[]]
   const figures = v => v.model?.type === "Figure" ? [v] : (typeof v.model?.active === "number" ? [v.child_views[v.model.active]] : v.child_views ?? []).filter(x => x != null).flatMap(figures)
   const plain = x => typeof x === "number" ? (Number.isFinite(x) ? x : String(x)) : x == null ? null : typeof x === "boolean" ? x : String(x)
   window.RIM = {S, P,
-    tabs: top == null ? [[0, ""]] : top.tabs.map((t, i) => [i, t.title]).filter(([i]) => top.renderers[i]?.length > 0),
-    open: async i => { if (top != null && top.active !== i) top.active = i; await S.idle() },
+    tabs: ways.map((w, i) => [i, w.map(([m, k]) => m.tabs[k].title).join(" / ")]),
+    open: async i => { for (const [m, k] of ways[i]) if (m.active !== k) m.active = k; await S.idle() },
     play: async s => { const r = await P.play(s); await S.idle(); return r },
     values: () => { const o = {}; Object.values(Bokeh.index).flatMap(figures).forEach((f, i) => f.model.renderers.forEach((r, j) => {
       if (r.type !== "GlyphRenderer" || !r.visible) return
       for (const [k, v] of Object.entries(r.glyph.attributes)) { const field = v?.field; if (typeof field !== "string") continue
-        const a = r.data_source.get_column(field); if (a != null && a.length > 0) o[`figure ${i + 1}, ${r.name ?? `series ${j + 1}`}, ${k}`] = Array.from(a, plain) } })); return o },
+        const a = r.data_source.get_column(field); if (a != null) o[`figure ${i + 1}, ${r.name ?? `series ${j + 1}`}, ${k}`] = Array.from(a, plain) } })); return o },
     selected: () => M().filter(m => m.type === "LazyIntersectionFilter").map(m => { const b = m.v_compute(); let n = 0, h = 2166136261
       for (let i = 0; i < b.length; i++) if (b[i]) { n++; h = Math.imul(h ^ i, 16777619) } return [n, h >>> 0] }),
     states: () => { const own = [...S.snapshots.values()].map(({name, controls, parameters}) => ({name, controls, parameters})); if (own.length > 0) return own
@@ -167,7 +177,7 @@ def measure(session, path, states=None, rounds=3, prepare=None, log=None, use_te
                 f[f"{k}_median"] = round(statistics.median(f[k]), 1) if f[k] else None
             out["snapshots"].append(f)
         if log is not None:
-            found, out["differs_from_the_log"] = {}, []
+            found, out["differs_from_the_log"], out["not_checked"] = {}, [], []
             for turn in range(rounds):
                 for i in range(-1, len(log["steps"])):
                     before = cpu()
@@ -179,6 +189,7 @@ def measure(session, path, states=None, rounds=3, prepare=None, log=None, use_te
                     changed = len(log["steps"][i].get("changed") or ()) if i >= 0 else 0
                     look(f, {**r, "changed": changed, "problems": [p for p in r["problems"] if p not in skipped] + texts}, used, r["calculated_ms"] > 0 and i >= 0)
                     out["differs_from_the_log"] += [f"step {i + 1} ({r['text']}): {d}" for d in r["differs"]] if turn == 0 else []
+                    out["not_checked"] += [f"step {i + 1} ({r['text']})"] if turn == 0 and r["unchecked"] else []
                 page.evaluate("() => RIM.P.log.end()")
             for f in found.values():
                 close(f)
@@ -293,7 +304,10 @@ def text(o: dict) -> str:
                      f"{'yes' if s['same_every_time'] else 'NO'}{'; not restored: ' + s['not_restored'][0] if s['not_restored'] else ''}")
     if "differs_from_the_log" in o:
         other = " (the log was made with other data)" if o["log_of"]["data"] != o["data"] else ""
-        lines += [f"  DIFFERS from the log{other}: {d}" for d in o["differs_from_the_log"][:10]] or ["  the same rows and the same drawn numbers as in the log"]
+        missing = o.get("not_checked", [])
+        lines += [f"  NOT CHECKED, because the log has no numbers for it: {x}" for x in missing[:10]]
+        lines += [f"  DIFFERS from the log{other}: {d}" for d in o["differs_from_the_log"][:10]] or \
+                 ["  no difference in the other steps" if missing else "  the same rows and the same drawn numbers as in the log"]
     return "\n".join(lines + [f"  ERROR on the page: {e}" for e in o["errors_on_the_page"][:3]])
 
 
@@ -392,7 +406,7 @@ def main(argv=None) -> int:
         if o.what == "replay":
             bad = one(o.page, o.result, log=Path(o.log).read_text(encoding="utf-8"), use_text=o.use_text)
             r = read(o.result)
-            return int(bool(bad) or (bool(r["differs_from_the_log"]) and r["log_of"]["data"] == r["data"]))
+            return int(bool(bad) or bool(r["not_checked"]) or (bool(r["differs_from_the_log"]) and r["log_of"]["data"] == r["data"]))
         if o.what == "measure":
             from RootInteractive.InteractiveDrawing.bokeh.PageStates import checkFile
             return int(bool(one(o.page, o.result, checkFile(read(o.states), o.states) if o.states else None)))

@@ -404,6 +404,23 @@ def test_p3_the_limits_of_the_comparison(small, tmp_path, capsys):
 @pytest.mark.browser_display
 @FEATURE
 @_known
+def test_p3_tabs_inside_tabs(headless_session, tmp_path):
+    """The monitor opens every tab with figures, also tabs inside a tab, each once, and finds numbers in each."""
+    from . import test_headless_closed_tabs as C
+    _, monitor = _module()
+    arrays = C._arrays(nested=True)
+    page = C.F.write_html(C.F.from_array(C._rows(), arrays), tmp_path / "page.html")
+    result = monitor.measure(headless_session, page, {"snapshots": [{"name": "cut", "controls": {"z": {"value": [.2, .8]}}}]}, 1)
+    outer = [t for t in arrays["layout"] if t != "inside"]
+    assert list(dict.fromkeys(s["tab"] for s in result["snapshots"])) == [*outer, *(f"inside / {t}" for t in C.INNER)]
+    seen = {s["tab"]: s["values"] for s in result["snapshots"] if s["name"] == "cut"}
+    assert all(sum(len(v) for v in values.values()) > 0 for values in seen.values()) and len({json.dumps(v) for v in seen.values()}) == len(seen)
+    assert result["errors_on_the_page"] == []
+
+
+@pytest.mark.browser_display
+@FEATURE
+@_known
 def test_p3_the_standard_page(headless_session, tmp_path):
     """Nine controls, four states, three tabs: everything is restored, the numbers are the same every time, and no error; bytes per row."""
     _, monitor = _module()

@@ -4021,7 +4021,7 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
             statsText = _statsText(widgetName) if controlCounts else None
             # PHASE_5_6_1: a query without a name is called by its table, never by its place on the page
             registerControl(options, optionWidget.get("name", "textQuery" if cds_used is None else f"{cds_used}.textQuery"), "textQuery",
-                            [localWidget], popup=popup, table=cds_used)
+                            [localWidget], popup=popup, table=cds_used, functions=[transform])
             localWidget = _listTitleRow(localWidget, popup, statsText)
             plotArray.append(localWidget)
             plotDict[widgetName] = localWidget
@@ -4039,7 +4039,8 @@ def bokehDrawArray(dataFrame, query, figureArray, histogramArray=[], parameterAr
             # PHASE_5 Group 6c (TQ-D3): the state of the functions built from this text, if any
             if paramDict[variables[1][0]].get("text_function_transforms"):
                 markTextFunctionField(localWidget, paramDict[variables[1][0]]["text_function_transforms"])
-            registerControl(options, variables[1][0], "text", [localWidget], column=variables[1][0], isParameter=True)
+            registerControl(options, variables[1][0], "text", [localWidget], column=variables[1][0], isParameter=True,
+                            functions=paramDict[variables[1][0]].get("text_function_transforms") or ())
             plotArray.append(localWidget)
             if "name" in optionWidget:
                 plotDict[optionWidget["name"]] = localWidget
