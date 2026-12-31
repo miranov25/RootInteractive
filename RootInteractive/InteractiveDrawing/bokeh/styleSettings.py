@@ -250,10 +250,10 @@ DFDRAW = [
     ("autorange.k_outlier", 1.5, number(0), START, "rule for the range; the ranges are given with range of the histogram"),
     ("autorange.percentile", (1., 99.), ("two numbers with 0 <= low < high <= 100", lambda v: PAIR[1](v) and 0 <= v[0] < v[1] <= 100), START,
      "rule for the range; the ranges are given with range of the histogram"),
-    ("quantile.band.alpha", .25, PART, LATER, "band of quantiles: opacity (0 is not visible)"),
-    ("quantile.band.alpha_grouped", .15, PART, LATER, "band of quantiles with groups: opacity (0 is not visible)"),
+    ("quantile.band.alpha", .25, PART, USED, "band of quantiles: opacity (0 is not visible)"),
+    ("quantile.band.alpha_grouped", .15, PART, USED, "band of quantiles with groups: opacity (0 is not visible)"),
     ("quantile.band.hatch", None, _orNone(TEXT), LATER, "band of quantiles: hatching"),
-    ("quantile.error_bars.capsize", 3., number(0), LATER, "quantiles as error bars: caps"),
+    ("quantile.error_bars.capsize", 3., number(0), USED, "quantiles as error bars: caps"),
     ("quantile.central_default", "mean", choice("mean", "median", "both", "none"), START, "central line; it is given as the Y column"),
     ("auto_title", False, ("True, False, 'all', or some of expr, group, weights, sel, joined with +", lambda v: isinstance(v, bool) or isinstance(
         v, str) and (v == "all" or all(p in ("expr", "group", "weights", "sel") for p in v.split("+")))), LATER,
@@ -376,6 +376,8 @@ DFDRAW = [
 OWN = [
     ("lines.linewidth", 1.5, number(0), USED, "width of the lines and error bars of a profile"),
     ("profile.error_bars", True, SWITCH, USED, "error bars of a profile: shown or hidden"),
+    ("quantile.mode", "discrete", choice("auto", "band", "nested_band", "discrete", "error_bars"), USED,
+     "form of the quantiles: lines (discrete), areas (band, nested_band), bars, or dfdraw's choice from the levels (auto)"),
     ("facet.subplot_spacing", None, ("None or [between columns, between rows], two numbers >= 0", lambda v: v is None or PAIR[1](v) and min(v) >= 0),
      USED, "space between the plots, as parts of a plot; None: only the room that the texts need"),
     ("facet.figure_margins", None, MARGINS, USED, "place of the plots, as parts of the grid; None: only the room that the texts need"),

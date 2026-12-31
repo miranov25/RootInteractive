@@ -10,11 +10,12 @@
 import {Div, DivView} from "models/widgets/div"
 import {Signal0} from "core/signaling"
 import * as p from "core/properties"
+import {quantileEntries, quantileLayout} from "./GridQuantiles"
 
 const PT = 4 / 3
 export type Style = {[name: string]: any}
 export type State = {[figure: string]: Style}
-export type Control = {kind: "slider" | "menu", text: string, range: [number, number, number], size: boolean, options: [string, any][],
+export type Control = {kind: "slider" | "menu" | "number" | "numbers", most: number, examples: string[], text: string, range: [number, number, number], size: boolean, options: [string, any][],
                        limits: [number | null, number | null, boolean, boolean] | null, allowed: string}
 // a state as it will be used, and what does not fit
 export type Checked = {text: string, notes: string[]}
@@ -24,7 +25,8 @@ type Choices = {[central: string]: {y: string, sem?: [string, string], std?: [st
 export type Figure = {name: string, tab: number, grid: any, start: Style, used: string[], parts: Part[],
                       colors: {[label: string]: {value: any, drawn: string[][], groups: string[], curves: string[]}}, pairs: number | null,
                       markers: {[label: string]: {value: any, groups: [string, number][]}} | null, dashes: {[code: string]: any}, patterns: number[][],
-                      facets: number, counts: boolean, choices: Choices[] | null, statistics: any, boxes: any[], y_labels: {[central: string]: string}, description: any, texts: any[], legends: any[], inside: any, groups: number,
+                      facets: number, counts: boolean, choices: Choices[] | null, statistics: any, boxes: any[], y_labels: {[central: string]: string},
+                      quantiles: any, quantiles_legend: any, above: any[], filters: any[], hints: {[name: string]: string}, reads_quantile: boolean, description: any, texts: any[], legends: any[], inside: any, groups: number,
                       labels: {models: [any, string, string][], headings: {[key: string]: string}, legend: {[key: string]: string}, title: string, selection: string,
                                legend_keys: [string, string[]][], xlabel: string | null, ylabel: string | null}}
 // the texts that the control tab "Labels" changed (LabelsTab.ts); headings and names of the legend by their bin or curve (gridLabels)
@@ -99,7 +101,10 @@ export class StyleTabView extends DivView {
     title.textContent = shown.factor != null ? `${c.text.replace(/, pt$/, "")}, factor: ` : `${c.text}: `
     text.append(title, value)
     cell.append(text)
-    const input: any = document.createElement(c.kind == "slider" ? "input" : "select")
+    const typed = c.kind == "number" || c.kind == "numbers"
+    const input: any = document.createElement(c.kind == "slider" || typed ? "input" : "select")
+    // a value that a parameter of the page gives: its own control changes it
+    const hint = shown.used ? "" : this.tab.open_figures().map((f) => f.hints[name]).find((t) => t != null) ?? ""
     input.setAttribute("aria-label", c.text)
     input.disabled = !shown.used
     if (c.kind == "slider") {
@@ -117,11 +122,29 @@ export class StyleTabView extends DivView {
         if (!waiting) { waiting = true; requestAnimationFrame(now) }
       })
       input.addEventListener("change", () => { now(); this.tab.finish() })
+    } else if (typed) {
+      input.type = "text"
+      title.textContent = c.text
+      const text_of = (v: any) => Array.isArray(v) ? v.join(", ") : String(v)
+      input.value = shown.used && !shown.different ? text_of(shown.value) : ""
+      input.placeholder = shown.different ? "different" : hint != "" ? hint : c.kind == "numbers" && shown.used ? "none; 0.16, 0.84" : ""
+      if (c.kind == "numbers") {
+        const all = document.createElement("datalist")
+        all.id = `ri-examples-${this.model.id}`
+        all.append(...c.examples.map((t) => new Option(t, t)))
+        input.setAttribute("list", all.id)
+        cell.append(all)
+      }
+      input.addEventListener("change", () => {
+        const value = this.tab.read_text(name, input.value)
+        if (typeof value == "string") this.tab.tell(value)
+        else { this.tab.choose(name, value, shown); this.tab.finish() }
+      })
     } else {
       const options = c.options, at = options.findIndex(([, v]) => same(v, shown.value))
       title.textContent = c.text
       if (shown.different || !shown.used) {
-        const none = new Option(shown.different ? "different" : "", "")
+        const none = new Option(shown.different ? "different" : hint, "")
         none.disabled = true
         input.append(none)
       }
@@ -160,9 +183,9 @@ export class StyleTabView extends DivView {
     reset.disabled = apply.disabled = !figures
     right.append(reset, apply)
     message.className = "ri-message"
-    message.textContent = model.message
+    message.textContent = [model.message, model.remark()].filter((t) => t != "").join("; ")
     all.append(style, left, right)
-    if (model.message != "") left.append(message)
+    if (message.textContent != "") left.append(message)
     this.markup_el.style.display = "block"
     this.markup_el.replaceChildren(all)
     if (focus != null) (all.querySelector(`[data-name="${focus}"] input, [data-name="${focus}"] select`) as HTMLElement | null)?.focus()
@@ -182,7 +205,7 @@ export const CSS = `
 .ri-style .ri-control>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ri-style .ri-off{opacity:.38}
 .ri-style input[type=range]{width:100%;margin:2px 0}
-.ri-style select{font:inherit;height:24px;width:100%;border:1px solid #bbb;border-radius:4px;background:#fff;color:inherit}
+.ri-style select,.ri-style input[type=text]{font:inherit;height:24px;width:100%;box-sizing:border-box;border:1px solid #bbb;border-radius:4px;background:#fff;color:inherit}
 .ri-style .ri-right{display:flex;flex-direction:column;gap:4px;width:130px}
 .ri-style .ri-right button{height:26px;border:1px solid #bbb;border-radius:4px}
 .ri-style .ri-right button:hover:enabled{background:#eee}
@@ -235,6 +258,34 @@ export class StyleTab extends Div {
     return (this.figures as Figure[]).filter((f) => f.tab == active)
   }
 
+  // what the user typed: its value, or the reason why it is none
+  read_text(name: string, text: string): any {
+    const c = this.controls[name] as Control, words = text.split(/[\s,;]+/).filter((w) => w != "")
+    const value = c.kind == "number" ? Number(words.length == 1 ? words[0] : words.length == 0 ? 0 : NaN)
+      : [...new Set(words.map(Number))].sort((a, b) => a - b)
+    return this._wrong(name, value) == null ? value : `"${text}": ${c.text} must be ${this._allowed(c)}`
+  }
+
+  tell(text: string): void {
+    this.message = text
+    this.shown.emit()
+  }
+
+  // a form of the quantiles that does not fit their levels (correction 8 of the review)
+  remark(): string {
+    const out: string[] = []
+    for (const f of this.open_figures()) {
+      const s = this._styles.get(f.name)!
+      if (!f.used.includes("statistics.quantiles") || s["statistics.quantiles"].length == 0) continue
+      const {form, fits} = quantileLayout(s["statistics.quantiles"], s["quantile.mode"], f.quantiles.grouped)
+      const drawn: {[form: string]: string} = {discrete: "lines", band: "areas", error_bars: "error bars"}
+      const text = !fits ? `quantiles ${s["statistics.quantiles"].join(", ")}: no levels that belong together, drawn as ${drawn[form]}`
+        : s["quantile.mode"] == "error_bars" && form == "band" ? "with groups the quantiles are areas, not error bars" : ""
+      if (text != "" && !out.includes(text)) out.push(text)
+    }
+    return out.join("; ")
+  }
+
   style_of(name: string): Style { return {...this._styles.get(name)} }
 
   // whether the setting changes something that the figure shows now: a place for the legend only while it is inside
@@ -243,6 +294,9 @@ export class StyleTab extends Div {
     if (["legend.loc", "legend.frameon", "legend.ncol"].includes(name)) return style["legend.position"] == "inside"
     if (name.startsWith("stats.") && name != "stats.show") return style["stats.show"] === true
     if (name == "statistics.error" || name == "profile.capsize") return style["profile.error_bars"] !== false
+    if (name == "quantile.mode") return style["statistics.quantiles"].length > 0
+    if (name.startsWith("quantile.band.")) return quantileLayout(style["statistics.quantiles"], style["quantile.mode"], f.quantiles.grouped).form == "band"
+    if (name == "statistics.algorithm") return style["statistics.quantiles"].length > 0 || f.reads_quantile || style["statistics.central"] == "median"
     if (name.startsWith("legend.") && name != "legend.position") return style["legend.position"] != "none"
     if (name == "auto_title" || name == "auto_title.facet_fontsize") {
       return this._texts(f).length > 0 && (name == "auto_title" || style["auto_title"] !== false)
@@ -400,7 +454,16 @@ export class StyleTab extends Div {
         && (!whole || Number.isInteger(v))
       return good ? null : `${name} must be ${c.allowed}, not ${JSON.stringify(v)}`
     }
+    if (c.kind == "number") return Number.isInteger(v) && v >= 0 ? null : `${name} must be ${this._allowed(c)}, not ${JSON.stringify(v)}`
+    if (c.kind == "numbers") {
+      const good = Array.isArray(v) && v.length <= c.most && v.every((x, i) => typeof x == "number" && x > 0 && x < 1 && (i == 0 || x > v[i - 1]))
+      return good ? null : `${name} must be ${this._allowed(c)}, not ${JSON.stringify(v)}`
+    }
     return c.options.some(([, o]) => same(o, v)) ? null : `${name} ${JSON.stringify(v)} is not among the choices of this page`
+  }
+
+  private _allowed(c: Control): string {
+    return c.kind == "number" ? "a whole number, 0 or more" : `at most ${c.most} numbers between 0 and 1, the smallest first`
   }
 
   // reads a state and changes nothing
@@ -417,6 +480,13 @@ export class StyleTab extends Div {
         else if (!same(v, f.start[name])) own[name] = v
       }
       if (idle.length > 0) notes.push(`${f.name}: this figure does not use ${list(idle)}`)
+      // one profile is calculated in one way: a figure that reads the profile of an earlier one follows it
+      const first = this._with_same_profile(f)[0], n = "statistics.algorithm"
+      if (first !== f && !same(out[first.name]?.[n], own[n])) {
+        if (own[n] != null) notes.push(`${f.name}: calculated as in ${first.name}, which has the same histogram`)
+        delete own[n]
+        if (out[first.name]?.[n] != null) own[n] = out[first.name][n]
+      }
       if (Object.keys(own).length > 0) out[f.name] = own
     }
     this._checked = {text: JSON.stringify(this._ordered(out)), notes}
@@ -449,6 +519,32 @@ export class StyleTab extends Div {
     if (Object.entries(values).every(([n, v]) => same(v, now[n]))) return
     this._styles.set(f.name, {...now, ...values})
     this._apply(f)
+    const n = "statistics.algorithm"
+    if (f.used.includes(n)) for (const g of this._with_same_profile(f)) if (g !== f) this._change(g, {[n]: this._styles.get(f.name)![n]})
+  }
+
+  // the figures whose quantiles are calculated by the same profile, in the order of the page
+  private _with_same_profile(f: Figure): Figure[] {
+    const uses = (g: Figure) => g.used.includes("statistics.algorithm")
+    return !uses(f) ? [f] : (this.figures as Figure[]).filter((g) => g === f || (uses(g) && g.quantiles.profiles.some((p: any) => f.quantiles.profiles.includes(p))))
+  }
+
+  // the levels of all figures that read a profile are its quantiles, after those of Python, whose columns keep their numbers
+  private _given: Map<any, number[]> = new Map()
+  private _quantiles(f: Figure, s: Style, colors: string[][]): void {
+    const q = f.quantiles
+    if (q == null) return
+    for (const profile of new Set(q.profiles as any[])) {
+      if (!this._given.has(profile)) this._given.set(profile, [...profile.quantiles])
+      const levels = [...this._given.get(profile)!]
+      for (const g of this.figures as Figure[]) if (g.quantiles?.profiles.includes(profile)) {
+        for (const x of this._styles.get(g.name)!["statistics.quantiles"]) if (!levels.some((y) => Math.abs(x - y) < 1e-12)) levels.push(x)
+      }
+      if (!same(levels, profile.quantiles)) profile.quantiles = levels
+      if (f.used.includes("statistics.algorithm")) set(profile, {quantile_algorithm: s["statistics.algorithm"]})
+    }
+    set(q, {levels: s["statistics.quantiles"], mode: s["quantile.mode"], alpha: s[q.grouped ? "quantile.band.alpha_grouped" : "quantile.band.alpha"], colors,
+            ...(f.used.includes("lines.linewidth") ? {line_width: px(s["lines.linewidth"])} : {})})
   }
 
   // draws a figure with its complete style
@@ -497,6 +593,8 @@ export class StyleTab extends Div {
       for (const box of f.boxes) set(box, {position: s["stats.position"], fontsize: s["stats.fontsize"], alpha: s["stats.alpha"], smallest: s["page.min_fontsize"]})
       set(f.statistics, {fields: s["stats.fields"], show: s["stats.show"]})
     }
+    for (const filter of f.filters) set(filter, {minimum: s["statistics.min_entries"]})
+    if (f.quantiles != null) this._quantiles(f, s, f.quantiles.colors.map((of: string[], k: number) => of.map((_c, v) => colour(k, v))))
     const {look} = grid
     for (const cell of look.cells.flat()) {
       const white = s["figure.facecolor"] == "white"
@@ -571,6 +669,9 @@ export class StyleTab extends Div {
     const place = s["legend.position"], size = f.used.includes("profile.markersize") ? px(s["profile.markersize"]) : description.marker_size
     const texts = s["auto_title"] === false ? [] : this._texts(f).map((t) => same(s["auto_title.facet_fontsize"], f.start["auto_title.facet_fontsize"]) ? t
       : {...t, fontsize: s["auto_title.facet_fontsize"]})
+    // the levels of the quantiles have their legend always above the plots
+    const levels = f.quantiles_legend == null || (place == "none" && f.inside != null) || s["statistics.quantiles"].length == 0 ? [] : [{...f.quantiles_legend, ...(f.inside == null ? {} : sizes),
+      entries: quantileEntries(s["statistics.quantiles"], s["quantile.mode"], f.quantiles.grouped, f.quantiles.dashes, f.quantiles.line_width)}]
     if (f.inside != null) {
       const flat = keys.flatMap(([, all]) => all)
       for (const legend of f.inside.legends) for (const [n, item] of legend.items.entries()) {
@@ -596,11 +697,11 @@ export class StyleTab extends Div {
       const ncol = !f.used.includes("legend.ncol") || same(s["legend.ncol"], f.start["legend.ncol"]) ? f.inside.ncol
         : Math.min(lines, Math.max(s["legend.ncol"], f.inside.least_ncol))
       for (const legend of f.inside.legends) if (legend.ncols !== ncol) legend.ncols = ncol
-      const inside = place != "inside" ? null : {...f.inside, above, ...sizes, frame: s["legend.frameon"], labels: f.inside.labels.map((t: string, n: number) => names[flat[n]] ?? t),
+      const inside = place != "inside" ? null : {...f.inside, above, always: levels, ...sizes, frame: s["legend.frameon"], labels: f.inside.labels.map((t: string, n: number) => names[flat[n]] ?? t),
                                                  title: heading(f.inside.title, keys[0]?.[0]), ncol, rows: Math.ceil(lines / ncol)}
       if (!same(this._plain(grid.inside), this._plain(inside))) grid.inside = inside
     }
-    const legends = f.inside == null ? description.legends : place == "above" ? above : place == "none" ? [] : description.legends
+    const legends = f.inside == null ? [...f.above, ...levels] : place == "above" ? [...above, ...levels] : place == "none" ? [] : description.legends
     const values: any = {marker_size: Math.max(1, size)}
     if (!same(texts, description.texts)) values.texts = texts
     if (!same(legends, description.legends)) values.legends = legends

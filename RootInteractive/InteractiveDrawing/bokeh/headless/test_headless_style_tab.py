@@ -152,7 +152,7 @@ OTHER = {
     "profile.markersize": 12, "lines.linewidth": 4, "markers.cycle": ["D", "v", "s", "^", "o"], "profile.error_bars": False,
     "profile.capsize": 9, "hist.histtype": "step", "hist.alpha": .9, "hist.edgecolor": "gray", "hist.linewidth": 3,
     "figure.facecolor": "#fffbe6", "page.max_plot_height": 150, "stats.show": True, "stats.fields": ["n", "median", "mad"], "stats.position": "lower left",
-    "stats.fontsize": 14, "stats.alpha": .3,
+    "stats.fontsize": 14, "stats.alpha": .3, "quantile.mode": "band", "quantile.band.alpha_grouped": .6, "quantile.band.alpha": .7,
 }
 assert set(OTHER) == set(CONTROLS)
 WINDOW = {"max_plot_height": 800}            # the figures then use the whole room of the window, on every page the same
@@ -407,11 +407,11 @@ def test_g3_settings_that_are_not_used_are_grey(demo):
         for i, subtab, grey in ((0, "Curves", set()), (2, "Curves", set(SUBTABS["Curves"]) - {"colors.palette"}), (2, "Histogram", set()),
                                 (0, "Histogram", set(SUBTABS["Histogram"]))):
             demo.open(i)
-            page.locator(".ri-bar button", has_text=subtab).click()
+            page.locator(".ri-style:not(.ri-statistics) .ri-bar button", has_text=subtab).click()
             assert set(page.locator(".ri-style:not(.ri-labels):not(.ri-statistics) .ri-control.ri-off").evaluate_all("x => x.map(e => e.dataset.name)")) == grey, (i, subtab)
             assert page.locator(".ri-style:not(.ri-labels):not(.ri-statistics) input:enabled, .ri-style:not(.ri-labels):not(.ri-statistics) select:enabled").count() == len(SUBTABS[subtab]) - len(grey)
     finally:
-        page.locator(".ri-bar button", has_text="Main").click()
+        page.locator(".ri-style:not(.ri-statistics) .ri-bar button", has_text="Main").click()
         page.locator(".bk-tab", has_text="Ranges").first.click()
 
 
@@ -559,7 +559,7 @@ def test_g6_a_slider_a_menu_and_the_keyboard(demo):
         page.keyboard.press("ArrowRight")
     assert demo.state() == {"one": {"profile.markersize": 10}}, "four steps of half a point; the control keeps the focus"
     page.locator('.ri-control[data-name="colors.palette"] select').select_option(label="Dark2")
-    page.locator(".ri-bar button", has_text="Legend").click()
+    page.locator(".ri-style:not(.ri-statistics) .ri-bar button", has_text="Legend").click()
     page.locator('.ri-control[data-name="legend.position"] select').select_option(label="hidden")
     demo.settle()
     assert demo.state() == {"one": {"profile.markersize": 10, "colors.palette": "Dark2", "legend.position": "none"}}
@@ -568,7 +568,7 @@ def test_g6_a_slider_a_menu_and_the_keyboard(demo):
     assert set(demo.state()) == {"one", "left", "right", "hist"}
     page.locator('.ri-style:not(.ri-statistics) [data-key="Reset"]').click()
     assert set(demo.state()) == {"left", "right", "hist"}
-    page.locator(".ri-bar button", has_text="Main").click()
+    page.locator(".ri-style:not(.ri-statistics) .ri-bar button", has_text="Main").click()
     page.locator(".bk-tab", has_text="Ranges").first.click()
 
 
@@ -579,7 +579,7 @@ def test_g6_a_small_window(demo):
     page.set_viewport_size({"width": 800, "height": 600})
     try:
         for subtab in SUBTABS:
-            page.locator(".ri-bar button", has_text=subtab).first.click()
+            page.locator(".ri-style:not(.ri-statistics) .ri-bar button", has_text=subtab).first.click()
             boxes = page.locator(".ri-style:not(.ri-labels):not(.ri-statistics) input, .ri-style:not(.ri-labels):not(.ri-statistics) select, .ri-style:not(.ri-labels):not(.ri-statistics) .ri-right button").evaluate_all(
                 "x => x.map(e => { const b = e.getBoundingClientRect(); return [b.left, b.right, b.top, b.bottom] })")
             assert all(0 <= b[0] and b[1] <= 800 and b[3] <= 600 for b in boxes), (subtab, boxes)
@@ -587,7 +587,7 @@ def test_g6_a_small_window(demo):
             assert all(a[1] <= b[0] + .5 for a, b in zip(row, row[1:])), (subtab, row)
     finally:
         page.set_viewport_size({"width": 1300, "height": 900})
-        page.locator(".ri-bar button", has_text="Main").click()
+        page.locator(".ri-style:not(.ri-statistics) .ri-bar button", has_text="Main").click()
         page.locator(".bk-tab", has_text="Ranges").first.click()
         demo.settle()
 

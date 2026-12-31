@@ -7,6 +7,7 @@ export namespace KeptDataRange1d {
     counts: p.Property<boolean>
     from_zero: p.Property<boolean>
     keep: p.Property<boolean>
+    also: p.Property<any[]>
   }
 }
 
@@ -22,10 +23,11 @@ export class KeptDataRange1d extends DataRange1d {
   static __name__ = "KeptDataRange1d"
 
   static {
-    this.define<KeptDataRange1d.Props>(({Boolean}) => ({
+    this.define<KeptDataRange1d.Props>(({Any, Array, Boolean}) => ({
       counts: [Boolean, false],
       from_zero: [Boolean, false],
       keep: [Boolean, true],
+      also: [Array(Any), []],
     }))
   }
 
@@ -38,6 +40,12 @@ export class KeptDataRange1d extends DataRange1d {
 
   override _compute_range(min: number, max: number): [number, number] {
     const log = this.scale_hint === "log"
+    // PHASE_5_7: what is drawn and is no curve of Bokeh: the quantiles (QuantileCurves)
+    for (const drawn of this.also) {
+      const [low, high] = drawn.extent(log)
+      if (low < min || !Number.isFinite(min)) min = Number.isFinite(low) ? low : min
+      if (high > max || !Number.isFinite(max)) max = Number.isFinite(high) ? high : max
+    }
     // nothing was drawn yet, for example in a tab that was never opened: an axis with numbers, because Bokeh does not paint
     // an axis without them, and a page with a formula on such an axis never says that it is ready
     if (!(Number.isFinite(min) && Number.isFinite(max)) && !(Number.isFinite(this.start) && Number.isFinite(this.end))) {

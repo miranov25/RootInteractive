@@ -36,7 +36,7 @@ function legendText(legend: any, part: "label" | "title"): {width: Measure, heig
   }
 }
 
-export type Inside = {legends: any[], above: any[], rows: number, ncol: number, labels: string[], title: string | null,
+export type Inside = {legends: any[], above: any[], always?: any[], rows: number, ncol: number, labels: string[], title: string | null,
                       title_fontsize: number | null, fontsize: number, min_fontsize: number, max_height_fraction: number | null}
 // the columns of cells: their number, the px left of the first plot, right of the last one, between two plots, of the
 // tools; and what the caller asked for (parts of a plot's width, of the grid's width), or null
@@ -280,7 +280,8 @@ export class FitGrid extends GridBox {
   }
 
   legends_above(plot: number, width: number): any[] {
-    return this.inside_font(plot, width) == null ? this.inside!.above : []
+    const {above, always} = this.inside!               // always: the levels of the quantiles have their legend above the plots
+    return [...(this.inside_font(plot, width) == null ? above : []), ...(always ?? [])]
   }
 
   // the distances and margins that the caller asked for and that would cut the numbers, titles or headings (v0.2)

@@ -19,13 +19,14 @@ export class StatisticsBoxView extends AnnotationView {
   }
 
   // a legend in the same corner keeps its place; the box stands beside it: below it, or above it in a lower corner
-  private _taken(upper: boolean): number {
-    const {bbox} = this.plot_view.frame, place = PLACES[this.model.position]
+  private _taken(): number {
+    const place = PLACES[this.model.position]
     let taken = 0
     for (const view of (this.plot_view as any).renderer_views.values()) {
       const legend = view.model
-      if (legend.type != "Legend" || !legend.visible || legend.location != place || legend.items.length == 0 || !(view.bbox.height > 0)) continue
-      taken = Math.max(taken, upper ? view.bbox.bottom - bbox.top : bbox.bottom - view.bbox.top)
+      if (legend.type != "Legend" || !legend.visible || legend.location != place || legend.items.length == 0) continue
+      // its height, not its place: Bokeh sets the place of a changed legend later than its size
+      taken = Math.max(taken, legend.margin + view.bbox.height)
     }
     return taken
   }
@@ -37,7 +38,7 @@ export class StatisticsBoxView extends AnnotationView {
     const all: string[] = statistics.lines(cell)
     if (all.length == 0) return
     const {ctx} = this.layer, {bbox} = this.plot_view.frame, upper = position.startsWith("upper"), right = position.endsWith("right")
-    const taken = this._taken(upper)
+    const taken = this._taken()
     ctx.save()
     // the size that the numbers of the axes have in a plot of this height; smaller where the box would be larger than the plot
     const least = Math.min(fontsize, smallest)

@@ -23,6 +23,8 @@ from RootInteractive.InteractiveDrawing.bokeh.HistogramCDS import HistogramCDS
 from RootInteractive.InteractiveDrawing.bokeh.MarkerTeeHead import MarkerTeeHead
 from RootInteractive.InteractiveDrawing.bokeh.PlotStatistics import PlotStatistics
 from RootInteractive.InteractiveDrawing.bokeh.StatisticsBox import StatisticsBox
+from RootInteractive.InteractiveDrawing.bokeh.GridQuantiles import FORMS, GridQuantiles, checkLevels, quantileEntries
+from RootInteractive.InteractiveDrawing.bokeh.QuantileCurves import QuantileCurves
 from RootInteractive.InteractiveDrawing.bokeh.HistoNdCDS import HistoNdCDS
 from RootInteractive.Tools.compressArray import checkSafeIntegers, compressCDSPipe, removeInt64
 from RootInteractive.InteractiveDrawing.bokeh.CDSCompress import CDSCompress
@@ -45,7 +47,7 @@ from RootInteractive.InteractiveDrawing.bokeh.LegendRows import LegendRows
 from RootInteractive.InteractiveDrawing.bokeh.KeptDataRange1d import KeptDataRange1d
 from RootInteractive.InteractiveDrawing.bokeh.RowsColorMapper import RowsColorMapper
 from RootInteractive.InteractiveDrawing.bokeh.HistogramOutline import HistogramOutline
-from RootInteractive.InteractiveDrawing.bokeh.styleTable import (GRID_LINE_COLOR, LAYOUT_KEYS, MPL_DASH_PATTERNS, MANY_GROUPS, NOT_GIVEN,
+from RootInteractive.InteractiveDrawing.bokeh.styleTable import (GRID_LINE_COLOR, LAYOUT_KEYS, LINE_STYLES, MPL_DASH_PATTERNS, MANY_GROUPS, NOT_GIVEN,
                                                                    bokehMarker, checkLayoutValue, cssColor, fontPoints, fontSize, gridLook, textSize,
                                                                    groupColors, lineDash, paletteColors, ptToPx,
                                                                    styleValue)  # PHASE_5_6
@@ -1288,7 +1290,9 @@ GRID_ENTRY_KEYS = FACET_ENTRY_KEYS + ("source", "name", "filter", "facetGrid", "
                                       # the texts above the cells
                                       "title", "selection", "auto_title", "legend",
                                       # dfdraw's distances between the plots and margins around them
-                                      "subplot_spacing", "figure_margins")
+                                      "subplot_spacing", "figure_margins",
+                                      # PHASE_5_7: quantiles of a profile, with dfdraw's parameter names
+                                      "quantiles", "quantile_mode")
 # PHASE_5_6 delivery 2, several curves in one plot: their names, and what tells them apart (dfdraw's vector_style)
 SEVERAL_Y_KEYS = ("curve_labels", "vector_style")
 # several selections and several weights, with dfdraw's parameter names
@@ -2318,23 +2322,19 @@ def _yLabel(projection, column, name):
     return f"<{name}>" if column == "mean" else f"{column}({name})"
 
 
-def _medianColumn(cdsDict, paramDict, source):
-    """PHASE_5_7, the control tab "Statistics": the column of the median of a profile with dfdraw's statistics; the level 0.5 is added to
-    the profile when it is not there. It costs nothing: a page calculates a quantile when it is drawn. None: such a profile has no median
-    (negative weights)."""
+def _quantileColumn(cdsDict, paramDict, source, level=.5):
+    """PHASE_5_7: the column of a quantile of a profile with dfdraw's statistics; a level that is not there is added to the profile. It
+    costs nothing: a page calculates a quantile when it is drawn. ValueError: such a profile has no quantiles (negative weights)."""
     projection = cdsDict[source]
     levels = list(projection.get("quantiles") or [])
-    if .5 not in levels:
-        try:
-            checkProfileStatistics({**cdsDict[projection["source"]], "quantiles": [.5]}, paramDict, cdsDict)
-        except ValueError:
-            return None
-        levels.append(.5)
+    if level not in levels:
+        checkProfileStatistics({**cdsDict[projection["source"]], "quantiles": [level]}, paramDict, cdsDict)
+        levels.append(level)
         projection["quantiles"] = levels
         if "cdsOrig" in projection:          # an earlier figure has made the profile
             for profile in getattr(projection["cdsOrig"], "sources", None) or [projection["cdsOrig"]]:
                 profile.quantiles = levels
-    return f"quantile_{levels.index(.5)}"
+    return f"quantile_{levels.index(level)}"
 
 
 def checkFacetGridEntry(variables, entry, cdsDict, paramDict, several=False):
@@ -2393,7 +2393,8 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict, several=False):
         raise ValueError(f"facet_by / group_by: ['group_markers'] are used only with visualization_type "
                          f"'scatter+line', not {vtype!r}")
     used_keys = {"colors.palette", "page.many_groups", "page.max_lines", "page.no_data.text", "page.no_data.fontsize",
-                 "page.no_data.color", "stats.show", "stats.fields", "stats.position", "stats.fontsize", "stats.alpha"}     # PHASE_5_7
+                 "page.no_data.color", "quantile.mode", "quantile.band.alpha", "quantile.band.alpha_grouped", "quantile.error_bars.capsize",
+                 "stats.show", "stats.fields", "stats.position", "stats.fontsize", "stats.alpha"}     # PHASE_5_7
     # group C: the layout's keys; a font of single plots does nothing in facets, and the other way round
     in_facets = entry.get("facet_by") is not None
     used_keys |= {k for k in LAYOUT_KEYS if k not in (
@@ -2666,6 +2667,8 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
         group's colour, reading the same rows (so the same points); "none" (the default) draws none. v0.2: a bin with
         one row has no bar (dfdraw's statistics); an invisible segment between the bar's ends puts them in the cell's
         automatic Y range;
+      - quantiles (a list of levels, [0.16, 0.5, 0.84]) and quantile_mode ("discrete": lines, "band": areas, "error_bars", "auto": dfdraw's
+        choice; left out: the style's quantile.mode, lines): PHASE_5_7, GridQuantiles.py; needs "statistics": "dfdraw";
       - min_entries (a number, or a parameter for a slider): a point of a bin with fewer rows is not drawn (dfdraw's
         rule on rows: the column count with dfdraw's statistics, else entries), joined to the entry's filter by a
         logical "and" (v0.2);
@@ -2702,10 +2705,31 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
     two, counts, histtype = desc["two"], desc["counts"], desc["histtype"]
     name = entry.get("name", f"grid_{desc['hist'] if counts else source}")
     error = desc["error"]
+    # PHASE_5_7: the quantiles
+    levels = [] if entry.get("quantiles") is None else checkLevels(entry["quantiles"])
+    quantile_mode = entry.get("quantile_mode") or styleValue("quantile.mode", NOT_GIVEN, style)
+    if quantile_mode not in FORMS:
+        raise ValueError(f"facet_by / group_by: quantile_mode {quantile_mode!r}: one of {FORMS}")
+    has_quantiles = not counts and desc["count_column"] == "count"
+    if levels and not has_quantiles:
+        raise ValueError(f"facet_by / group_by: quantiles {levels} need a profile of a histogram with \"statistics\": \"dfdraw\"")
+    if levels:
+        for one in several or [desc]:
+            for level in levels:
+                _quantileColumn(cdsDict, paramDict, one["source"], level)
 
     profiles = []                            # v0.2: those whose selections are checked in the browser
     # PHASE_5_7: with the page's tabs "Style" and "Statistics"
     styled = bool(entry.get("style_controls")) and bool(structure)
+    if styled and has_quantiles:             # the page can ask for them; not where the weights allow none
+        try:
+            for one in several or [desc]:
+                _quantileColumn(cdsDict, paramDict, one["source"])
+        except ValueError:
+            has_quantiles = False
+    with_quantiles = has_quantiles and bool(styled or levels)
+    # the minimum of entries: a filter of this figure alone, which the page can change; a parameter keeps its own control
+    min_filters = [] if styled and not histtype and not isinstance(desc["min_entries"], str) else None
 
     def checkInBrowser(of):
         """The columns that must hold a condition, and the menus' chosen entries, are given to the profile."""
@@ -2735,7 +2759,7 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
         error bars, or None), "facets", "groups"}; `one` is the description of a grid with one Y."""
         nonlocal memoized_columns
         source = one["source"]
-        median = _medianColumn(cdsDict, paramDict, source) if styled and desc["central"] else None
+        median = _quantileColumn(cdsDict, paramDict, source) if styled and desc["central"] and has_quantiles else None
         columns = [one["x"], one["y"]] + ([f"bin_{end}_{one['x_axis']}" for end in ("bottom", "top")] if histtype else [])
         columns += [f"bin_index_{a['axis']}" for a in one["facets"] + one["groups"]]
         if with_weights or one.get("weight") is not None:
@@ -2750,7 +2774,7 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
         # logical 'and': the bitwise '&' would lose a filter with an even number (2 & true is 0)
         conditions = [f"({entry['filter']})"] if entry.get("filter") is not None else []
         params_of_filter = paramDict
-        if one["min_entries"] is not None:
+        if one["min_entries"] is not None and min_filters is None:
             minimum = one["min_entries"]
             if isinstance(minimum, str) and paramDict[minimum].get("options") is not None:
                 # group C: a menu. In an expression a parameter with options names a column (one of its options); here
@@ -2791,7 +2815,13 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
             sources.update(used)
             ends = (made[0]["name"], made[1]["name"])
         # the profile's rows that pass the entry's filter
-        return {"rows": makeCdsSel(cdsDict, paramDict, source, filter_name), "x": one["x"], "y": one["y"], "ends": ends,
+        if min_filters is None:
+            rows = makeCdsSel(cdsDict, paramDict, source, filter_name)
+        else:
+            full = getOrMakeCdsFull(cdsDict, paramDict, source)
+            min_filters.append(ColumnFilter(source=full, field=filter_name or "", count_field=one["count_column"], minimum=float(one["min_entries"] or 0)))
+            rows = DownsamplerCDS(source=full, nPoints=-1, filter=min_filters[-1], name=f"{name} rows of {source}")
+        return {"rows": rows, "x": one["x"], "y": one["y"], "ends": ends,
                 "facets": one["facets"], "groups": one["groups"], "x_axis": one["x_axis"], "choices": choices}
 
     if several:
@@ -2890,6 +2920,7 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
     curve_dashes = look["dashes"] or ["solid"] * len(series) if several else CURVE_DASHES
     parts = []                               # PHASE_5_7: what is drawn, [model, what, group, curve, its Y column]
     first_of = {}                            # (group, curve): what is drawn of them in the first cell
+    quantile_curves, curve_colours = {}, {}  # PHASE_5_7: for each cell what QuantileCurves reads; (group, curve): its colour
     for (r, c) in cells:
         fig = figure(width=width, height=height, tools=entry["tools"], x_axis_type=entry["x_axis_type"],
                      y_axis_type=entry["y_axis_type"], sizing_mode="stretch_width", name=f"{name}[{r},{c}]")
@@ -2918,6 +2949,7 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
                 colour = palette[k % len(palette)] if not (look and look["colors"]) else look["colors"][v]
                 if look and look["white"][v] and not twenty:             # PHASE_5_7: a lighter shade for each selection or weight
                     colour = mixWithWhite(colour, look["white"][v])
+                curve_colours[(k, v)] = colour
                 dash = group_dashes[k] if group_dashes else curve_dashes[v]
                 drawn = []
                 if histtype:
@@ -2974,6 +3006,7 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
                     parts += [[m, {"markers": "markers", "errors": "bars", "reach": "reach", "area": "area"}.get(
                         m.name[len(line_name):].strip("/"), "points" if scatter else "outline" if histtype else "line"), k, v, y_name] for m in drawn]
                 first_of.setdefault((k, v), drawn[0])
+                quantile_curves.setdefault((r, c), []).append({"renderer": drawn[0], "source": line_rows, "x": x_name, "group": k, "curve": v})
                 for renderer in drawn:
                     renderer.tags = [{"group": str(k), "curve": w}]
                     renderers.append(renderer)
@@ -2983,7 +3016,7 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
         if structure:
             _noDataText(fig, cell_sources, ["count"] * len(cell_sources) if counts else cell_columns, profiles, cell_curves, counts,
                         style)
-        if not figures:                      # the first cell; only where the quantiles may be counted
+        if not figures and not with_quantiles:       # the first cell; only where the quantiles may be counted (QuantileCurves says it itself)
             counted = {}
             for one in several or [desc]:
                 algorithm = cdsDict[one["source"]].get("quantile_algorithm")
@@ -2993,6 +3026,18 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
             if counted:
                 _countedText(fig, cell_sources, cell_columns, list(counted.values()))
         figures[(r, c)] = fig
+    # PHASE_5_7: the quantiles under the curves of each plot
+    quantiles = None
+    if with_quantiles:
+        cycle = [c for c in styleValue("channels.cycles.linestyle", NOT_GIVEN, style) if c not in ("-", "solid")] or ["--"]
+        quantiles = GridQuantiles(
+            levels=levels, mode=quantile_mode, grouped=bool(group_axes), line_width=line_px,
+            alpha=styleValue("quantile.band.alpha_grouped" if group_axes else "quantile.band.alpha", NOT_GIVEN, style),
+            capsize=ptToPx(styleValue("quantile.error_bars.capsize", NOT_GIVEN, style)), dashes=[list(MPL_DASH_PATTERNS[LINE_STYLES[c]]) for c in cycle],
+            colors=[[curve_colours[(k, v)] for v in range(len(series))] for k in range(len(group_bins))],
+            profiles=[getOrMakeCdsOrig(cdsDict, paramDict, d["source"]) for d in (several or [desc] * len(series))], counted=True, name=f"{name}/quantiles")
+        for n, cell in enumerate(cells):
+            figures[cell].add_layout(QuantileCurves(quantiles=quantiles, curves=quantile_curves[cell], first=n == 0, name=f"{name}/quantiles/{n}"))
     # PHASE_5_7: the statistics box of each plot; with the page's tab "Style" it can be shown later
     statistics = boxes = None
     drawn_profiles = [getOrMakeCdsOrig(cdsDict, paramDict, one["source"]) for one in several or [desc]]
@@ -3165,6 +3210,20 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
                     m.visible = False
             else:
                 legends = []
+        # PHASE_5_7: the levels of the quantiles have a legend of their own, always above the plots
+        above_plots, quantiles_legend = legends, None
+        if with_quantiles:
+            quantiles_legend = {"title": "Quantiles", **{k: options_of[k] for k in ("title_fontsize", "fontsize", "min_fontsize", "ncol")},
+                                "max_rows": options_of["max_rows_above"], "entries": []}
+            # without groups and curves there is no other legend, and nothing to say about it: the levels have theirs
+            hidden = options_of["mode"] == "none" and bool(group_axes or with_curves)
+            if hidden and not inside:
+                quantiles_legend = None      # the page has no control that could show it
+            if levels and not hidden:
+                of_levels = [{**quantiles_legend, "entries": quantileEntries(levels, quantile_mode, bool(group_axes), quantiles.dashes, line_px)}]
+                legends = legends + of_levels
+                if inside and in_cells is not None:
+                    inside["always"] = of_levels
         if structure["texts"] or legends or inside or styled:
             description = GridDescription(texts=structure["texts"], legends=legends, to_legend=options_of["gap"], marker_size=max(size, 1),
                                           min_plot_fraction=options_of["min_plot_fraction"], text="", disable_math=True,
@@ -3249,6 +3308,9 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
                 grid_desc[one] = f"{grid_desc[one]}   ({what}: {axis['name']})"
     grid, _ = buildFacetGrid({"facetGrid": grid_desc}, [], {f"{name}[{r},{c}]": f for (r, c), f in figures.items()})
     grid.name = name
+    for fig in figures.values():             # the automatic range of Y contains the quantiles
+        if with_quantiles and isinstance(fig.y_range, KeptDataRange1d):
+            fig.y_range.also = fig.y_range.also + [m for m in fig.center if isinstance(m, QuantileCurves)]
     if structure and inside and in_cells is not None:
         grid.inside = inside
     if styled:
@@ -3258,6 +3320,11 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
         choices = [d["choices"] for d in drawn_from] if all(d["choices"] for d in drawn_from) else None
         # the kind of the error bars in Python, and mean or median (the tab "Statistics")
         start.update({"statistics.central": desc["central"] or "mean", "statistics.error": error if error in ("sem", "std") else "sem"})
+        algorithms = [cdsDict[one["source"]].get("quantile_algorithm", "automatic") for one in several or [desc]]
+        parameter_of = {"statistics.min_entries": [desc["min_entries"]], "statistics.algorithm": algorithms if has_quantiles else []}
+        hints = {k: f"parameter {v[0]}" for k, v in parameter_of.items() if v and isinstance(v[0], str) and v[0] in paramDict}
+        start.update({"statistics.quantiles": levels, "statistics.min_entries": int(desc["min_entries"] or 0) if min_filters is not None else 0,
+                      "statistics.algorithm": algorithms[0] if algorithms[0] in QUANTILE_ALGORITHMS else "automatic", "quantile.mode": quantile_mode})
         own_size = marked and "size" in (variables[-1] if isinstance(variables[-1], dict) else {})
         used = {"page.max_plot_height", "figure.facecolor", "font.size", "axes.titlesize", "xtick.labelsize", "ytick.labelsize",
                 "page.min_fontsize", "axes.grid", "grid.alpha", "grid.linestyle"}
@@ -3274,6 +3341,10 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
         used |= {"lines.linewidth"} if marked or error_ends else set()
         used |= {"profile.error_bars", "profile.capsize"} if error_ends and not counts else set()
         used |= {"statistics.central"} if choices else set()
+        used |= {"statistics.min_entries"} if min_filters else set()
+        if quantiles is not None:
+            used |= {"statistics.quantiles", "quantile.mode", "quantile.band.alpha_grouped" if group_axes else "quantile.band.alpha"} | (
+                {"statistics.algorithm"} if len(set(algorithms)) == 1 and algorithms[0] in QUANTILE_ALGORITHMS else set())
         used |= {"statistics.error"} if choices and error_ends else set()
         used |= {"stats.show", "stats.fields", "stats.position", "stats.fontsize", "stats.alpha"} if boxes else set()
         used |= {"colors.palette"} if not entry.get("group_colors") else set()
@@ -3298,6 +3369,8 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
             "facets": len(facet_axes), "counts": bool(counts), "description": description, "texts": structure["all_texts"],
             "labels": gridLabels(grid, grid_desc, figures, structure["all_texts"], inside["above"] if inside else [], keys),
             "legends": inside["above"] if inside else [], "inside": inside, "choices": choices, "statistics": statistics, "boxes": boxes or [],
+            "quantiles": quantiles, "quantiles_legend": quantiles_legend, "above": above_plots, "filters": min_filters or [], "hints": hints,
+            "reads_quantile": desc["y"].startswith("quantile_"),
             "y_labels": desc["y_labels"] if desc["central"] else {},
             "groups": len(group_entries) if use_entries else len(group_labels) if group_axes else 0})
     if structure and look_of["background"] not in (None, "white", "#ffffff"):

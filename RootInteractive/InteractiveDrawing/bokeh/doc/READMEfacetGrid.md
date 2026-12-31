@@ -109,8 +109,15 @@ title, second line, X and Y title, the heading of a plot, a name in the legend.
 It comes with `style_controls=True`. It acts on the figures of the open tab, with **Reset** and **Apply to all tabs** as in the tab Style.
 
 - **points at:** mean or median. **error bars show:** the error of the mean, or the spread. Both need a profile with `"statistics": "dfdraw"`; in other
-  figures they are grey. No histogram is calculated again. The median need not be asked for in Python (`quantiles`).
-- **error bars, statistics box:** shown or hidden. The same two controls are in the tab Style; place, font and opacity of the box only there.
+  figures they are grey. No histogram is calculated again. The median need not be asked for in Python.
+- **quantiles:** the levels, typed or chosen from examples: `0.16, 0.5, 0.84`; empty: none. **quantiles as** lines (one dash pattern for each level), areas
+  between levels that belong together (several pairs lie in each other), error bars (without groups), or automatic: dfdraw's choice from the levels. A form
+  that does not fit the levels is drawn as "automatic", and the tab says it. The levels have a legend above the plots. The range of Y contains them.
+- **minimum of entries:** a point with fewer rows is not drawn, nor its quantiles. Where a parameter of the page gives this number, the field names it.
+- **calculated** (subtab Quantiles): exact, or counted in steps, which needs less memory with many rows; the first plot then says how exact it is. Figures
+  that read the same histogram change together.
+- **error bars, statistics box:** shown or hidden. These controls and the form of the quantiles are in the tab Style too; opacity, and place and font of the
+  box only there.
 - **box: numbers:** N, mean and spread; N, median and MAD (the median of the distances to the median); minimum and maximum; X and Y with their correlation.
 
 **What the numbers of the box are** (the rules of dfdraw):
@@ -122,8 +129,18 @@ It comes with `style_controls=True`. It acts on the figures of the open tab, wit
 - In a profile, `mean`, `std`, `median`, `mad`, `min` and `max` are those of Y, written `mean_y` and so on.
 - In low plots the font becomes smaller, as that of the axes; what does not fit is replaced by "...". A legend in the same corner keeps its place.
 
-The settings are saved in the snapshots with the style (control `styles`). **The same in Python:** the Y column (`"mean"`, or the quantile column of the
-level 0.5) and `error="sem"` or `"std"` of the figure, and `style={"stats.show": True, "stats.fields": ["n", "median", "mad"]}`; the box needs no control tab.
+The settings are saved in the snapshots with the style (control `styles`). **The same in Python**, without the control tab too:
+
+```python
+[["bin_center_1"], ["mean"], {"source": "h_0", "facet_by": "rate", "group_by": "qPt", "visualization_type": "scatter+line",
+                              "error": "sem",                                       # or "std"
+                              "quantiles": [0.16, 0.5, 0.84], "quantile_mode": "band",   # or "discrete", "error_bars", "auto"
+                              "min_entries": 5,
+                              "style": {"stats.show": True, "stats.fields": ["n", "median", "mad"]}}]
+```
+
+`"quantile_0"` in place of `"mean"` puts the points at the first level of the histogram's option `quantiles`; `"quantile_algorithm": "counted"` is an option of
+the histogram.
 
 ## 7. Save the state of such a page
 

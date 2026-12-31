@@ -109,6 +109,13 @@ export class HistoNdProfile extends ColumnarDataSource {
       this._stale = true
       this.change.emit()
     })
+    // PHASE_5_7: the page's tab "Statistics" asks for other levels
+    this.connect(this.properties.quantiles.change, () => {
+      if(this.statistics !== "dfdraw") this._stale = true
+      for(const name of Object.keys(this.data)) if(name.startsWith("quantile_")) delete this.data[name]
+      this.quantile_step = 0
+      this.change.emit()
+    })
     for(const property of [this.properties.quantile_algorithm, this.properties.quantile_steps]){
       this.connect(property.change, () => {
         this._forget_quantiles()

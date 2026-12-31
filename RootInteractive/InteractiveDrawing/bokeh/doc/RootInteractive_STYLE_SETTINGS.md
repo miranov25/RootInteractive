@@ -33,7 +33,7 @@ bokehDrawSA.fromArray(df, None, figures, widgets, layout=layout, histogramArray=
 **Of:** a setting of a *figure* can be given for one figure; in the style of the page it is for all figures. A setting of the *page* is given in the style of
 the page only. On the page, the tab **Style** changes the largest plot height for each tab of figures.
 
-### Used: changes the grid of facets and groups (76)
+### Used: changes the grid of facets and groups (80)
 
 | Name | Of | Default | Allowed values | Meaning |
 |---|---|---|---|---|
@@ -56,6 +56,9 @@ the page only. On the page, the tab **Style** changes the largest plot height fo
 | `profile.marker` | figure | `'o'` | a marker code (o s ^ v < > D h P X p) or a marker name of Bokeh | profile without groups: marker |
 | `profile.markersize` | figure | `6` | a number >= 0 | profile: size of the markers |
 | `profile.capsize` | figure | `3` | a number >= 0 | profile: caps of the error bars |
+| `quantile.band.alpha` | figure | `0.25` | a number from 0 to 1 | band of quantiles: opacity (0 is not visible) |
+| `quantile.band.alpha_grouped` | figure | `0.15` | a number from 0 to 1 | band of quantiles with groups: opacity (0 is not visible) |
+| `quantile.error_bars.capsize` | figure | `3.0` | a number >= 0 | quantiles as error bars: caps |
 | `auto_title.fontsize` | figure | `10` | a number >= 1 (points) | title: normal font in a single plot |
 | `auto_title.min_fontsize` | figure | `6` | a number >= 1 (points) | title: smallest font |
 | `auto_title.max_rows` | figure | `2` | a whole number >= 1 or None | title: largest number of lines |
@@ -101,6 +104,7 @@ the page only. On the page, the tab **Style** changes the largest plot height fo
 | `channels.default.vector` | figure | `None` | one of None, 'color', 'marker', 'linestyle', 'marker+linestyle' | what tells several Y apart |
 | `lines.linewidth` | figure | `1.5` | a number >= 0 | width of the lines and error bars of a profile |
 | `profile.error_bars` (own name of RootInteractive) | figure | `True` | True or False | error bars of a profile: shown or hidden |
+| `quantile.mode` (own name of RootInteractive) | figure | `'discrete'` | one of 'auto', 'band', 'nested_band', 'discrete', 'error_bars' | form of the quantiles: lines (discrete), areas (band, nested_band), bars, or dfdraw's choice from the levels (auto) |
 | `facet.subplot_spacing` (own name of RootInteractive) | figure | `None` | None or [between columns, between rows], two numbers >= 0 | space between the plots, as parts of a plot; None: only the room that the texts need |
 | `facet.figure_margins` (own name of RootInteractive) | figure | `None` | None or [left, right, top, bottom], numbers from 0 to 1 with left < right and bottom < top | place of the plots, as parts of the grid; None: only the room that the texts need |
 | `page.scroll` (own name of RootInteractive) | page | `'auto'` | one of 'auto', 'never' | page_layout: whether a tab of figures scrolls as the last resort |
@@ -114,7 +118,7 @@ the page only. On the page, the tab **Style** changes the largest plot height fo
 | `page.no_data.fontsize` (own name of RootInteractive) | figure | `11` | a number > 0 | text in an empty plot: font |
 | `page.no_data.color` (own name of RootInteractive) | figure | `'gray'` | a colour | text in an empty plot: colour |
 
-### Later: accepted; it works with a later step of PHASE_5_7 (19)
+### Later: accepted; it works with a later step of PHASE_5_7 (16)
 
 | Name | Of | Default | Allowed values | Meaning |
 |---|---|---|---|---|
@@ -125,10 +129,7 @@ the page only. On the page, the tab **Style** changes the largest plot height fo
 | `scatter.error_capsize` | figure | `2` | a number >= 0 | points: caps of the error bars |
 | `scatter.error_elinewidth` | figure | `1.0` | a number >= 0 | points: width of the error bars |
 | `scatter.error_ecolor` | figure | `None` | a colour or None | points: colour of the error bars; None: as the points |
-| `quantile.band.alpha` | figure | `0.25` | a number from 0 to 1 | band of quantiles: opacity (0 is not visible) |
-| `quantile.band.alpha_grouped` | figure | `0.15` | a number from 0 to 1 | band of quantiles with groups: opacity (0 is not visible) |
 | `quantile.band.hatch` | figure | `None` | a text, not empty or None | band of quantiles: hatching |
-| `quantile.error_bars.capsize` | figure | `3.0` | a number >= 0 | quantiles as error bars: caps |
 | `auto_title` | figure | `False` | True, False, 'all', or some of expr, group, weights, sel, joined with + | automatic title; here the texts are given with title and selection |
 | `text_fit.strategy` | figure | `('wrap', 'shrink')` | a list of 'wrap', 'shrink', 'shorten', each at most once, 'shorten' as the last | long texts of the plots: steps, in this order |
 | `text_fit.max_lines` | figure | `3` | a whole number >= 1 | long texts of the plots: largest number of lines |

@@ -140,7 +140,8 @@ class bokehDrawSA(object):
         a ready style ("presentation"). A figure's own option style changes only the names it gives. All names:
         doc/RootInteractive_STYLE_SETTINGS.md.
         The page option style_controls=True, with page_layout="window": the control tab "Style", which changes the look on the page.
-        With it comes the control tab "Statistics": mean or median, kind of the error bars, the statistics box in the plots.
+        With it comes the control tab "Statistics": mean or median, kind of the error bars, quantiles, minimum of entries,
+        the statistics box in the plots.
         With it comes the control tab "Labels", which changes the texts: titles, plot headings, names of the legend; label_controls=False
         leaves it out.
         The page option show_performance: the time of the last change and the memory of the data at the right end of the bar with the

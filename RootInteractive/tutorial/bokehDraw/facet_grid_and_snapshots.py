@@ -62,7 +62,8 @@ Change more, click your name: the page is as you saved it.<br>
 <b>Save to file</b> and <b>Load from file</b> carry the states to another page.<br>
 <b>Time and memory.</b> At the right end of the bar with the control tabs: the time of your last change and the memory of the data. <b>Measure</b> plays every state.<br>
 <b>Replay.</b> The page writes down what you do. <b>Replay</b> does it again and compares rows and numbers. <b>Save log</b> makes a file of it.<br>
-<b>The numbers.</b> Control tab <b>Statistics</b>: mean or median, error of the mean or spread, and a box with N, mean and spread of the rows in each plot.<br>
+<b>The numbers.</b> Control tab <b>Statistics</b>: mean or median, error of the mean or spread, quantiles (type 0.16, 0.84), and a box with N, mean and
+spread of the rows in each plot.<br>
 <b>The look.</b> Control tab <b>Style</b>: marker size, colours, fonts, legend. Each tab has its own style; <b>Reset</b> brings the first one back,
 <b>Apply to all tabs</b> copies it. Control tab <b>Labels</b>: titles, plot headings and names of the legend. Save both under a name as any
 other change.<br>

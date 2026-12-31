@@ -10,6 +10,8 @@ export namespace ColumnFilter {
     field:p.Property<string>
     value: p.Property<string | null>
     outside: p.Property<boolean>
+    count_field: p.Property<string | null>
+    minimum: p.Property<number>
   }
 }
 
@@ -25,11 +27,13 @@ export class ColumnFilter extends RIFilter {
   static __name__ = "ColumnFilter"
 
   static {
-    this.define<ColumnFilter.Props>(({Ref, String, Nullable, Boolean})=>({
+    this.define<ColumnFilter.Props>(({Ref, String, Nullable, Boolean, Number})=>({
       source:  [Ref(ColumnarDataSource)],
-      field: [String],
+      field: [String, ""],               // "": no such condition, only the minimum below
       value: [Nullable(String), null],   // PHASE_5_2 stage 1: a row passes when String(column[i]) === value
       outside: [Boolean, false],         // PHASE_5_4 stage 2 (7.3): the opposite rows (the text query's ¬)
+      count_field: [Nullable(String), null],   // PHASE_5_7: a row passes when this column has at least `minimum`, too
+      minimum: [Number, 0],
     }))
   }
 
@@ -54,6 +58,7 @@ export class ColumnFilter extends RIFilter {
     // PHASE_5_4 stage 2 (7.3): the rule's other properties invalidate the cache too; the change of the model itself
     // is the one signal the table's intersection hears
     this.connect(this.properties.outside.change, () => { this.dirty_source = true })
+    this.connect(this.properties.minimum.change, () => { this.dirty_source = true })
     this.connect(this.properties.active.change, () => { this.dirty_source = true })
     this.connect(this.properties.field.change, () => { this.dirty_source = true })
   }
@@ -83,7 +88,13 @@ export class ColumnFilter extends RIFilter {
     if(!this.active){
       return new_vector
     }
-    let col = source.get_column(field)
+    const counts = this.count_field == null || !(this.minimum > 0) ? null : source.get_column(this.count_field)
+    if(counts != null){
+      for(let i=0; i<counts.length; i++){
+        new_vector[i] = counts[i] >= this.minimum
+      }
+    }
+    let col = field == "" ? null : source.get_column(field)
     if(col == null){
       this.dirty_source = false
       this.cached_vector = new_vector
@@ -92,11 +103,11 @@ export class ColumnFilter extends RIFilter {
     const {value, outside} = this
     if(value == null){
       for(let i=0; i<col.length; i++){
-        new_vector[i] = !!col[i] !== outside
+        new_vector[i] = new_vector[i] && !!col[i] !== outside
       }
     } else {
       for(let i=0; i<col.length; i++){
-        new_vector[i] = (String(col[i]) === value) !== outside
+        new_vector[i] = new_vector[i] && (String(col[i]) === value) !== outside
       }
     }
     this.dirty_source = false

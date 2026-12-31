@@ -15,7 +15,7 @@ from bokeh.core.properties import Any, List, String
 from bokeh.models import Column, Div, TabPanel
 
 from RootInteractive.InteractiveDrawing.bokeh.LabelsTab import addLabelsTab
-from RootInteractive.InteractiveDrawing.bokeh.StatisticsTab import STATISTICS, addStatisticsTab
+from RootInteractive.InteractiveDrawing.bokeh.StatisticsTab import STATISTICS, addStatisticsTab, checkStatistic
 from RootInteractive.InteractiveDrawing.bokeh.styleSettings import SETTINGS, checkValue, limitsOf, mixWithWhite
 from RootInteractive.InteractiveDrawing.bokeh.styleTable import (NOT_GIVEN, bokehMarker, fontPoints, groupColors, lineDash, paletteColors,
                                                                   styleValue)
@@ -71,6 +71,9 @@ CONTROLS = {
     "stats.position": _menu("box: place", [[p, p] for p in ("upper right", "upper left", "lower right", "lower left")]),
     "stats.fontsize": _slider("box: font, pt", 5, 20, 1, True),
     "stats.alpha": _slider("box: opacity", 0, 1, .05),
+    "quantile.mode": _menu("quantiles as", [["lines", "discrete"], ["areas", "band"], ["error bars", "error_bars"], ["automatic", "auto"]]),
+    "quantile.band.alpha_grouped": _slider("areas with groups: opacity", 0, 1, .05),
+    "quantile.band.alpha": _slider("areas: opacity", 0, 1, .05),
     "figure.facecolor": _menu("background", [["white", "white"], ["light grey", "#f4f4f4"], ["cream", "#fffbe6"]]),
     "page.max_plot_height": _slider("largest plot height, px", 100, 800, 10),
 }
@@ -82,6 +85,7 @@ SUBTABS = {
     "Grid lines": ["axes.grid", "grid.alpha", "grid.linestyle"],
     "Curves": ["colors.palette", "profile.markersize", "lines.linewidth", "markers.cycle", "profile.error_bars", "profile.capsize"],
     "Histogram": ["hist.histtype", "hist.alpha", "hist.edgecolor", "hist.linewidth"],
+    "Quantiles": ["quantile.mode", "quantile.band.alpha_grouped", "quantile.band.alpha"],
     "Statistics box": ["stats.show", "stats.fields", "stats.position", "stats.fontsize", "stats.alpha"],
     "Layout": ["figure.facecolor", "page.max_plot_height"],
 }
@@ -163,6 +167,8 @@ def controlsOf(figures):
     """CONTROLS with the values of Python: menus have them as an option, sliders reach them."""
     out = copy.deepcopy({**CONTROLS, **STATISTICS})
     for name, c in out.items():
+        if c["kind"] in ("numbers", "number"):
+            continue
         values = [f["start"][name] for f in figures if name in f["used"]]
         if c["kind"] == "menu":
             for v in values:
@@ -184,8 +190,7 @@ def checkStyles(content, names):
     for figure, style in content.items():
         for name, value in style.items():
             if name in STATISTICS:
-                if value not in [v for _, v in STATISTICS[name]["options"]]:
-                    raise ValueError(f"{CONTROL}: {figure!r}: {name} must be one of {[v for _, v in STATISTICS[name]['options']]}, not {value!r}")
+                checkStatistic(name, value, f"{CONTROL}: {figure!r}")
                 continue
             if name not in CONTROLS:
                 raise ValueError(f"{CONTROL}: {figure!r} has the setting {name!r}, which the tab does not have")

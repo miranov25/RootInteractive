@@ -7,7 +7,9 @@ In plain words.
 - s2: mean or median and the kind of the error bars, chosen on the page, give the picture of the same choice in Python;
 - s3: the box stands in its plot, beside a legend, also in small plots; nothing is left out without a sign;
 - s4: a hidden box and a closed tab calculate nothing;
-- s5: the tab: its controls, Reset, "Apply to all tabs", snapshots and log.
+- s5: the tab: its controls, Reset, "Apply to all tabs", snapshots and log;
+- q1 to q9: the quantiles (form, picture, numbers, legend, range of Y, nothing calculated without a level), the minimum of entries, exact or
+  counted, typed texts and wrong values.
 Author: Claude10.RI, 2026-12-31.
 """
 from __future__ import annotations
@@ -57,7 +59,8 @@ def _histogram(name, y, *axes, **more):
 
 
 HISTOGRAMS = [_histogram("hy", "y", X, SIDE, Q), _histogram("hz", "z", X, SIDE, Q), _histogram("hm", "y", X, SIDE, Q, quantiles=[.25, .5]),
-              _histogram("hc", None, X, SIDE, Q), _histogram("hw", "y", X, SIDE, Q, weights="w"), _histogram("h2", "y", X, SIDE, ("low", 2, [-.5, 1.5]), Q)]
+              _histogram("hc", None, X, SIDE, Q), _histogram("hw", "y", X, SIDE, Q, weights="w"), _histogram("h2", "y", X, SIDE, ("low", 2, [-.5, 1.5]), Q),
+              _histogram("hg", "y", X, SIDE), _histogram("hs", "y", X, SIDE, Q, quantile_steps=50)]
 GRID = {"facet_by": "side", "ncols": 4, "group_by": "q", "visualization_type": "scatter+line", "error": "sem", "group_shown": "groups"}
 BOX = {"stats.show": True, "stats.fields": ALL}
 
@@ -371,6 +374,21 @@ def test_s3_a_legend_in_the_same_corner(pages, place):
     assert c["top"] < b["top"] - 5 if place == "upper right" else c["top"] > b["top"] + 5
 
 
+def test_s3_a_legend_that_comes_and_changes(pages):
+    """The page puts the legend inside, moves it and changes fonts and height: no box gets lost."""
+    p = pages("legend later", {"0": [_figure("a", style={"stats.show": True, "stats.fields": ["n"]})]}, 300)
+    top = _inside(p, "a")[0]["top"]
+    changes = [("legend.position", "inside"), ("legend.loc", "lower left"), ("stats.position", "lower left"), ("legend.facet_fontsize", 12), ("page.max_plot_height", 200),
+               ("legend.facet_fontsize", 6), ("page.max_plot_height", 320), ("legend.loc", "upper left"), ("stats.position", "upper left"), ("legend.position", "above")]
+    for name, value in changes:
+        p.choose(name, value)
+        drawn = _inside(p, "a")
+        assert len(drawn) == 4 and all(b["lines"][0].startswith("N = ") for b in drawn), (name, value)
+        if name == "stats.position":
+            assert (b := drawn[0])["top"] > 50 and b["left"] < 60, (name, value)
+    assert abs(drawn[0]["top"] - top) < 3 and p.errors == []
+
+
 def test_s3_a_long_name_ends_with_dots(pages):
     long = "a very long name of a selection that is much wider than its plot"
     p = pages("long", {"0": [_figure("a", selection_vector=["low", "high"], selection_labels=[long, "b"], style={"stats.show": True, "stats.fields": ["n"]})]})
@@ -433,8 +451,10 @@ def test_s5_as_a_user(demo):
     _tab(demo, "Statistics")
     page = demo.page
     names = page.locator(".ri-control:visible").evaluate_all("l => l.map(e => e.dataset.name)")
-    assert names == ["statistics.central", "statistics.error", "profile.error_bars", "stats.show", "stats.fields"]
+    assert names == ["statistics.central", "statistics.error", "profile.error_bars", "statistics.quantiles", "quantile.mode", "statistics.min_entries", "stats.show"]
+    page.get_by_role("tab", name="Statistics box").click()
     assert page.locator("[data-name='stats.fields']:visible select").is_disabled(), "no box, no numbers of it"
+    page.get_by_role("tab", name="Main").click()
     page.locator("[data-name='statistics.central']:visible select").select_option(label="median")
     page.locator("[data-name='stats.show']:visible select").select_option(label="shown")
     demo.settle()
@@ -464,10 +484,10 @@ def test_s5_a_small_window(demo):
     page.set_viewport_size({"width": 800, "height": 600})
     try:
         demo.settle()
-        boxes = page.locator(".ri-statistics select, .ri-statistics button").evaluate_all(
+        boxes = page.locator(".ri-statistics select, .ri-statistics input, .ri-statistics .ri-right button").evaluate_all(
             "x => x.map(e => { const b = e.getBoundingClientRect(); return [b.left, b.right, b.bottom] })")
-        assert len(boxes) == 7 and all(0 <= b[0] and b[1] <= 800 and b[2] <= 600 for b in boxes), boxes
-        row = sorted(b[:2] for b in boxes[:5])
+        assert len(boxes) == 9 and all(0 <= b[0] and b[1] <= 800 and b[2] <= 600 for b in boxes), boxes
+        row = sorted(b[:2] for b in boxes[:7])
         assert all(a[1] <= b[0] + .5 for a, b in zip(row, row[1:])), row
     finally:
         page.set_viewport_size({"width": 1300, "height": 900})
@@ -511,3 +531,283 @@ def test_s5_the_time_of_a_million_rows(pages, monkeypatch):
     times.append(p.js(time))
     print("STATISTICS_1M_ROWS_MS mean and spread, median and MAD:", [round(t) for t in times])
     assert times[0] < 400 and times[1] < 1500
+    p.choose("stats.show", False), p.choose("statistics.quantiles", [.16, .5, .84])
+    time = "a => { const q = Y.figure('a').quantiles.profiles[0]; q.quantile_algorithm = a; q._forget_quantiles(); const t = performance.now(); q.get_column('quantile_0'); return performance.now() - t }"
+    p.js(time, "exact")
+    times = [p.js(time, "exact"), p.js(time, "counted")]
+    print("QUANTILES_1M_ROWS_MS three levels, exact and counted:", [round(t) for t in times])
+    assert max(times) < 3000
+
+
+# ------------------------------------------------------------------ q: quantiles, minimum of entries, exact or counted
+
+LEVELS = {1: [.5], 2: [.16, .84], 3: [.16, .5, .84], 4: [.025, .16, .84, .975]}
+UNEVEN = [.1, .5, .7, .8]
+
+
+@pytest.mark.parametrize("grouped", [True, False])
+@pytest.mark.parametrize("mode", ["auto", "band", "nested_band", "discrete", "error_bars"])
+@pytest.mark.parametrize("levels", [*LEVELS.values(), UNEVEN, [.1, .8], [.2]])
+def test_q1_the_form_of_the_quantiles(kinds, levels, mode, grouped):
+    """Python and the page decide the same; "auto" is dfdraw's rule; a form that does not fit is drawn as "auto"."""
+    from RootInteractive.InteractiveDrawing.bokeh.GridQuantiles import quantileEntries, quantileLayout
+    dashes = [[3.7, 1.6], [6.4, 1.6, 1, 1.6], [1, 1.65]]
+    python = [quantileLayout(levels, mode, grouped), quantileEntries(levels, mode, grouped, dashes, 2.5)]
+    page = kinds.js("([l, m, g, d]) => { const Q = Y.figure('profile').quantiles.constructor; return [Q.layout_of(l, m, g), Q.entries_of(l, m, g, d, 2.5)] }",
+                    [levels, mode, grouped, dashes])
+    assert page == python
+    out, auto = python[0], quantileLayout(levels, "auto", grouped)
+    assert out["fits"] or {**out, "fits": True} == auto
+    assert bool(out["lines"]) != bool(out["pairs"]), "something is always drawn"
+    if mode == "auto":
+        dfdraw = pytest.importorskip("dfextensions.dfdraw.plots.profile")
+        want = dfdraw._detect_quantile_mode(levels)
+        assert out["form"] == {"nested_band": "band", "error_bars": "band" if grouped else "error_bars"}.get(want, want)
+
+
+QUANTILES = {"lines": ([.16, .5, .84], "discrete"), "one line": ([.3], "discrete"), "area": ([.16, .84], "band"), "areas": ([.025, .16, .5, .84, .975], "band"),
+             "auto": ([.1, .5, .9], "auto")}
+
+
+def test_q2_the_choice_is_the_same_as_in_python(pages):
+    """Levels and form chosen on the page: the picture of the same options in Python. From no quantiles, and from other ones."""
+    q = pages("quantiles in python", {k: [_figure(k, style=None, quantiles=v, quantile_mode=m)] for k, (v, m) in QUANTILES.items()}, 300, snapshots=None)
+    p = pages("quantiles on the page", {"0": [_figure("a", style=None)]}, 300, snapshots=None)
+    wanted = []
+    for i in range(len(QUANTILES)):
+        q.open(i)
+        wanted.append(q.picture())
+    assert min(_differ(a, b) for i, a in enumerate(wanted) for b in wanted[:i]) > 100
+    plain = p.picture()
+    for (levels, mode), want in zip(QUANTILES.values(), wanted):
+        p.choose("statistics.quantiles", levels), p.choose("quantile.mode", mode)
+        assert _differ(p.picture(), want) <= 20, (levels, mode)
+        assert _differ(p.picture(), plain) > 100
+    q.open(0)
+    q.choose("statistics.quantiles", [.025, .16, .5, .84, .975]), q.choose("quantile.mode", "band")
+    assert _differ(q.picture(), wanted[3]) <= 20
+    q.js("() => Y.tab.reset()"), q.settle()
+    assert _differ(q.picture(), wanted[0]) <= 20
+    p.js("() => Y.tab.reset()"), p.settle()
+    assert _differ(p.picture(), plain) == 0
+    assert p.errors == q.errors == []
+
+
+def test_q2_without_groups_and_with_a_legend_inside(pages):
+    """Error bars from one level to the other; the legend of the levels is above the plots, also where that of the groups is inside."""
+    more = {"group_by": None, "group_shown": None, "source": "hg_0"}
+    tabs = {"0": [_figure("bars", style=None, quantiles=[.16, .84], quantile_mode="error_bars", **more)], "1": [_figure("a", style=None, **more)],
+            "2": [_figure("in", style=None, quantiles=[.16, .84], legend="inside")], "3": [_figure("b", style=None, legend="inside")]}
+    p = pages("quantiles without groups", tabs, 300, snapshots=None)
+    for i, levels in ((0, None), (2, None)):
+        p.open(i)
+        want = p.picture()
+        p.open(i + 1)
+        assert _differ(p.picture(), want) > 100
+        p.choose("statistics.quantiles", [.16, .84])
+        if i == 0:
+            p.choose("quantile.mode", "error_bars")
+        assert _differ(p.picture(), want) <= 20, i
+        titles = [g["title"] for g in p.js("n => Y.figure(n).description.legends", "a" if i == 0 else "b")]
+        assert titles == ["Quantiles"]
+    p.choose("legend.position", "none")
+    assert p.js("() => Y.figure('b').description.legends") == []
+    p.choose("legend.position", "above")
+    assert len(p.js("() => Y.figure('b').description.legends")) == 2 and p.errors == []
+
+
+@pytest.mark.parametrize("groups", [{}, {"group_by": None, "group_shown": None, "source": "hg_0"}])
+def test_q2_the_opacity_and_the_line_width(pages, groups):
+    """The settings of the style act on the quantiles as in Python."""
+    name = "quantile.band.alpha" + ("" if groups else "_grouped")
+    tabs = {"0": [_figure("a", style={name: .7, "lines.linewidth": 4}, quantiles=[.16, .84], quantile_mode="band", **groups)],
+            "1": [_figure("b", style={"lines.linewidth": 4}, quantiles=[.3, .84], **groups)],
+            "2": [_figure("c", style=None, quantiles=[.16, .84], quantile_mode="band", **groups)]}
+    p = pages(f"quantile style {len(groups)}", tabs, 300, snapshots=None)
+    wanted = []
+    for i in range(2):
+        p.open(i)
+        wanted.append(p.picture())
+    p.open(2)
+    p.choose(name, .7), p.choose("lines.linewidth", 4)
+    assert _differ(p.picture(), wanted[0]) <= 20
+    p.choose("statistics.quantiles", [.3, .84]), p.choose("quantile.mode", "discrete")
+    assert _differ(p.picture(), wanted[1]) <= 20
+    assert p.errors == []
+
+
+def _quantiles(p, name, cell=0):
+    """What is drawn in one plot: {level: [curve][group][bins]}."""
+    return p.js("""([n, i]) => { const f = Y.figure(n), q = f.quantiles, m = [...T.M()].filter(m => m.type == 'QuantileCurves' && m.quantiles === q)[i]
+      return q.levels.map(l => m.curves.map(c => Array.from(c.source.get_column('quantile_' + q.profiles[c.curve].quantiles.indexOf(l)), v => Number.isFinite(v) ? v : null))) }""", [name, cell])
+
+
+def test_q3_the_numbers_are_those_of_numpy(pages):
+    """After cuts, for each group and selection; the range of Y contains all that is drawn."""
+    p = pages("quantile numbers", {"0": [_figure("a", style=None, selection_vector=["low", None], quantiles=[.05, .95])], "1": [_figure("b", style=None)]})
+    edges = np.linspace(-1, 1, 9)
+    for high in (1, .5):
+        _cut(p, high)
+        p.choose("statistics.quantiles", [.01, .3, .99])
+        got = _quantiles(p, "a", 1)
+        d = TABLE[(TABLE.side == 1) & (TABLE["cut"] <= high) & (TABLE.y >= 0) & (TABLE.y <= 2)]
+        for level, of_level in zip([.01, .3, .99], got):
+            for n, values in enumerate(of_level):
+                k, v = divmod(n, 2)
+                e = d[(d.q >= -3 + 2 * k) & (d.q < -1 + 2 * k)]
+                e = e if v else e[e.low == 1]
+                want = [e.y[(e.x >= a) & (e.x < b)].quantile(level) for a, b in zip(edges, edges[1:])]
+                assert np.allclose([np.nan if x is None else x for x in values], want, equal_nan=True, rtol=1e-12), (high, level, k, v)
+        low, high_ = p.js("() => { const r = Y.figure('a').grid.look.cells[0][0].y_range; return [r.start, r.end] }")
+        shown = [x for c in range(4) for l in _quantiles(p, "a", c) for of in l for x in of if x is not None]
+        assert low <= min(shown) and max(shown) <= high_
+    _cut(p, 1)
+    p.choose("statistics.quantiles", [])
+    assert p.js("() => { const r = Y.figure('a').grid.look.cells[0][0].y_range; return r.end - r.start }") < high_ - low, "without quantiles the range is that of the points"
+    assert p.errors == []
+
+
+def test_q3_a_hidden_group_has_no_quantiles(pages):
+    """Without a shown group nothing of the quantiles is drawn: the picture is that without levels (the legends are hidden for it)."""
+    p = pages("hidden groups", {"0": [_figure("a", style=None)]}, snapshots=None)
+    p.choose("legend.position", "none")
+    _groups(p, [])
+    empty = p.picture()
+    for mode in ("discrete", "band"):
+        p.choose("statistics.quantiles", [.16, .84]), p.choose("quantile.mode", mode)
+        assert _differ(p.picture(), empty) == 0, mode
+    _groups(p, [1])
+    assert _differ(p.picture(), empty) > 100 and p.errors == []
+
+
+def test_q4_nothing_is_calculated_without_a_level(pages):
+    """No level, or a closed tab: no quantile is calculated. A level that no figure asks for goes; the columns of Python keep their numbers."""
+    p = pages("quantiles idle", {"0": [_figure("a", "hm_0", "quantile_1", style=None)], "1": [_figure("b", style=None)], "2": [_figure("c", "hm_0", style=None)]}, snapshots=None)
+    count = """() => { if (window.calls == null) { window.calls = {}; for (const n of ['a', 'b']) { const h = Y.figure(n).quantiles.profiles[0], f = h.update_quantiles.bind(h)
+        window.calls[n] = 0; h.update_quantiles = () => { window.calls[n]++; return f() } } } return [window.calls.a, window.calls.b] }"""
+    p.js(count)
+    p.open(1)
+    _cut(p, .9)
+    assert p.js(count)[1] == 0, "the mean needs no quantile"
+    p.choose("statistics.quantiles", [.2, .8])
+    assert p.js(count)[1] == 1
+    p.open(2)
+    _cut(p, .8)
+    assert p.js(count)[1] == 1, "its tab is closed"
+    of = "() => Y.figure('a').quantiles.profiles[0].quantiles"
+    assert p.js(of) == [.25, .5]
+    p.choose("statistics.quantiles", [.1, .5, .9])
+    assert p.js(of) == [.25, .5, .1, .9]
+    p.choose("statistics.quantiles", [.3])
+    assert p.js(of) == [.25, .5, .3]
+    _cut(p, 1)
+    assert p.errors == []
+
+
+def test_q5_minimum_of_entries(pages):
+    """The same as min_entries in Python, for several numbers; together with the figure's own filter; a parameter keeps its own control."""
+    more = [{"name": "least", "value": 3, "range": [0, 10]}]
+    q = pages("least in python", {str(n): [_figure(f"m{n}", style=None, min_entries=n)] for n in (0, 30, 60)}, 300, snapshots=None)
+    p = pages("least on the page", {"0": [_figure("a", style=None)], "1": [_figure("b", style=None, min_entries="least", filter="count > 40")],
+                                    "2": [_figure("c", style=None, filter="count > 40", min_entries=5)]}, 300, more=more, widgets=[["slider", ["least"]]], snapshots=None)
+    wanted = []
+    for i in range(3):
+        q.open(i)
+        wanted.append(q.picture())
+    assert _differ(wanted[0], wanted[1]) > 100 and _differ(wanted[1], wanted[2]) > 100
+    for n, want in zip((0, 30, 60), wanted):
+        p.choose("statistics.min_entries", n)
+        assert _differ(p.picture(), want) <= 20, n
+    p.open(1)
+    shown = p.js("() => [Y.tab.look_up('statistics.min_entries').used, Y.figure('b').hints]")
+    assert shown == [False, {"statistics.min_entries": "parameter least"}]
+    p.open(2)
+    rows = "() => [...T.M()].find(m => m.type == 'DownsamplerCDS' && m.name == 'c rows of hy_0').get_column('count')"
+    assert min(p.js(rows)) > 40
+    p.choose("statistics.min_entries", 60)
+    least = min(p.js(rows))
+    assert least >= 60
+    p.choose("statistics.min_entries", int(least))
+    assert min(p.js(rows)) == least, "a point with exactly so many rows is drawn"
+    assert p.errors == []
+
+
+def test_q6_exact_or_counted(pages):
+    """Counted: the first plot says how exact it is; figures with the same profile change together."""
+    p = pages("counted", {"0": [_figure("a", "hs_0", style=None, quantiles=[.1, .9])], "1": [_figure("b", "hs_0", style=None)], "2": [_figure("c", "hz_0", style=None)]})
+    text = "() => T.M().filter(m => m.type == 'QuantileCurves' && m.first && m.name.startsWith('a/')).map(m => m.counted_text)[0]"
+    exact = _quantiles(p, "a")
+    assert p.js(text) == ""
+    p.choose("statistics.algorithm", "counted")
+    counted = _quantiles(p, "a")
+    assert p.js(text) == "counted, exact to 0.04"
+    away = [abs(a - b) for x, y in zip(exact, counted) for u, v in zip(x, y) for a, b in zip(u, v) if a is not None]
+    assert 0 < max(away) <= .04
+    assert p.state() == {n: {"statistics.algorithm": "counted"} for n in "ab"}, "b reads the same profile, c another one"
+    p.restore({"a": {"statistics.algorithm": "exact"}, "b": {"statistics.algorithm": "counted"}})
+    assert p.state() == {n: {"statistics.algorithm": "exact"} for n in "ab"} and "b: calculated as in a" in p.message()
+    assert _quantiles(p, "a") == exact and p.js(text) == ""
+    p.open(1)
+    assert p.js("() => Y.tab.look_up('statistics.algorithm').used") is False, "no quantile is drawn"
+    assert p.errors == []
+
+
+def test_q7_typed_text(demo):
+    """The fields of the tab: any order and separator; a wrong text is told and changes nothing; a form that does not fit is told."""
+    _tab(demo, "Statistics")
+    field = demo.page.locator("[data-name='statistics.quantiles']:visible input")
+
+    def type_(text, at=None):
+        (at or field).fill(text)
+        (at or field).press("Enter")
+        demo.settle()
+    type_("0.84; .16 0.5")
+    assert demo.state() == {"a": {"statistics.quantiles": [.16, .5, .84]}} and field.input_value() == "0.16, 0.5, 0.84"
+    for wrong in ("0.5, 1", "16, 84", "a", "0", ", ".join(f"0.{i}1" for i in range(1, 10)) + ", 0.99"):
+        type_(wrong)
+        assert demo.state() == {"a": {"statistics.quantiles": [.16, .5, .84]}} and "numbers between 0 and 1" in demo.page.locator(".ri-statistics .ri-message:visible").inner_text()
+    type_("0.2")
+    demo.page.locator("[data-name='quantile.mode']:visible select").select_option(label="areas")
+    demo.settle()
+    assert "drawn as lines" in demo.page.locator(".ri-statistics .ri-message:visible").inner_text()
+    type_("")
+    assert demo.state() == {"a": {"quantile.mode": "band"}}
+    least = demo.page.locator("[data-name='statistics.min_entries']:visible input")
+    type_("7", least)
+    assert demo.state()["a"]["statistics.min_entries"] == 7
+    type_("2.5", least)
+    assert demo.state()["a"]["statistics.min_entries"] == 7 and demo.errors == []
+
+
+def test_q8_a_state_and_wrong_values(demo):
+    demo.choose("statistics.quantiles", [.16, .84]), demo.choose("quantile.mode", "band"), demo.choose("quantile.band.alpha_grouped", .5)
+    demo.choose("statistics.min_entries", 12)
+    picture, saved = demo.picture(), demo.js("() => Y.tab.complete()")
+    demo.restore({})
+    assert _differ(demo.picture(), picture) > 500
+    demo.restore(saved)
+    assert _differ(demo.picture(), picture) == 0 and demo.message() == ""
+    demo.restore({"a": {"statistics.quantiles": [.84, .16], "statistics.min_entries": -1, "quantile.mode": "lines"}, "b": {"statistics.quantiles": [.5]}})
+    assert demo.state() == {"b": {"statistics.quantiles": [.5]}}
+    assert all(w in demo.message() for w in ("statistics.quantiles", "statistics.min_entries", "quantile.mode"))
+
+
+@pytest.mark.parametrize("options, words", [({"quantiles": [16, 84]}, "between 0 and 1"), ({"quantiles": .5}, "a list"), ({"quantiles": [.5], "quantile_mode": "lines"}, "quantile_mode"),
+                                            ({"quantiles": [.5], "source": "hc"}, "need a profile")])
+def test_q9_wrong_options_are_refused_in_python(tmp_path, options, words):
+    figure = _figure("a", options.get("source", "hy_0"), "bin_count" if "source" in options else "mean", style=None)
+    figure[2].update(options)
+    with pytest.raises(ValueError, match=words):
+        _write(tmp_path / "x.html", {"0": [figure]})
+
+
+def test_q9_without_the_tab(pages):
+    """The options alone draw the quantiles, as with the tab."""
+    a, b = [pages(f"only quantiles {on}", {"0": [_figure("a", style=None, quantiles=[.16, .5, .84])]}, 300, snapshots=None, style_controls=on) for on in (False, True)]
+    first = "() => T.M().filter(m => m.type == 'QuantileCurves').length"
+    assert a.js(first) == b.js(first) == 4
+    crop = lambda p: p.page.locator(".bk-Figure").first.screenshot()
+    import io
+    from PIL import Image, ImageChops
+    x, y = (Image.open(io.BytesIO(crop(p))).convert("RGB") for p in (a, b))
+    assert x.size == y.size and ImageChops.difference(x, y).getbbox() is None and a.errors == []
