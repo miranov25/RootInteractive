@@ -63,7 +63,8 @@ Change more, click your name: the page is as you saved it.<br>
 <b>Time and memory.</b> At the right end of the bar with the control tabs: the time of your last change and the memory of the data. <b>Measure</b> plays every state.<br>
 <b>Replay.</b> The page writes down what you do. <b>Replay</b> does it again and compares rows and numbers. <b>Save log</b> makes a file of it.<br>
 <b>The look.</b> Control tab <b>Style</b>: marker size, colours, fonts, legend. Each tab has its own style; <b>Reset</b> brings the first one back,
-<b>Apply to all tabs</b> copies it. Save it under a name as any other change.<br>
+<b>Apply to all tabs</b> copies it. Control tab <b>Labels</b>: titles, plot headings and names of the legend. Save both under a name as any
+other change.<br>
 <h3 style="margin:4px 0">The controls</h3>
 <b>Ranges:</b> tgl (X), rate (the four plots), qPt (the three colours), dEdxTot and dEdxMax (Y), nCl, mult, w; part: the particles that are kept.
 The small button of a control: off, inside, outside, with or without the missing values.<br>

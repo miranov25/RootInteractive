@@ -158,6 +158,7 @@ export function layoutDescription(texts: TextSpec[], legends: LegendSpec[], min_
     const smallest = [...texts, ...legends].every((t) => t.fontsize * factor <= Math.min(t.fontsize, t.min_fontsize))
     if (min_plot_fraction == 0 || share >= min_plot_fraction || smallest) break
   }
+  if (texts.length == 0 && legends.length == 0) return {...result!, height: 0, share: 1, warnings: []}      // nothing to write: no room
   if (min_plot_fraction > 0 && result!.share < min_plot_fraction) result!.warnings.push("plot")
   return result!
 }

@@ -17,10 +17,15 @@ type Part = [any, string, number, number, string]                // model, what 
 export type Figure = {name: string, tab: number, grid: any, start: Style, used: string[], parts: Part[],
                       colors: {[label: string]: {value: any, drawn: string[][], groups: string[], curves: string[]}}, pairs: number | null,
                       markers: {[label: string]: {value: any, groups: [string, number][]}} | null, dashes: {[code: string]: any}, patterns: number[][],
-                      facets: number, counts: boolean, description: any, texts: any[], legends: any[], inside: any, groups: number}
+                      facets: number, counts: boolean, description: any, texts: any[], legends: any[], inside: any, groups: number,
+                      labels: {models: [any, string, string][], headings: {[from: string]: string}, legend: {[from: string]: string}, title: string, selection: string,
+                               xlabel: string | null, ylabel: string | null}}
+// the texts that the control tab "Labels" changed (LabelsTab.ts); headings and names of the legend by the text of Python
+export type Labels = {title?: string, selection?: string, xlabel?: string, ylabel?: string, headings?: {[text: string]: string},
+                      legend?: {[text: string]: string}}
 export type Shown = {used: boolean, value: any, factor: number | null, different: boolean}
 
-const same = (a: any, b: any): boolean => JSON.stringify(a) === JSON.stringify(b)
+export const same = (a: any, b: any): boolean => JSON.stringify(a) === JSON.stringify(b)
 const round = (x: number): number => Number(x.toPrecision(6))
 const px = (pt: number): number => Math.round(1000 * pt * PT) / 1000
 const PLACES: {[name: string]: string} = {"upper right": "top_right", "upper left": "top_left", "lower right": "bottom_right", "lower left": "bottom_left"}
@@ -141,7 +146,7 @@ export class StyleTabView extends DivView {
   }
 }
 
-const CSS = `
+export const CSS = `
 .ri-style{display:flex;gap:10px;font:12px/1.4 Helvetica,Arial,sans-serif;color:#222;padding:2px 5px}
 .ri-style .ri-left{flex:1;min-width:0}
 .ri-style .ri-bar{display:flex;flex-wrap:wrap;border-bottom:1px solid #ddd;margin-bottom:4px}
@@ -181,6 +186,7 @@ export class StyleTab extends Div {
   message = ""
   readonly shown = new Signal0(this, "shown")
   private _styles: Map<string, Style> = new Map()         // the complete style of each figure
+  private _labels: Map<string, Labels> = new Map()        // only of figures whose texts were changed
   private _written = "{}"
   private _timer = 0
 
@@ -208,9 +214,47 @@ export class StyleTab extends Div {
 
   style_of(name: string): Style { return {...this._styles.get(name)} }
 
+  // whether the setting changes something that the figure shows now: a place for the legend only while it is inside
+  private _acts(f: Figure, name: string): boolean {
+    if (!f.used.includes(name)) return false
+    if (["legend.loc", "legend.frameon", "legend.ncol"].includes(name)) return this._styles.get(f.name)!["legend.position"] == "inside"
+    if (name.startsWith("legend.") && name != "legend.position") return this._styles.get(f.name)!["legend.position"] != "none"
+    if (name == "auto_title" || name == "auto_title.facet_fontsize") {
+      return this._texts(f).length > 0 && (name == "auto_title" || this._styles.get(f.name)!["auto_title"] !== false)
+    }
+    return true
+  }
+
+  // title and selection with the texts of the tab "Labels"
+  private _texts(f: Figure): any[] {
+    const own: any = this._labels.get(f.name) ?? {}
+    return f.texts.map((t) => ({...t, text: own[t.role] ?? t.text})).filter((t) => t.text.trim() != "")
+  }
+
+  // the tab "Labels" gives a figure its texts
+  set_labels(name: string, labels: Labels): void {
+    const f = (this.figures as Figure[]).find((f) => f.name == name)
+    if (f == null || same(labels, this._labels.get(name) ?? {})) return
+    this._labels.set(name, labels)
+    const html = (text: string) => text.split("\n").map((l) => l.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")).join("<br>")
+    for (const [model, what, own] of f.labels.models) {
+      if (what == "heading") set(model, {text: (labels.headings?.[own] ?? f.labels.headings[own]).trim() == "" ? " " : labels.headings?.[own] ?? f.labels.headings[own]})
+      else if (what == "row") {
+        if (!this._rows.has(model)) this._rows.set(model, model.text)                 // Python's own lines
+        set(model, {text: labels.headings?.[own] == null ? this._rows.get(model)! : html(labels.headings[own])})
+      } else {
+        const text = (what == "xlabel" ? labels.xlabel ?? f.labels.xlabel : labels.ylabel ?? f.labels.ylabel) ?? ""
+        set(model, model.axis_label !== undefined ? {axis_label: text} : {text: html(text)})
+      }
+    }
+    this._apply(f)
+    this.shown.emit()
+  }
+  private _rows: Map<any, string> = new Map()
+
   // what a control shows for the figures of the open tab that use the setting
   look_up(name: string, figures: Figure[] = this.open_figures()): Shown {
-    const users = figures.filter((f) => f.used.includes(name)), control = this.controls[name] as Control
+    const users = figures.filter((f) => this._acts(f, name)), control = this.controls[name] as Control
     if (users.length == 0) return {used: false, value: null, factor: null, different: false}
     const values = users.map((f) => this._styles.get(f.name)![name]), starts = users.map((f) => f.start[name])
     if (values.every((v) => same(v, values[0]))) return {used: true, value: values[0], factor: null, different: false}
@@ -225,7 +269,7 @@ export class StyleTab extends Div {
   // the user moves a control. `before`: what it showed when it was drawn, so that a factor always acts on the same sizes
   private _from: Map<string, number> | null = null
   choose(name: string, value: any, before: Shown): void {
-    const users = this.open_figures().filter((f) => f.used.includes(name))
+    const users = this.open_figures().filter((f) => this._acts(f, name))
     if (before.factor != null) {
       if (this._from == null) this._from = new Map(users.map((f) => [f.name, before.different ? this._styles.get(f.name)![name] : f.start[name]]))
       for (const f of users) this._change(f, {[name]: round(value * this._from.get(f.name)!)})
@@ -385,8 +429,17 @@ export class StyleTab extends Div {
     const next = {...look, x: s["xtick.labelsize"], y: s["ytick.labelsize"], heading: s["axes.titlesize"] * (f.facets == 2 ? 10 / 14 : 1),
                   label: 1.2 * s["font.size"], own_label: s["axes.labelsize"], smallest: s["page.min_fontsize"],
                   background: s["figure.facecolor"]} as any
+    const own = this._labels.get(f.name)
+    if (own != null) {                                              // the page measures the texts, so that none is wider than its plot
+      const name = (t: string) => own.headings?.[t] ?? f.labels.headings[t]
+      next.headings = f.labels.models.filter(([, what]) => what == "heading").map(([, , t]) => name(t))
+      if (look.xlabel != null) next.xlabel = own.xlabel ?? f.labels.xlabel
+      if (look.ylabel != null) next.ylabel = own.ylabel ?? f.labels.ylabel
+      const rows = f.labels.models.filter(([, what]) => what == "row").map(([, , t]) => name(t).length)
+      if (look.row_letters > 0) next.row_letters = Math.max(1, ...rows)
+    }
     next.row_font = look.row_letters > 0 ? next.heading : Math.min(next.heading, 9)
-    const fonts = (l: any) => [l.x, l.y, l.heading, l.label, l.own_label, l.smallest, l.background]
+    const fonts = (l: any) => [l.x, l.y, l.heading, l.label, l.own_label, l.smallest, l.background, l.headings, l.xlabel, l.ylabel, l.row_letters]
     if (!same(fonts(next), fonts(look))) grid.look = next
     // Python's own limit of the grid stays until the user moves the control
     if (!same(s["page.max_plot_height"], f.start["page.max_plot_height"]) || this._heights.has(f.name)) {
@@ -410,8 +463,10 @@ export class StyleTab extends Div {
   private _legends(f: Figure, s: Style, colors: {groups: string[], curves: string[]}, markers: [string, number][] | null, step: boolean): void {
     const {description, grid} = f
     if (description == null) return
+    const names = this._labels.get(f.name)?.legend ?? {}, named = (t: string | null) => t == null ? t : names[t] ?? t
+    const heading = (t: string | null) => named(t) === "" ? null : named(t)
     const entry = (e: any, group: number, curve: number): any => {
-      const out = {...e, dash: f.used.includes("lines.linewidth") ? this._dash(f, e.dash, s["lines.linewidth"]) : e.dash}
+      const out = {...e, label: named(e.label), dash: f.used.includes("lines.linewidth") ? this._dash(f, e.dash, s["lines.linewidth"]) : e.dash}
       if (group >= 0) {
         if (f.used.includes("colors.palette")) out.color = colors.groups[group]
         if (markers != null && e.marker != null) [out.marker, out.angle] = markers[group]
@@ -425,13 +480,14 @@ export class StyleTab extends Div {
     // without a size of its own the heading has in Python the size of the names; here it keeps the size that its control shows
     const as_built = ["legend.facet_fontsize", "legend.title_fontsize"].every((n) => same(s[n], f.start[n]))
     const sizes = {fontsize: s["legend.facet_fontsize"], title_fontsize: as_built ? f.legends[0]?.title_fontsize ?? null : s["legend.title_fontsize"]}
-    const above = f.legends.map((g, i) => ({...g, ...sizes, entries: g.entries.map((e: any, k: number) => entry(e, i == 0 && f.groups > 0 ? k : -1, i == 0 && f.groups > 0 ? -1 : k))}))
+    const above = f.legends.map((g, i) => ({...g, ...sizes, title: heading(g.title), entries: g.entries.map((e: any, k: number) => entry(e, i == 0 && f.groups > 0 ? k : -1, i == 0 && f.groups > 0 ? -1 : k))}))
     const place = s["legend.position"], size = f.used.includes("profile.markersize") ? px(s["profile.markersize"]) : description.marker_size
-    const texts = s["auto_title"] === false ? [] : f.texts.map((t) => same(s["auto_title.facet_fontsize"], f.start["auto_title.facet_fontsize"]) ? t
+    const texts = s["auto_title"] === false ? [] : this._texts(f).map((t) => same(s["auto_title.facet_fontsize"], f.start["auto_title.facet_fontsize"]) ? t
       : {...t, fontsize: s["auto_title.facet_fontsize"]})
     if (f.inside != null) {
       for (const legend of f.inside.legends) for (const [n, item] of legend.items.entries()) {
         const e = entry(f.legends.flatMap((g) => g.entries)[n] ?? {}, n < f.groups ? n : -1, n < f.groups ? -1 : n - f.groups)
+        if (e.label != null) set(item, {label: e.label})
         for (const r of item.renderers) {
           if (e.color != null) set(r.glyph, {line_color: e.color, ...(r.glyph.type == "Scatter" ? {fill_color: e.color} : {})})
           if (f.used.includes("hist.histtype")) {
@@ -447,7 +503,13 @@ export class StyleTab extends Div {
           }
         }
       }
-      const inside = place != "inside" ? null : {...f.inside, above, ...sizes, frame: s["legend.frameon"]}
+      const lines = f.inside.labels.length
+      // more columns than the number of its rows needs, as legend.ncol of the style in Python
+      const ncol = !f.used.includes("legend.ncol") || same(s["legend.ncol"], f.start["legend.ncol"]) ? f.inside.ncol
+        : Math.min(lines, Math.max(s["legend.ncol"], f.inside.least_ncol))
+      for (const legend of f.inside.legends) if (legend.ncols !== ncol) legend.ncols = ncol
+      const inside = place != "inside" ? null : {...f.inside, above, ...sizes, frame: s["legend.frameon"], labels: f.inside.labels.map(named),
+                                                 title: heading(f.inside.title), ncol, rows: Math.ceil(lines / ncol)}
       if (!same(this._plain(grid.inside), this._plain(inside))) grid.inside = inside
     }
     const legends = f.inside == null ? description.legends : place == "above" ? above : place == "none" ? [] : description.legends

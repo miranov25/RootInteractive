@@ -197,7 +197,7 @@ export class FitGrid extends GridBox {
     if (look == null || _built == null) return {left: 0, ytitle: 0, row: 0, all: 0}
     const left = roomOf("y", look.y) - roomOf("y", _built.y) + (look.ytitles ? roomOf("own_label", look.own_label) - roomOf("own_label", _built.own_label) : 0)
     const ytitle = look.ylabel == null ? 0 : roomOf("label", look.label) - roomOf("label", _built.label)
-    const row = look.row_letters == 0 ? 0 : rowWidth(look.row_letters, look.row_font) - rowWidth(look.row_letters, _built.row_font)
+    const row = look.row_letters == 0 ? 0 : rowWidth(look.row_letters, look.row_font) - rowWidth(_built.row_letters, _built.row_font)
     return {left, ytitle, row, all: left * look.left.length + ytitle + row}
   }
 

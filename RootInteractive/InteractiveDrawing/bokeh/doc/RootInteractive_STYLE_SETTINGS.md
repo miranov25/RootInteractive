@@ -42,9 +42,9 @@ bokehDrawSA.fromArray(df, None, figures, widgets, layout=layout, histogramArray=
 | `ytick.labelsize` | `10` | a number > 0 (points) or a size name such as 'large' | font of the numbers at the Y axis |
 | `legend.fontsize` | `10` | a number > 0 (points) or a size name such as 'large' | legend: normal font in a single plot |
 | `axes.grid` | `True` | True or False | grid lines |
-| `grid.alpha` | `0.3` | a number from 0 to 1 | grid lines: transparency |
+| `grid.alpha` | `0.3` | a number from 0 to 1 | grid lines: opacity (0 is not visible) |
 | `grid.linestyle` | `'--'` | one of '-', '--', '-.', ':', 'solid', 'dashed', 'dashdot', 'dotted', 'none', 'None', '', ' ' | grid lines: line style |
-| `hist.alpha` | `0.7` | a number from 0 to 1 | histogram: transparency |
+| `hist.alpha` | `0.7` | a number from 0 to 1 | histogram: opacity (0 is not visible) |
 | `hist.histtype` | `'stepfilled'` | one of 'stepfilled', 'step', 'bar' | histogram: kind |
 | `hist.edgecolor` | `'black'` | a colour | histogram: colour of the edges |
 | `hist.linewidth` | `1.0` | a number >= 0 | histogram: width of the edges |
@@ -110,15 +110,15 @@ bokehDrawSA.fromArray(df, None, figures, widgets, layout=layout, histogramArray=
 
 | Name | Default | Allowed values | Meaning |
 |---|---|---|---|
-| `scatter.alpha` | `0.7` | a number from 0 to 1 | points: transparency |
+| `scatter.alpha` | `0.7` | a number from 0 to 1 | points: opacity (0 is not visible) |
 | `scatter.edgecolors` | `'black'` | a colour | points: colour of the edges |
 | `scatter.linewidths` | `0.5` | a number >= 0 | points: width of the edges |
 | `scatter.size` | `50` | a number >= 0 | points: size, an area |
 | `scatter.error_capsize` | `2` | a number >= 0 | points: caps of the error bars |
 | `scatter.error_elinewidth` | `1.0` | a number >= 0 | points: width of the error bars |
 | `scatter.error_ecolor` | `None` | a colour or None | points: colour of the error bars; None: as the points |
-| `quantile.band.alpha` | `0.25` | a number from 0 to 1 | band of quantiles: transparency |
-| `quantile.band.alpha_grouped` | `0.15` | a number from 0 to 1 | band of quantiles with groups: transparency |
+| `quantile.band.alpha` | `0.25` | a number from 0 to 1 | band of quantiles: opacity (0 is not visible) |
+| `quantile.band.alpha_grouped` | `0.15` | a number from 0 to 1 | band of quantiles with groups: opacity (0 is not visible) |
 | `quantile.band.hatch` | `None` | a text, not empty or None | band of quantiles: hatching |
 | `quantile.error_bars.capsize` | `3.0` | a number >= 0 | quantiles as error bars: caps |
 | `auto_title` | `False` | True, False, 'all', or some of expr, group, weights, sel, joined with + | automatic title; here the texts are given with title and selection |
@@ -130,7 +130,7 @@ bokehDrawSA.fromArray(df, None, figures, widgets, layout=layout, histogramArray=
 | `stats.position` | `'upper right'` | one of 'upper right', 'upper left', 'lower right', 'lower left' | statistics box: place |
 | `stats.fields` | `['n', 'mean', 'std']` | a non-empty list of names | statistics box: numbers |
 | `stats.fontsize` | `10` | a number > 0 | statistics box: font |
-| `stats.alpha` | `0.8` | a number from 0 to 1 | statistics box: transparency |
+| `stats.alpha` | `0.8` | a number from 0 to 1 | statistics box: opacity (0 is not visible) |
 | `stats.boxstyle` | `'round'` | a text, not empty | statistics box: form |
 | `channels.default.quantiles` | `None` | one of None, 'color', 'marker', 'linestyle' | what tells quantile lines apart |
 | `channels.label.delta_separator` | `' \| '` | a text, not empty | text between the names of Y, selection and weight |

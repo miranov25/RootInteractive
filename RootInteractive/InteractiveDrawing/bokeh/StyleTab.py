@@ -12,6 +12,7 @@ import copy
 from bokeh.core.properties import Any, List, String
 from bokeh.models import Column, Div, TabPanel
 
+from RootInteractive.InteractiveDrawing.bokeh.LabelsTab import addLabelsTab
 from RootInteractive.InteractiveDrawing.bokeh.PageStates import controlTabs
 from RootInteractive.InteractiveDrawing.bokeh.styleSettings import checkValue, mixWithWhite
 from RootInteractive.InteractiveDrawing.bokeh.styleTable import (NOT_GIVEN, bokehMarker, fontPoints, groupColors, lineDash, paletteColors,
@@ -40,6 +41,7 @@ CONTROLS = {
     "legend.loc": _menu("legend inside: place", [[p, p] for p in ("upper right", "upper left", "lower right", "lower left")]),
     "legend.facet_fontsize": _slider("legend font, pt", 5, 20, 1, True),
     "legend.title_fontsize": _slider("legend heading, pt", 5, 20, 1, True),
+    "legend.ncol": _slider("legend inside: columns", 1, 6, 1),
     "legend.frameon": _menu("legend inside: frame", [["shown", True], ["none", False]]),
     "font.size": _slider("axis names, base font, pt", 5, 24, 1, True),
     "axes.labelsize": _slider("axis names of a plot, pt", 5, 24, 1, True),
@@ -48,7 +50,7 @@ CONTROLS = {
     "ytick.labelsize": _slider("y numbers, pt", 5, 20, 1, True),
     "page.min_fontsize": _slider("smallest font in small plots, pt", 4, 12, .5),
     "axes.grid": _menu("grid lines", YES_NO),
-    "grid.alpha": _slider("grid lines: strength", 0, 1, .05),
+    "grid.alpha": _slider("grid lines: opacity", 0, 1, .05),
     "grid.linestyle": _menu("grid lines: style", [["dashed", "--"], ["solid", "-"], ["dotted", ":"]]),
     "colors.palette": _menu("colours", [[p, p] for p in PALETTES]),
     "profile.markersize": _slider("marker size, pt", 0, 20, .5, True),
@@ -57,7 +59,7 @@ CONTROLS = {
     "profile.error_bars": _menu("error bars", YES_NO),
     "profile.capsize": _slider("error bars: cap, pt", 0, 12, .5, True),
     "hist.histtype": _menu("histogram", [["filled", "stepfilled"], ["line", "step"]]),
-    "hist.alpha": _slider("histogram: transparency", 0, 1, .05),
+    "hist.alpha": _slider("histogram: opacity", 0, 1, .05),
     "hist.edgecolor": _menu("histogram: edges", [["black", "black"], ["grey", "gray"], ["none", "none"]]),
     "hist.linewidth": _slider("histogram: edge width, pt", 0, 5, .25, True),
     "figure.facecolor": _menu("background", [["white", "white"], ["light grey", "#f4f4f4"], ["cream", "#fffbe6"]]),
@@ -66,7 +68,7 @@ CONTROLS = {
 SUBTABS = {
     "Main": ["profile.markersize", "lines.linewidth", "colors.palette", "legend.position", "legend.facet_fontsize", "xtick.labelsize", "grid.alpha"],
     "Title": ["auto_title", "auto_title.facet_fontsize"],
-    "Legend": ["legend.position", "legend.loc", "legend.facet_fontsize", "legend.title_fontsize", "legend.frameon"],
+    "Legend": ["legend.position", "legend.loc", "legend.facet_fontsize", "legend.title_fontsize", "legend.ncol", "legend.frameon"],
     "Axes": ["font.size", "axes.labelsize", "axes.titlesize", "xtick.labelsize", "ytick.labelsize", "page.min_fontsize"],
     "Grid lines": ["axes.grid", "grid.alpha", "grid.linestyle"],
     "Curves": ["colors.palette", "profile.markersize", "lines.linewidth", "markers.cycle", "profile.error_bars", "profile.capsize"],
@@ -93,7 +95,7 @@ def startStyle(style, legend, texts):
     for name in ("axes.labelsize", "axes.titlesize", "xtick.labelsize", "ytick.labelsize"):
         out[name] = fontPoints(out[name], base)
     out["auto_title"] = True                                           # its texts are given as title and selection
-    out["auto_title.facet_fontsize"] = next((t["fontsize"] for t in texts), out["axes.titlesize"])
+    out["auto_title.facet_fontsize"] = texts[0]["fontsize"]
     out["legend.position"] = {"shared": "above", "none": "none"}.get(legend["mode"], "inside")
     out["legend.loc"] = {"top_right": "upper right", "top_left": "upper left", "bottom_right": "lower right",
                          "bottom_left": "lower left"}.get(legend["location"], "upper right")
@@ -155,8 +157,10 @@ def controlsOf(figures):
             for v in values:
                 known = [o[1] for o in c["options"]]
                 v = list(v) if isinstance(v, tuple) else v
-                if v not in known:
-                    c["options"].insert(0, ["from Python" if isinstance(v, list) else str(v), v])
+                if v not in known:                      # its own name, so that two lists of two figures are told apart
+                    label = " ".join(str(x) for x in v[:7]) + (" ..." if len(v) > 7 else "") if isinstance(v, list) else str(v)
+                    taken = [o[0] for o in c["options"]]
+                    c["options"].insert(0, [label if label not in taken else f"{label} ({len(taken)})", v])
         else:
             low, high, step = c["range"]
             c["range"] = [min([low, *values]), max([high, *values]), step]
@@ -174,7 +178,7 @@ def checkStyles(content, names):
     return content
 
 
-def addStyleTab(widgetList, figures, tabs, controls, titles):
+def addStyleTab(widgetList, figures, tabs, controls, titles, labels=False):
     """The controls with the tab "Style" after the other tabs; `figures`: figureStyle of each grid, `tabs`: the tabs of the figures."""
     if not figures:
         raise ValueError("style_controls: no figure of this page has a style; the tab Style changes grids of facets and groups")
@@ -190,4 +194,6 @@ def addStyleTab(widgetList, figures, tabs, controls, titles):
     widgetList.tabs = list(widgetList.tabs) + [TabPanel(title=TAB_TITLE, child=Column(tab, sizing_mode="stretch_width"))]
     controls.append({"name": CONTROL, "kind": "style", "widgets": [tab], "popup": None, "toggle": None, "filter": None, "limits": None,
                      "integer": False, "start": {"value": "{}"}, "table": None, "column": None, "parameter": False})
+    if labels:
+        widgetList = addLabelsTab(widgetList, tab, controls)
     return widgetList

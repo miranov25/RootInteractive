@@ -87,6 +87,20 @@ Curves, Histogram and Layout. Nothing is calculated again.
 - **The same in Python:** the names of the settings are those of the option `style`; the mouse over a control shows the name. One difference: without a
   size of its own the title has in Python the size of `axes.titlesize`, and the heading of the legend that of its names; on the page each has its control.
 
-## 5. Save the state of such a page
+## 5. Change the texts on the page: the control tab Labels
+
+It comes with `style_controls=True` (without it: `label_controls=False`). Choose the figure, if the open tab has several, and write the new texts:
+title, second line, X and Y title, the heading of a plot, a name in the legend.
+
+- An empty text hides the text; `\n` begins a new line; **Reset** gives the texts of Python for the open tab.
+- A figure without a title can get one here.
+- The texts are saved in the snapshots as the control `labels`. **Apply to all tabs** of the tab Style never copies them.
+- Headings and names of the legend are saved with the text that Python gave them:
+  `{"my_figure": {"title": "New title", "headings": {"rate [0, 10)": "low rate"}}}`. If the page is made again with other bins, a saved text is
+  not written to another bin; the page says which texts it did not use.
+- **The same in Python:** the options `title`, `selection`, `xlabel`, `ylabel`, `group_labels`, `curve_labels`, `legend={"title": ...}` and
+  `facetGrid={"columnHeadings": [...]}` of the figure.
+
+## 6. Save the state of such a page
 
 See [READMEsnapshots](READMEsnapshots.md).

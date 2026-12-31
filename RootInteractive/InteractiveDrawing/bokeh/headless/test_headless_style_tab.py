@@ -146,7 +146,7 @@ def _differ(a, b):
 # a value for each setting that is neither dfdraw's nor RootInteractive's start
 OTHER = {
     "auto_title": False, "auto_title.facet_fontsize": 20, "legend.position": "inside", "legend.loc": "lower left", "legend.facet_fontsize": 13,
-    "legend.title_fontsize": 14, "legend.frameon": False, "font.size": 17, "axes.labelsize": 16, "axes.titlesize": 19, "xtick.labelsize": 15,
+    "legend.title_fontsize": 14, "legend.ncol": 2, "legend.frameon": False, "font.size": 17, "axes.labelsize": 16, "axes.titlesize": 19, "xtick.labelsize": 15,
     "ytick.labelsize": 16, "page.min_fontsize": 5, "axes.grid": False, "grid.alpha": .9, "grid.linestyle": "-", "colors.palette": "Dark2",
     "profile.markersize": 12, "lines.linewidth": 4, "markers.cycle": ["D", "v", "s", "^", "o"], "profile.error_bars": False,
     "profile.capsize": 9, "hist.histtype": "step", "hist.alpha": .9, "hist.edgecolor": "gray", "hist.linewidth": 3,
@@ -163,9 +163,9 @@ def _python_style(name, value):
 
 
 # two sets of values that show all settings at work: a hidden title or legend has no size to compare
-SETS = [{k: v for k, v in OTHER.items() if k not in ("auto_title", "legend.position", "legend.loc", "legend.frameon", "profile.error_bars", "axes.grid",
+SETS = [{k: v for k, v in OTHER.items() if k not in ("auto_title", "legend.position", "legend.loc", "legend.ncol", "legend.frameon", "profile.error_bars", "axes.grid",
                                                      "hist.histtype", "page.max_plot_height")},
-        {"legend.position": "inside", "legend.loc": "lower left", "legend.frameon": False, "legend.facet_fontsize": 7, "legend.title_fontsize": 9, "profile.error_bars": False,
+        {"legend.position": "inside", "legend.loc": "lower left", "legend.ncol": 2, "legend.frameon": False, "legend.facet_fontsize": 7, "legend.title_fontsize": 9, "profile.error_bars": False,
          "axes.grid": False, "hist.histtype": "step", "hist.linewidth": 2.5, "colors.palette": "viridis", "lines.linewidth": .75,
          "markers.cycle": ["o"], "page.min_fontsize": 12}]
 
@@ -202,8 +202,8 @@ def _back(p):
 def test_g1_each_setting_is_the_same_as_in_python(pages, kind):
     """One page has the figure once; the other one has a tab for each setting, given in Python."""
     p = pages(f"one {kind}", {"0": [_figure(kind, "a")]}, page_layout=WINDOW, snapshots=None)
-    used = [n for n in p.js("() => Y.tab.figures[0].used") if n not in ("auto_title", "page.max_plot_height")]
-    assert len(used) > 18
+    used = [n for n in p.js("() => Y.tab.figures[0].used.filter(n => Y.tab.look_up(n).used)") if n not in ("auto_title", "page.max_plot_height")]
+    assert len(used) > 15
     q = pages(f"settings {kind}", {str(i): [_figure(kind, f"b{i}", _python_style(n, OTHER[n]))] for i, n in enumerate(used)}, page_layout=WINDOW,
               snapshots=None)
     start, same = p.picture(), []
@@ -216,7 +216,7 @@ def test_g1_each_setting_is_the_same_as_in_python(pages, kind):
             same.append(name)
         _back(p)
         assert _differ(p.picture(), start) == 0, f"{name}: back to the old value is another picture"
-    assert set(same) <= {"legend.loc", "legend.frameon", "page.min_fontsize"}, "these work with a legend inside, and in small plots"
+    assert same in ([], ["page.min_fontsize"]), "every control that is not grey changes the picture; this one in small plots"
     assert p.errors == q.errors == []
 
 
@@ -375,6 +375,29 @@ def test_g3_different_values(demo):
     assert not _shown(demo, "colors.palette")["different"]
 
 
+def test_g3_a_setting_without_an_effect_now_is_grey(demo):
+    """Report of Claude20.RI, 2026-12-31: place, columns and frame of the legend act only while it is inside; a hidden legend has no font."""
+    place, fonts = ["legend.loc", "legend.ncol", "legend.frameon"], ["legend.facet_fontsize", "legend.title_fontsize"]
+    used = lambda names: [_shown(demo, n)["used"] for n in names]
+    assert used(place) == [False] * 3 and used(fonts) == [True] * 2
+    demo.choose("legend.loc", "lower left")
+    assert demo.state() == {}, "a grey control changes nothing"
+    demo.choose("legend.position", "inside")
+    assert used(place + fonts) == [True] * 5
+    demo.choose("legend.position", "none")
+    assert used(place + fonts) == [False] * 5
+    assert used(["auto_title", "auto_title.facet_fontsize"]) == [True] * 2
+    demo.choose("auto_title", False)
+    assert used(["auto_title", "auto_title.facet_fontsize"]) == [True, False]
+
+
+def test_g3_lists_of_markers_have_their_own_names(pages):
+    """Report of Claude20.RI, 2026-12-31: two figures with own markers gave two entries "from Python"."""
+    p = pages("markers", {"0": [_figure("profile", "a", {"markers.cycle": ["v", "D"]})], "1": [_figure("profile", "b", {"markers.cycle": ["s", "^"]})]})
+    names = [o[0] for o in p.js("() => Y.tab.controls['markers.cycle'].options")]
+    assert "v D" in names and "s ^" in names and len(set(names)) == len(names)
+
+
 def test_g3_settings_that_are_not_used_are_grey(demo):
     page = demo.page
     page.locator(".bk-tab", has_text="Style").first.click()
@@ -383,8 +406,8 @@ def test_g3_settings_that_are_not_used_are_grey(demo):
                                 (0, "Histogram", set(SUBTABS["Histogram"]))):
             demo.open(i)
             page.locator(".ri-bar button", has_text=subtab).click()
-            assert set(page.locator(".ri-control.ri-off").evaluate_all("x => x.map(e => e.dataset.name)")) == grey, (i, subtab)
-            assert page.locator(".ri-control input:enabled, .ri-control select:enabled").count() == len(SUBTABS[subtab]) - len(grey)
+            assert set(page.locator(".ri-style:not(.ri-labels) .ri-control.ri-off").evaluate_all("x => x.map(e => e.dataset.name)")) == grey, (i, subtab)
+            assert page.locator(".ri-style:not(.ri-labels) input:enabled, .ri-style:not(.ri-labels) select:enabled").count() == len(SUBTABS[subtab]) - len(grey)
     finally:
         page.locator(".ri-bar button", has_text="Main").click()
         page.locator(".bk-tab", has_text="Ranges").first.click()
@@ -524,7 +547,7 @@ def test_g6_a_slider_a_menu_and_the_keyboard(demo):
     assert demo.js("() => Y.figure('one').description.legends") == []
     page.locator(".ri-right button", has_text="Apply").click()
     assert set(demo.state()) == {"one", "left", "right", "hist"}
-    page.locator(".ri-right button", has_text="Reset").click()
+    page.locator('[data-key="Reset"]').click()
     assert set(demo.state()) == {"left", "right", "hist"}
     page.locator(".ri-bar button", has_text="Main").click()
     page.locator(".bk-tab", has_text="Ranges").first.click()
@@ -538,7 +561,7 @@ def test_g6_a_small_window(demo):
     try:
         for subtab in SUBTABS:
             page.locator(".ri-bar button", has_text=subtab).first.click()
-            boxes = page.locator(".ri-row .ri-control input, .ri-row .ri-control select, .ri-right button").evaluate_all(
+            boxes = page.locator(".ri-style:not(.ri-labels) input, .ri-style:not(.ri-labels) select, .ri-style:not(.ri-labels) .ri-right button").evaluate_all(
                 "x => x.map(e => { const b = e.getBoundingClientRect(); return [b.left, b.right, b.top, b.bottom] })")
             assert all(0 <= b[0] and b[1] <= 800 and b[3] <= 600 for b in boxes), (subtab, boxes)
             row = sorted(b[:2] for b in boxes[:-2])

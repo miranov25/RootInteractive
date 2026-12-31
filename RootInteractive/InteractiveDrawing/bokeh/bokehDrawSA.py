@@ -140,6 +140,8 @@ class bokehDrawSA(object):
         a ready style ("presentation"). A figure's own option style changes only the names it gives. All names:
         doc/RootInteractive_STYLE_SETTINGS.md.
         The page option style_controls=True, with page_layout="window": the control tab "Style", which changes the look on the page.
+        With it comes the control tab "Labels", which changes the texts: titles, plot headings, names of the legend; label_controls=False
+        leaves it out.
         The page option show_performance: the time of the last change and the memory of the data at the right end of the bar with the
         tabs of the controls; not given: as snapshots. See PagePerformance.py.
 
@@ -163,6 +165,13 @@ class bokehDrawSA(object):
             raise ValueError(f"style_controls must be True or False; got {styleControls!r}")
         if styleControls and options.get("page_layout") is None:
             raise ValueError("style_controls is used with page_layout='window': the page then gives the plots and texts their sizes")
+        # the option label_controls: the control tab "Labels", which changes the texts; left out: with the tab "Style"
+        labelControls = options.pop("label_controls", None)
+        if labelControls not in (None, True, False):
+            raise ValueError(f"label_controls must be True or False; got {labelControls!r}")
+        if labelControls and not styleControls:
+            raise ValueError("label_controls is used with style_controls=True")
+        labelControls = bool(styleControls) and labelControls is not False
         options["style_figures"] = styleFigures = []
         options["page_controls"] = pageControls = []          # filled by the page builder: every control with its name
         kwargs=options
@@ -212,7 +221,8 @@ class bokehDrawSA(object):
         performance = PagePerformance(page_states=pageStates)
         if styleControls:
             figureTabs = self.figure if isinstance(self.figure, Tabs) else None
-            widgetList = addStyleTab(widgetList, styleFigures, figureTabs, pageControls, [t.child for t in figureTabs.tabs] if figureTabs else None)
+            widgetList = addStyleTab(widgetList, styleFigures, figureTabs, pageControls, [t.child for t in figureTabs.tabs] if figureTabs else None,
+                                     labelControls)
         if snapshots is not None and snapshots.get("tab", True):
             widgetList = addSnapshotsTab(widgetList, pageStates, performance)
         if withPerformance:

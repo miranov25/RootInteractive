@@ -911,6 +911,23 @@ def _gridToolbar(figures):
     return Toolbar(tools=group_tools(tools), logo=logo) if tools else None
 
 
+def gridLabels(grid, d, figures, texts, legends, variables=None):
+    """PHASE_5_7, the control tab "Labels": the texts of a grid that the page can change, and the models that show them. A heading and
+    a name of the legend are known by the text that Python gave them, so that a saved text never reaches another bin. `variables`:
+    what to write before the headings of the columns and of the rows in the menu, where the grid writes the names at the axes."""
+    items, (across, down) = grid.children, variables or ("", "")
+    models = [[f.title, "heading", across + f.title.text] for f in figures if f.title.text.strip()]
+    models += [[m, "row", down + str(m.tags[1])] for m, *_ in items if m.tags[:1] == ["rowHeading"]]
+    headings = {t: t[len(across if what == "heading" else down):] for _, what, t in models}
+    models += [[m, m.tags[0], ""] for m, *_ in items if m.tags[:1] in (["xlabel"], ["ylabel"])]
+    models += [[axis, key, ""] for key, own, of in (("xlabel", "cellXTitle", "xaxis"), ("ylabel", "cellYTitle", "yaxis"))
+               if d.get(own) for f in figures for axis in getattr(f, of)]
+    return {"models": models, "headings": headings,
+            "title": texts[0]["text"], "selection": texts[1]["text"],
+            "xlabel": d.get("xTitle") or d.get("cellXTitle") or None, "ylabel": d.get("yTitle") or d.get("cellYTitle") or None,
+            "legend": {t: t for t in [str(g["title"]) for g in legends if g["title"]] + [e["label"] for g in legends for e in g["entries"]]}}
+
+
 def _yTitleWidth(d):
     """The width in px of the column of the common Y title."""
     return 30 if not d.get("look") else _lookRooms(d["look"], _plotOf(d))[1]["label"] + 1
@@ -1152,6 +1169,8 @@ def buildFacetGrid(description, widgetArray, widgetDict):
         if heading_width > 30 or look and row_headings:                       # beside the middle of the plot, not of the whole row
             for heading, (top, bottom) in zip(row_headings, borders):
                 heading.margin = (top, 0, bottom, 0)
+    for heading, text in zip(row_headings or [], d.get("rowHeadings") or []):
+        heading.tags = ["rowHeading", str(text)]
     n_cols, n_rows = len(cell_cols), len(cell_rows) if cell_rows else nrows
     children = []
     row0 = 0
@@ -1180,6 +1199,7 @@ def buildFacetGrid(description, widgetArray, widgetDict):
     if d.get("yTitle"):
         children.append((_facetText(d["yTitle"], vertical=True, size=f"var(--ri-ylabel, {text_px['label']:.4g}px)" if look else "11pt"),
                          row0, 0, n_rows, 1))
+        children[-1][0].tags = ["ylabel"]
     for i, r in enumerate(figures):
         if row_headings is not None:
             children.append((row_headings[i], row0 + row_of[i], 2 + n_cols if right_headings else 1, 1, 1))
@@ -1188,6 +1208,7 @@ def buildFacetGrid(description, widgetArray, widgetDict):
     last = row0 + n_rows
     if d.get("xTitle"):
         children.append((_facetText(d["xTitle"], size=f"var(--ri-xlabel, {text_px['label']:.4g}px)" if look else "11pt"), last, 2, 1, n_cols))
+        children[-1][0].tags = ["xlabel"]
         texts_height += 1.3 * text_px["label"] + 10 if look else 11 * line + 10
         last += 1
     if d.get("footer"):
@@ -1454,15 +1475,13 @@ def _gridTexts(entry, style, facets, groups, old):
             raise ValueError("facet_by / group_by: auto_title is used with title or selection")
     fonts = fonts or {}
     texts = []
-    for role, part in (("title", ""), ("selection", "sel_")):
-        if not title.get(role):
-            continue
+    for role, part in (("title", ""), ("selection", "sel_")):              # without a text, too: the page can write one (tab "Labels")
         if f"{part}fontsize" in fonts or not in_facets:
             normal = value(f"{part}fontsize", f"auto_title.{part}fontsize", fonts, "auto_title")
         else:
             normal = value("facet_fontsize", "auto_title.facet_fontsize", {}, "auto_title")
             normal = fontPoints(styleValue("axes.titlesize", NOT_GIVEN, style), styleValue("font.size", NOT_GIVEN, style)) if normal is None else normal
-        texts.append({"role": role, "text": title[role], "fontsize": normal,
+        texts.append({"role": role, "text": title.get(role) or "", "fontsize": normal,
                       **{k: value(f"{part}{k}", f"auto_title.{part}{k}", fonts, "auto_title")
                          for k in ("min_fontsize", "max_rows", "max_chars")}})
     given = entry.get("legend")
@@ -1520,7 +1539,7 @@ def _gridTexts(entry, style, facets, groups, old):
     for key, rows in (("max_rows_above", "legend.max_rows"), ("max_rows_inside", "legend.inside_max_rows")):
         out[key] = value("max_rows", rows, legend if (key == "max_rows_above") == (mode == "shared") else {}, "legend")
     out["max_rows"] = out["max_rows_above" if mode == "shared" else "max_rows_inside"]
-    return {"texts": texts, "legend": out}
+    return {"texts": [t for t in texts if t["text"]], "all_texts": texts, "legend": out}
 
 
 def _gridStructure(entry, facets, style=None):
@@ -3056,7 +3075,7 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
                 [str(t) for t in group_labels] + ([str(labels.get(w, w)) for w in series] if with_curves else [])
             ncol, nlines = _insideRows(len(texts), options_of)
             inside = {"legends": [m for f in figures.values() for m in f.legend], "above": legends,
-                      "rows": nlines, "ncol": ncol, "labels": texts,
+                      "rows": nlines, "ncol": ncol, "labels": texts, "least_ncol": _insideRows(len(texts), {**options_of, "min_ncol": 1})[0],
                       "title": None if options_of["title"] is NOT_GIVEN else options_of["title"],
                       "title_fontsize": options_of["title_fontsize"],
                       "fontsize": options_of["fontsize"], "max_height_fraction": options_of["max_height_fraction"],
@@ -3066,7 +3085,7 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
                     m.visible = False
             else:
                 legends = []
-        if structure["texts"] or legends or inside:
+        if structure["texts"] or legends or inside or styled:
             description = GridDescription(texts=structure["texts"], legends=legends, to_legend=options_of["gap"], marker_size=max(size, 1),
                                           min_plot_fraction=options_of["min_plot_fraction"], text="", disable_math=True,
                                           sizing_mode="stretch_width", margin=0, name=f"{name}/description")
@@ -3153,19 +3172,20 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
     if structure and inside and in_cells is not None:
         grid.inside = inside
     if styled:
-        start = startStyle(style, structure["legend"], structure["texts"])
+        start = startStyle(style, structure["legend"], structure["all_texts"])
         if histtype:
             start["hist.histtype"] = histtype                      # the parameter of the figure wins over the style
         own_size = marked and "size" in (variables[-1] if isinstance(variables[-1], dict) else {})
         used = {"page.max_plot_height", "figure.facecolor", "font.size", "axes.titlesize", "xtick.labelsize", "ytick.labelsize",
                 "page.min_fontsize", "axes.grid", "grid.alpha", "grid.linestyle"}
-        used |= {"auto_title", "auto_title.facet_fontsize"} if structure["texts"] else set()
+        used |= {"auto_title", "auto_title.facet_fontsize"}            # grey on the page while there is no title
         if not (grid_desc.get("xTitle") or grid_desc.get("yTitle")):
             used.discard("font.size")
         if grid_desc.get("cellXTitle") or grid_desc.get("cellYTitle"):
             used.add("axes.labelsize")
         if inside:
-            used |= {"legend.position", "legend.loc", "legend.facet_fontsize", "legend.title_fontsize", "legend.frameon"}
+            used |= {"legend.position", "legend.loc", "legend.facet_fontsize", "legend.title_fontsize", "legend.frameon"} | (
+                {"legend.ncol"} if options_of["ncol"] is None else set())
         used |= {"hist.histtype", "hist.alpha", "hist.edgecolor", "hist.linewidth"} if histtype else \
             {"profile.markersize"} if (marked or scatter) and not own_size and size_name is None else set()
         used |= {"lines.linewidth"} if marked or error_ends else set()
@@ -3180,7 +3200,9 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
             "name": name, "grid": grid, "start": start, "used": sorted(used), "parts": parts, "colors": choices, "pairs": n2 if two else None,
             "markers": markerChoices(start, group_markers, desc["n_groups"]) if by_group else None, "dashes": dashes(start),
             "patterns": [list(p) for p in MPL_DASH_PATTERNS.values()],
-            "facets": len(facet_axes), "counts": bool(counts), "description": description, "texts": structure["texts"],
+            "facets": len(facet_axes), "counts": bool(counts), "description": description, "texts": structure["all_texts"],
+            "labels": gridLabels(grid, grid_desc, figures.values(), structure["all_texts"], inside["above"] if inside else [],
+                                 (f"{facet_axes[1]['name']} ", f"{facet_axes[0]['name']} ") if names_at_axis else None),
             "legends": inside["above"] if inside else [], "inside": inside,
             "groups": len(group_entries) if use_entries else len(group_labels) if group_axes else 0})
     if structure and look_of["background"] not in (None, "white", "#ffffff"):
