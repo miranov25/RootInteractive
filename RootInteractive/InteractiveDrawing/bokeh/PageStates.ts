@@ -229,6 +229,11 @@ export class PageStates extends Model {
     return c.toggle != null ? ["off", "on"] : null
   }
 
+  // the tabs "Style" and "Labels" write their state a moment after the last move; before it is read, it has to be written
+  private _flush(): void {
+    for (const c of this.resolve()) c.models[0].write_now?.()
+  }
+
   // what the models hold now
   private _raw(c: Control): any {
     return c.spec.kind == "spinnerRange" ? c.models.map((m) => m.value) : copy(c.models[0][PageStates._attribute(c)])
@@ -311,6 +316,10 @@ export class PageStates extends Model {
       return PageStates._entries(c).includes(v) ? {raw: v, notes} : `no entry ${v} here`
     }
     if (type == "Toggle") return typeof v == "boolean" ? {raw: v, notes} : `${text(v)} is not true or false`
+    if (typeof m.check == "function") {                       // the tabs "Style" and "Labels" know what fits, setting by setting
+      const checked = m.check(v)
+      return {raw: checked.text, notes: checked.notes}
+    }
     return typeof v == "string" ? {raw: v, notes} : `${text(v)} is no text`
   }
 
@@ -415,6 +424,7 @@ export class PageStates extends Model {
       }
       plan.push({c, entry, to: this._fit(c, entry)})
     }
+    this._flush()
     // then change the page: the parameters first, because a column or a range may follow them
     const ordered = [...plan].sort((a, b) => Number(b.c.popup == null) - Number(a.c.popup == null))
     const before: Planned[] = ordered.map(({c}) => {
@@ -598,8 +608,11 @@ export class PageStates extends Model {
       return null
     }
     for (let i = this.snapshots.size + 1; name == ""; i++) if (!this.snapshots.has(`snapshot ${i}`)) name = `snapshot ${i}`
-    const now = this.capture(), old = this.snapshots.get(name)
-    this._put({name, time: this._now(old?.time, this._gone.get(name)), data: copy(this.data), ...now}, true)
+    this._flush()
+    const now = this.capture(), old = this.snapshots.get(name), saved = copy(now.controls)
+    // a style is saved with all its settings: the picture comes back, also when Python has another style meanwhile
+    for (const c of this.resolve()) if (typeof c.models[0].complete == "function") saved[c.spec.name].value = c.models[0].complete()
+    this._put({name, time: this._now(old?.time, this._gone.get(name)), data: copy(this.data), parameters: now.parameters, controls: saved}, true)
     this._gone.delete(name)
     this.chosen = name
     this._base = canonical(now.controls)

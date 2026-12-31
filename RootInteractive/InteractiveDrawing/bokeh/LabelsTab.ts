@@ -3,12 +3,18 @@
 import {Div, DivView} from "models/widgets/div"
 import {Signal0} from "core/signaling"
 import * as p from "core/properties"
-import {CSS, same, type Figure, type Labels, type StyleTab} from "./StyleTab"
+import {CSS, list, parse, same, type Checked, type Figure, type Labels, type StyleTab} from "./StyleTab"
 
 export type State = {[figure: string]: Labels}
 const LONGEST = 1000
-// a text field has one line: a new line of the text is written as \\n
-const to_field = (text: string) => text.replace(/\n/g, "\\n"), from_field = (text: string) => text.replace(/\\n/g, "\n")
+// a text field has one line: a new line of the text is shown as \u21b5. Not as \\n, because that is a part of formulas such as $\\nu$
+const NEW_LINE = "\u21b5"
+const to_field = (text: string) => text.split("\n").join(NEW_LINE), from_field = (text: string) => text.split(NEW_LINE).join("\n")
+
+// always in the same order, so that the same texts are the same state
+function ordered(x: any): any {
+  return x != null && typeof x == "object" ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, ordered(x[k])])) : x
+}
 
 export class LabelsTabView extends DivView {
   model: LabelsTab
@@ -44,12 +50,19 @@ export class LabelsTabView extends DivView {
     input.value = to_field(value ?? "")
     input.addEventListener("input", () => change(from_field(input.value)))
     input.addEventListener("change", () => this.model.finish())
+    input.addEventListener("keydown", (e) => {
+      if (e.key != "Enter" || e.isComposing) return
+      e.preventDefault()
+      if (input.value.length >= LONGEST) return
+      input.setRangeText(NEW_LINE, input.selectionStart ?? 0, input.selectionEnd ?? 0, "end")
+      change(from_field(input.value))
+    })
     return input
   }
 
-  private _menu(options: string[], at: string, change: (text: string) => void): HTMLSelectElement {
+  private _menu(options: string[], at: string, change: (text: string) => void, names: string[] = options): HTMLSelectElement {
     const select = document.createElement("select")
-    options.forEach((o) => select.append(new Option(o, o)))
+    options.forEach((o, i) => select.append(new Option(names[i], o)))
     select.disabled = options.length == 0
     if (options.length > 0) select.value = at
     select.addEventListener("change", () => change(select.value))
@@ -80,12 +93,15 @@ export class LabelsTabView extends DivView {
     }
     for (const [key, text] of Object.entries(model.texts as {[key: string]: string})) {
       const value = f == null ? null : model.text_of(f, key)
-      row.append(this._cell(key, text, `${key}; an empty text hides it; \\n begins a new line`, this._field(value, (t) => model.choose(f!, key, null, t)), value == null))
+      row.append(this._cell(key, text, `${key}; an empty text hides it; Enter begins a new line (${NEW_LINE})`, this._field(value, (t) => model.choose(f!, key, null, t)), value == null))
     }
     for (const [list, text] of Object.entries(model.lists as {[key: string]: string})) {
       const options: string[] = f == null ? [] : Object.keys((f.labels as any)[list])
       const at = options.includes(this._chosen[list]) ? this._chosen[list] : options[0]
-      const select = this._menu(options, at, (o) => { this._chosen[list] = o; this._draw() })
+      // the text of Python; where it does not say of which bin or curve it is, that comes after it
+      const from: {[key: string]: string} = f == null ? {} : (f.labels as any)[list], told = (o: string) => o.endsWith(from[o]) && from[o].trim() != "" ? o
+        : o.startsWith("heading of ") && options.filter((x) => x.startsWith("heading of ")).length == 1 ? from[o] : `${from[o]} (${o})`
+      const select = this._menu(options, at, (o) => { this._chosen[list] = o; this._draw() }, options.map(told))
       names.append(this._cell(`${list} from`, text, "which text; this is the one that Python gave", select, options.length == 0))
       names.append(this._cell(list, "new text", list, this._field(options.length == 0 ? null : model.list_text(f!, list, at), (t) => model.choose(f!, list, at, t)),
                               options.length == 0))
@@ -190,49 +206,54 @@ export class LabelsTab extends Div {
 
   write_now(): void {
     clearTimeout(this._timer)
-    // always in the same order, so that the same texts are the same state
-    const order = (x: any): any => x != null && typeof x == "object" ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, order(x[k])])) : x
-    const text = JSON.stringify(order(this._state))
+    const text = JSON.stringify(ordered(this._state))
     if (text == this.value) return
+    this._checked = null
     this._written = text
-    this.value = text
+    // no_change: the tab is not drawn again, so the field or slider that the user holds stays (Bokeh draws a Div after every change)
+    this.setv({value: text}, {no_change: true})
   }
 
-  // a saved state, a step of the log, or a text set by a program: a wrong one changes nothing
+  // reads a state and changes nothing. What does not fit is as in Python and is named
+  check(content: any): Checked {
+    const text = (x: any) => typeof x == "string" && [...x].length <= LONGEST, why = (x: any) => typeof x == "string" ? `is longer than ${LONGEST} letters` : "is no text"
+    const {given, notes} = parse(content, "figures with their texts"), figures = this._style.figures as Figure[], out: State = {}, unknown: string[] = []
+    for (const [name, labels] of Object.entries(given)) {
+      const f = figures.find((x) => x.name == name), own: any = {}
+      if (f == null) { unknown.push(name); continue }
+      for (const [key, value] of Object.entries(labels)) {
+        const start = (f.labels as any)[key]
+        if (Object.keys(this.lists).includes(key)) {
+          if (value == null || typeof value != "object" || Array.isArray(value)) { notes.push(`${name}: ${key} is no list of texts; as in Python`); continue }
+          for (const [from, to] of Object.entries(value)) {
+            if (!Object.keys(start).includes(from)) unknown.push(`${name}, ${from}`)
+            else if (!text(to)) notes.push(`${name}: ${from} ${why(to)}; as in Python`)
+            else if (to !== start[from]) own[key] = {...own[key], [from]: to}
+          }
+        } else if (!Object.keys(this.texts).includes(key)) notes.push(`${name}: there is no text ${key}`)
+        else if (!text(value)) notes.push(`${name}: ${key} ${why(value)}; as in Python`)
+        else if (start == null) unknown.push(`${name}, ${key}`)
+        else if (value !== start) own[key] = value
+      }
+      if (Object.keys(own).length > 0) out[name] = own
+    }
+    if (unknown.length > 0) notes.push(`not on this page: ${list(unknown)}`)
+    this._checked = {text: JSON.stringify(ordered(out)), notes}
+    return this._checked
+  }
+  private _checked: Checked | null = null
+
+  // a saved state, a step of the log, or a text set by a program
   private _restore(): void {
     if (this.value == this._written) return
     clearTimeout(this._timer)
-    this._written = this.value
-    const plain = (x: any) => x != null && typeof x == "object" && !Array.isArray(x), text = (x: any) => typeof x == "string" && x.length <= LONGEST
-    const problems: string[] = [], unknown: string[] = [], figures = this._style.figures as Figure[], next: State = {}
-    let given: any
-    try { given = JSON.parse(this.value) } catch { problems.push("it is no JSON text") }
-    if (problems.length == 0 && (!plain(given) || !Object.values(given).every(plain))) problems.push("it is no list of figures with their texts")
-    if (problems.length == 0) {
-      for (const [name, labels] of Object.entries(given as {[name: string]: any})) {
-        const f = figures.find((x) => x.name == name), own: any = {}
-        if (f == null) { unknown.push(name); continue }
-        for (const [key, value] of Object.entries(labels)) {
-          if (Object.keys(this.lists).includes(key)) {
-            if (!plain(value) || !Object.values(value as any).every(text)) { problems.push(`${name}: ${key} is no list of texts`); continue }
-            for (const [from, to] of Object.entries(value as any)) {
-              if (!Object.keys((f.labels as any)[key]).includes(from)) unknown.push(`${name}: ${from}`)
-              else if (to !== (f.labels as any)[key][from]) own[key] = {...own[key], [from]: to}
-            }
-          } else if (!Object.keys(this.texts).includes(key)) problems.push(`${name}: there is no text ${key}`)
-          else if (!text(value)) problems.push(`${name}: ${key} is no text`)
-          else if ((f.labels as any)[key] == null) unknown.push(`${name}: ${key}`)
-          else if (value !== (f.labels as any)[key]) own[key] = value
-        }
-        next[name] = own
-      }
-    }
-    if (problems.length > 0) this.message = `the saved labels are not used, nothing was changed: ${problems.slice(0, 3).join("; ")}`
-    else {
-      for (const f of figures) if (!same(this._state[f.name] ?? {}, next[f.name] ?? {})) this._put(f, next[f.name] ?? {})
-      this.message = unknown.length == 0 ? "" : `not on this page, their saved texts are not used: ${unknown.slice(0, 5).join(", ")}${unknown.length > 5 ? ", ..." : ""}`
-    }
+    const {text, notes} = this._checked?.text === this.value ? this._checked : this.check(this.value), next = JSON.parse(text) as State
+    this._checked = null
+    this._written = text
+    for (const f of this._style.figures as Figure[]) if (!same(this._state[f.name] ?? {}, next[f.name] ?? {})) this._put(f, next[f.name] ?? {})
+    this.message = notes.length == 0 ? "" : `of the saved labels: ${list(notes)}`
     if (this.message != "") console.warn(`RootInteractive labels: ${this.message}`)
+    if (this.value != text) this.value = text                       // what is saved next is what the page shows
     this.shown.emit()
   }
 

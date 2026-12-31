@@ -911,21 +911,36 @@ def _gridToolbar(figures):
     return Toolbar(tools=group_tools(tools), logo=logo) if tools else None
 
 
-def gridLabels(grid, d, figures, texts, legends, variables=None):
-    """PHASE_5_7, the control tab "Labels": the texts of a grid that the page can change, and the models that show them. A heading and
-    a name of the legend are known by the text that Python gave them, so that a saved text never reaches another bin. `variables`:
-    what to write before the headings of the columns and of the rows in the menu, where the grid writes the names at the axes."""
-    items, (across, down) = grid.children, variables or ("", "")
-    models = [[f.title, "heading", across + f.title.text] for f in figures if f.title.text.strip()]
-    models += [[m, "row", down + str(m.tags[1])] for m, *_ in items if m.tags[:1] == ["rowHeading"]]
-    headings = {t: t[len(across if what == "heading" else down):] for _, what, t in models}
+def gridLabels(grid, d, figures, texts, legends, keys):
+    """PHASE_5_7, the control tab "Labels": the texts of a grid that the page can change, and the models that show them. A heading is known
+    by its bin, a name of the legend by its bin or curve, not by its text: two bins with one text are told apart, and a saved text never
+    reaches another bin. `figures`: {(row, column): figure}; `keys`: {"columns", "rows": the names of the bins, "legends": [(what the
+    legend is of, the names of its entries)]}."""
+    items, columns, rows = grid.children, keys["columns"], keys["rows"]
+
+    def unique(names):
+        """Names that are not known by a bin can be equal: the later ones get a number."""
+        return [n if names[:i].count(n) == 0 else f"{n} ({names[:i].count(n) + 1})" for i, n in enumerate(names)]
+    titled = [(r, c, f) for (r, c), f in figures.items() if f.title.text.strip()]
+    alone = d.get("columnHeadings") is None and bool(rows)                # a heading for each plot of a grid of two variables
+    of_plot = unique([(f"{columns[c]}, {rows[r]}" if alone else columns[c]) if columns else f.title.text for r, c, f in titled])
+    models = [[f.title, "heading", key] for key, (r, c, f) in zip(of_plot, titled)]
+    of_row = [m for m, *_ in items if m.tags[:1] == ["rowHeading"]]
+    models += [[m, "row", rows[i] if rows else str(m.tags[1])] for i, m in enumerate(of_row)]
+    headings = {key: str(m.tags[1]) if what == "row" else m.text for m, what, key in models}
     models += [[m, m.tags[0], ""] for m, *_ in items if m.tags[:1] in (["xlabel"], ["ylabel"])]
     models += [[axis, key, ""] for key, own, of in (("xlabel", "cellXTitle", "xaxis"), ("ylabel", "cellYTitle", "yaxis"))
-               if d.get(own) for f in figures for axis in getattr(f, of)]
+               if d.get(own) for f in figures.values() for axis in getattr(f, of)]
+    legend_keys = [[f"heading of {of}", unique(names)] for (of, names), _ in zip(keys["legends"], legends)]    # groups, then curves
+    legend = {}
+    for g, (heading, names) in zip(legends, legend_keys):
+        if g["title"]:
+            legend[heading] = str(g["title"])
+        legend.update({key: e["label"] for key, e in zip(names, g["entries"])})
     return {"models": models, "headings": headings,
             "title": texts[0]["text"], "selection": texts[1]["text"],
             "xlabel": d.get("xTitle") or d.get("cellXTitle") or None, "ylabel": d.get("yTitle") or d.get("cellYTitle") or None,
-            "legend": {t: t for t in [str(g["title"]) for g in legends if g["title"]] + [e["label"] for g in legends for e in g["entries"]]}}
+            "legend": legend, "legend_keys": legend_keys}
 
 
 def _yTitleWidth(d):
@@ -3194,15 +3209,23 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
         by_group = marked and not (look and look["markers"]) and not two and desc["markers"] is None
         used |= {"markers.cycle"} if by_group else set()
         whites = look["white"] if look else [0] * len(series)
-        choices = colorChoices(start, two["colors"] if two else palette, len(two["colors"]) if two else desc["n_groups"], many, whites,
-                               look["colors"] if look else None)
+        # what the texts of the grid stand for, whatever they are: bins of the facets, bins of the groups, curves
+        bin_of = lambda axis, b: f"{axis['name']} {_intervalLabel(axis['texts'], b)}"
+        keys = {"columns": [bin_of(facet_axes[-1], b) for b in range(ncols)] if facet_axes else [],
+                "rows": [bin_of(facet_axes[0], b) for b in range(nrows)] if len(facet_axes) == 2 else [],
+                "legends": ([(a["name"], [bin_of(a, b) for b in range(a["nbins"])]) for a in group_axes] if two else
+                            [(", ".join(a["name"] for a in group_axes), [", ".join(bin_of(a, b) for a, b in zip(group_axes, gb)) for gb in group_bins])]
+                            if group_axes else []) + [("the curves", [str(w) for w in series])]}
+        own_colors, n_colors = (two["colors"], len(two["colors"])) if two else (palette, desc["n_groups"])
         options["style_figures"].append({
-            "name": name, "grid": grid, "start": start, "used": sorted(used), "parts": parts, "colors": choices, "pairs": n2 if two else None,
-            "markers": markerChoices(start, group_markers, desc["n_groups"]) if by_group else None, "dashes": dashes(start),
+            "name": name, "grid": grid, "start": start, "used": sorted(used), "parts": parts, "pairs": n2 if two else None,
+            # called with the menus of the page, when all its figures are known (addStyleTab)
+            "colors": lambda options: colorChoices(options, start, own_colors, n_colors, many, whites, look["colors"] if look else None),
+            "markers": (lambda options: markerChoices(options, start, group_markers, desc["n_groups"])) if by_group else None,
+            "dashes": lambda options: dashes(options, start),
             "patterns": [list(p) for p in MPL_DASH_PATTERNS.values()],
             "facets": len(facet_axes), "counts": bool(counts), "description": description, "texts": structure["all_texts"],
-            "labels": gridLabels(grid, grid_desc, figures.values(), structure["all_texts"], inside["above"] if inside else [],
-                                 (f"{facet_axes[1]['name']} ", f"{facet_axes[0]['name']} ") if names_at_axis else None),
+            "labels": gridLabels(grid, grid_desc, figures, structure["all_texts"], inside["above"] if inside else [], keys),
             "legends": inside["above"] if inside else [], "inside": inside,
             "groups": len(group_entries) if use_entries else len(group_labels) if group_axes else 0})
     if structure and look_of["background"] not in (None, "white", "#ffffff"):

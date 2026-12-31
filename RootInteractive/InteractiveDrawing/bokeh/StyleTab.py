@@ -2,8 +2,10 @@
 
 In plain words. The page option style_controls=True adds the tab "Style" to the controls. It changes the look of the figures of the open
 tab: every figure has its own style, beginning with the one from Python. No histogram is calculated again. The state of the tab is one
-control named "styles": it is saved in the snapshots and written into the log as every other control. It holds only what differs from
-Python: {"name of the figure": {"profile.markersize": 13}}.
+control named "styles". On the page and in the log it holds only what differs from Python: {"name of the figure":
+{"profile.markersize": 13}}. A snapshot saves all settings of all figures (the Architect's decision, proposal v0.3, chapter 2): it brings
+the saved picture back, also when the style in Python is another one meanwhile. What a state does not have is as in Python.
+- A saved style belongs to a figure by its name. So two figures with one name are refused.
 - CONTROLS: the settings, their subtabs and their widgets; the names are dfdraw's or RootInteractive's own (styleSettings.py).
 - figureStyle: what the page has to know of one grid to draw it again with another style. Everything that needs a rule (colours of a
   palette for so many groups, shades, markers) is calculated here once for each choice, so that the browser only looks it up."""
@@ -14,7 +16,7 @@ from bokeh.models import Column, Div, TabPanel
 
 from RootInteractive.InteractiveDrawing.bokeh.LabelsTab import addLabelsTab
 from RootInteractive.InteractiveDrawing.bokeh.PageStates import controlTabs
-from RootInteractive.InteractiveDrawing.bokeh.styleSettings import checkValue, mixWithWhite
+from RootInteractive.InteractiveDrawing.bokeh.styleSettings import SETTINGS, checkValue, limitsOf, mixWithWhite
 from RootInteractive.InteractiveDrawing.bokeh.styleTable import (NOT_GIVEN, bokehMarker, fontPoints, groupColors, lineDash, paletteColors,
                                                                   styleValue)
 
@@ -104,19 +106,20 @@ def startStyle(style, legend, texts):
     return out
 
 
-def _option(name, value):
+def _option(name, value, options=None):
     """The menu of a setting with Python's value, if that is not among its options."""
-    options = CONTROLS[name]["options"]
+    options = CONTROLS[name]["options"] if options is None else options
     known = [list(o[1]) if isinstance(o[1], (list, tuple)) else o[1] for o in options]
     value = list(value) if isinstance(value, tuple) else value
     return options if value in known else [["from Python" if isinstance(value, list) else str(value), value], *options]
 
 
-def colorChoices(start, given, n_groups, many, whites, curve_colors):
-    """For each palette the colour of each group and curve [group][curve], and the one of each legend entry: groups, then curves."""
+def colorChoices(options, start, given, n_groups, many, whites, curve_colors):
+    """For each palette of the menu the colour of each group and curve [group][curve], and the one of each legend entry: groups, then
+    curves."""
     out = {}
-    for label, palette in _option("colors.palette", start["colors.palette"]):
-        own = label == "from Python" or palette == start["colors.palette"]
+    for label, palette in _option("colors.palette", start["colors.palette"], options):
+        own = _same(palette, start["colors.palette"])
         groups = given if own else [c for c in groupColors(palette, n_groups, many)]
         twenty = n_groups > 10 and groups == paletteColors("tab20")
         curves = None if curve_colors is None else curve_colors if own else paletteColors(palette, len(curve_colors))
@@ -129,10 +132,10 @@ def colorChoices(start, given, n_groups, many, whites, curve_colors):
     return out
 
 
-def markerChoices(start, given, n_groups):
-    """For each list of markers the marker of each group: [name of Bokeh, angle]."""
+def markerChoices(options, start, given, n_groups):
+    """For each list of markers of the menu the marker of each group: [name of Bokeh, angle]."""
     out = {}
-    for label, cycle in _option("markers.cycle", start["markers.cycle"]):
+    for label, cycle in _option("markers.cycle", start["markers.cycle"], options):
         own = _same(cycle, start["markers.cycle"])
         markers = given if own else [bokehMarker(m) for m in cycle]
         out[label] = {"value": list(cycle), "groups": [list(markers[k % len(markers)]) for k in range(n_groups)]}
@@ -143,8 +146,8 @@ def _same(a, b):
     return list(a) == list(b)
 
 
-def dashes(start):
-    return {str(v): lineDash(v, .8) for _, v in _option("grid.linestyle", start["grid.linestyle"]) if v in ("-", "--", "-.", ":", "solid", "dashed",
+def dashes(options, start):
+    return {str(v): lineDash(v, .8) for _, v in _option("grid.linestyle", start["grid.linestyle"], options) if v in ("-", "--", "-.", ":", "solid", "dashed",
                                                                                                               "dashdot", "dotted")}
 
 
@@ -164,6 +167,7 @@ def controlsOf(figures):
         else:
             low, high, step = c["range"]
             c["range"] = [min([low, *values]), max([high, *values]), step]
+            c["limits"], c["allowed"] = limitsOf(name), SETTINGS[name]["allowed"].split(" or a size name")[0]        # as in Python
     return out
 
 
@@ -182,13 +186,18 @@ def addStyleTab(widgetList, figures, tabs, controls, titles, labels=False):
     """The controls with the tab "Style" after the other tabs; `figures`: figureStyle of each grid, `tabs`: the tabs of the figures."""
     if not figures:
         raise ValueError("style_controls: no figure of this page has a style; the tab Style changes grids of facets and groups")
-    seen = {}
-    for f in figures:                                                  # a fixed name for each figure: two grids of one source get numbers
-        seen[f["name"]] = seen.get(f["name"], 0) + 1
-        if seen[f["name"]] > 1:
-            f["name"] = f"{f['name']} ({seen[f['name']]})"
+    names = [f["name"] for f in figures]
+    twice = [n for n in dict.fromkeys(names) if names.count(n) > 1]
+    if twice:                                                          # a number would follow the order of the figures: another figure tomorrow
+        raise ValueError(f"style_controls: {names.count(twice[0])} figures have the name {twice[0]!r}. Give each figure its own name, "
+                         "{'name': 'my_figure'} in its options: a saved style and a saved title belong to the figure with this name")
+    menus = controlsOf(figures)
+    for f in figures:
+        # every figure can be drawn with every choice of the menus, also with the own palette or markers of another figure
+        for key, setting in (("colors", "colors.palette"), ("markers", "markers.cycle"), ("dashes", "grid.linestyle")):
+            f[key] = f[key](menus[setting]["options"]) if f[key] is not None else None
         f["tab"] = next((i for i, t in enumerate(titles) if f["grid"] in t.references()), 0) if titles else 0
-    tab = StyleTab(figures=figures, controls=controlsOf(figures), subtabs=SUBTABS, tabs=tabs, sizing_mode="stretch_width", name="ri_style")
+    tab = StyleTab(figures=figures, controls=menus, subtabs=SUBTABS, tabs=tabs, sizing_mode="stretch_width", name="ri_style")
     widgetList = controlTabs(widgetList)
     widgetList.renderers = list(widgetList.renderers) + [[]]
     widgetList.tabs = list(widgetList.tabs) + [TabPanel(title=TAB_TITLE, child=Column(tab, sizing_mode="stretch_width"))]

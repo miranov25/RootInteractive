@@ -30,110 +30,113 @@ bokehDrawSA.fromArray(df, None, figures, widgets, layout=layout, histogramArray=
 
 ## 2. The settings
 
+**Of:** a setting of a *figure* can be given for one figure; in the style of the page it is for all figures. A setting of the *page* is given in the style of
+the page only. On the page, the tab **Style** changes the largest plot height for each tab of figures.
+
 ### Used: changes the grid of facets and groups (71)
 
-| Name | Default | Allowed values | Meaning |
-|---|---|---|---|
-| `figure.facecolor` | `'white'` | a colour | background |
-| `font.size` | `12` | a number > 0 | font of texts without an own setting; the common names of the axes have 1.2 of it, as in dfdraw |
-| `axes.titlesize` | `14` | a number > 0 (points) or a size name such as 'large' | font of the titles and of the headings of the plots |
-| `axes.labelsize` | `12` | a number > 0 (points) or a size name such as 'large' | font of the names of the axes of a single plot |
-| `xtick.labelsize` | `10` | a number > 0 (points) or a size name such as 'large' | font of the numbers at the X axis |
-| `ytick.labelsize` | `10` | a number > 0 (points) or a size name such as 'large' | font of the numbers at the Y axis |
-| `legend.fontsize` | `10` | a number > 0 (points) or a size name such as 'large' | legend: normal font in a single plot |
-| `axes.grid` | `True` | True or False | grid lines |
-| `grid.alpha` | `0.3` | a number from 0 to 1 | grid lines: opacity (0 is not visible) |
-| `grid.linestyle` | `'--'` | one of '-', '--', '-.', ':', 'solid', 'dashed', 'dashdot', 'dotted', 'none', 'None', '', ' ' | grid lines: line style |
-| `hist.alpha` | `0.7` | a number from 0 to 1 | histogram: opacity (0 is not visible) |
-| `hist.histtype` | `'stepfilled'` | one of 'stepfilled', 'step', 'bar' | histogram: kind |
-| `hist.edgecolor` | `'black'` | a colour | histogram: colour of the edges |
-| `hist.linewidth` | `1.0` | a number >= 0 | histogram: width of the edges |
-| `hist.error_capsize` | `2` | a number >= 0 | histogram: caps of the error bars |
-| `hist.error_elinewidth` | `1.0` | a number >= 0 | histogram: width of the error bars |
-| `profile.marker` | `'o'` | a marker code (o s ^ v < > D h P X p) or a marker name of Bokeh | profile without groups: marker |
-| `profile.markersize` | `6` | a number >= 0 | profile: size of the markers |
-| `profile.capsize` | `3` | a number >= 0 | profile: caps of the error bars |
-| `auto_title.fontsize` | `10` | a number >= 1 (points) | title: normal font in a single plot |
-| `auto_title.min_fontsize` | `6` | a number >= 1 (points) | title: smallest font |
-| `auto_title.max_rows` | `2` | a whole number >= 1 or None | title: largest number of lines |
-| `auto_title.max_chars` | `300` | a whole number >= 20 or None | title: longest text |
-| `auto_title.sel_fontsize` | `8` | a number >= 1 (points) | selection: normal font in a single plot |
-| `auto_title.sel_min_fontsize` | `6` | a number >= 1 (points) | selection: smallest font |
-| `auto_title.sel_max_rows` | `2` | a whole number >= 1 or None | selection: largest number of lines |
-| `auto_title.sel_max_chars` | `300` | a whole number >= 20 or None | selection: longest text |
-| `auto_title.facet_fontsize` | `None` | a number >= 1 (points) or None | title and selection over facets: normal font; None: as axes.titlesize |
-| `facet.label_format` | `'auto'` | 'auto', None or a format such as '.1f' | numbers in the headings of the plots |
-| `facet.names` | `'axis'` | one of 'axis', 'heading' | place of the names of two facet variables |
-| `facet.row_position` | `'right'` | one of 'right', 'left' | place of the names of the rows |
-| `facet.row_orientation` | `'vertical'` | one of 'vertical', 'horizontal' | direction of the names of the rows |
-| `facet.sharex` | `True` | one of True, False, 'all', 'none', 'row', 'col' | common X range of the plots |
-| `facet.sharey` | `True` | one of True, False, 'all', 'none', 'row', 'col' | common Y range of the plots |
-| `facet.shared_xlabel` | `True` | True, False or a text | one name of the X axis for the grid |
-| `facet.shared_ylabel` | `True` | True, False or a text | one name of the Y axis for the grid |
-| `text_fit.min_fontsize` | `7.0` | a number > 0 | headings and names of the axes that are too long: smallest font |
-| `colors.palette` | `'tab10'` | the name of a palette, such as 'tab10' or 'Dark2', or a list of colours | colours of the curves |
-| `colors.shades` | `True` | True or False | shades of the group's colour for several selections or weights |
-| `colors.shades_max` | `4` | a whole number >= 2 | shades: with more curves there are none |
-| `colors.shades_lightest` | `0.5` | a number from 0 to 0.8 | shades: part of white in the lightest one |
-| `markers.cycle` | `['o', 's', '^', 'D', 'P', 'X', 'v', '<', '>', 'h']` | a non-empty list of marker codes | markers of the groups |
-| `legend.loc` | `'best'` | a place such as 'upper right', a number from 0 to 10, or a pair of numbers | legend inside a plot: place |
-| `legend.ncol` | `1` | a whole number >= 1 | legend inside a plot: smallest number of columns |
-| `legend.frameon` | `True` | True or False | legend inside a plot: frame |
-| `legend.figure_title_gap_pt` | `6.0` | a number >= 0 | gap between title and legend |
-| `legend.position` | `'above'` | one of 'above', 'inside' | legend: above the plots or inside them; the option legend of the figure wins |
-| `legend.facet_fontsize` | `9` | a number >= 1 (points) | legend: normal font with facets |
-| `legend.title_fontsize` | `None` | a number >= 1 (points) or None | legend: font of the heading; None: as the entries |
-| `legend.min_fontsize` | `6` | a number >= 1 (points) | legend: smallest font |
-| `legend.max_rows` | `3` | a whole number >= 1 or None | legend above: largest number of rows |
-| `legend.inside_max_rows` | `10` | a whole number >= 1 or None | legend inside a plot: largest number of rows |
-| `legend.max_height_fraction` | `0.5` | a number above 0, up to 1 or None | legend inside a plot: largest part of its height |
-| `legend.min_plot_fraction` | `0.55` | a number from 0 to 0.9 | smallest part of the plots in the height of the grid; 0: off |
-| `channels.cycles.linestyle` | `['-', '--', '-.', ':']` | a non-empty list of line styles | line styles of several curves |
-| `channels.cycles.marker` | `['o', 's', '^', 'D', 'v', '<', '>', 'p']` | a non-empty list of marker codes | markers of several curves |
-| `channels.default.vector` | `None` | one of None, 'color', 'marker', 'linestyle', 'marker+linestyle' | what tells several Y apart |
-| `lines.linewidth` | `1.5` | a number >= 0 | width of the lines and error bars of a profile |
-| `profile.error_bars` (own name of RootInteractive) | `True` | True or False | error bars of a profile: shown or hidden |
-| `facet.subplot_spacing` (own name of RootInteractive) | `None` | None or [between columns, between rows], two numbers >= 0 | space between the plots, as parts of a plot; None: only the room that the texts need |
-| `facet.figure_margins` (own name of RootInteractive) | `None` | None or [left, right, top, bottom], numbers from 0 to 1 with left < right and bottom < top | place of the plots, as parts of the grid; None: only the room that the texts need |
-| `page.scroll` (own name of RootInteractive) | `'auto'` | one of 'auto', 'never' | page_layout: whether a tab of figures scrolls as the last resort |
-| `page.min_plot_height` (own name of RootInteractive) | `40` | a number >= 10 (px) | page_layout: smallest height of a plot |
-| `page.max_plot_height` (own name of RootInteractive) | `333` | a number >= 10 (px) | page_layout: largest height of a plot |
-| `page.min_fontsize` (own name of RootInteractive) | `8` | a number >= 1 | smallest font of numbers, headings and names of the axes in plots lower than 200 px |
-| `page.max_cells` (own name of RootInteractive) | `100` | a whole number >= 1 | largest number of plots in one grid |
-| `page.max_lines` (own name of RootInteractive) | `None` | a whole number >= 1 or None | largest number of curves in one grid, over all its plots; None: no limit |
-| `page.many_groups` (own name of RootInteractive) | `None` | one of None, 'tab20', 'repeat' | more than 10 groups with tab10: 20 colours, or 10 colours repeated; None: 20 colours in the grids of today's kind |
-| `page.no_data.text` (own name of RootInteractive) | `'(no data)'` | a text | text in an empty plot |
-| `page.no_data.fontsize` (own name of RootInteractive) | `11` | a number > 0 | text in an empty plot: font |
-| `page.no_data.color` (own name of RootInteractive) | `'gray'` | a colour | text in an empty plot: colour |
+| Name | Of | Default | Allowed values | Meaning |
+|---|---|---|---|---|
+| `figure.facecolor` | figure | `'white'` | a colour | background |
+| `font.size` | figure | `12` | a number > 0 | font of texts without an own setting; the common names of the axes have 1.2 of it, as in dfdraw |
+| `axes.titlesize` | figure | `14` | a number > 0 (points) or a size name such as 'large' | font of the titles and of the headings of the plots |
+| `axes.labelsize` | figure | `12` | a number > 0 (points) or a size name such as 'large' | font of the names of the axes of a single plot |
+| `xtick.labelsize` | figure | `10` | a number > 0 (points) or a size name such as 'large' | font of the numbers at the X axis |
+| `ytick.labelsize` | figure | `10` | a number > 0 (points) or a size name such as 'large' | font of the numbers at the Y axis |
+| `legend.fontsize` | figure | `10` | a number > 0 (points) or a size name such as 'large' | legend: normal font in a single plot |
+| `axes.grid` | figure | `True` | True or False | grid lines |
+| `grid.alpha` | figure | `0.3` | a number from 0 to 1 | grid lines: opacity (0 is not visible) |
+| `grid.linestyle` | figure | `'--'` | one of '-', '--', '-.', ':', 'solid', 'dashed', 'dashdot', 'dotted', 'none', 'None', '', ' ' | grid lines: line style |
+| `hist.alpha` | figure | `0.7` | a number from 0 to 1 | histogram: opacity (0 is not visible) |
+| `hist.histtype` | figure | `'stepfilled'` | one of 'stepfilled', 'step', 'bar' | histogram: kind |
+| `hist.edgecolor` | figure | `'black'` | a colour | histogram: colour of the edges |
+| `hist.linewidth` | figure | `1.0` | a number >= 0 | histogram: width of the edges |
+| `hist.error_capsize` | figure | `2` | a number >= 0 | histogram: caps of the error bars |
+| `hist.error_elinewidth` | figure | `1.0` | a number >= 0 | histogram: width of the error bars |
+| `profile.marker` | figure | `'o'` | a marker code (o s ^ v < > D h P X p) or a marker name of Bokeh | profile without groups: marker |
+| `profile.markersize` | figure | `6` | a number >= 0 | profile: size of the markers |
+| `profile.capsize` | figure | `3` | a number >= 0 | profile: caps of the error bars |
+| `auto_title.fontsize` | figure | `10` | a number >= 1 (points) | title: normal font in a single plot |
+| `auto_title.min_fontsize` | figure | `6` | a number >= 1 (points) | title: smallest font |
+| `auto_title.max_rows` | figure | `2` | a whole number >= 1 or None | title: largest number of lines |
+| `auto_title.max_chars` | figure | `300` | a whole number >= 20 or None | title: longest text |
+| `auto_title.sel_fontsize` | figure | `8` | a number >= 1 (points) | selection: normal font in a single plot |
+| `auto_title.sel_min_fontsize` | figure | `6` | a number >= 1 (points) | selection: smallest font |
+| `auto_title.sel_max_rows` | figure | `2` | a whole number >= 1 or None | selection: largest number of lines |
+| `auto_title.sel_max_chars` | figure | `300` | a whole number >= 20 or None | selection: longest text |
+| `auto_title.facet_fontsize` | figure | `None` | a number >= 1 (points) or None | title and selection over facets: normal font; None: as axes.titlesize |
+| `facet.label_format` | figure | `'auto'` | 'auto', None or a format such as '.1f' | numbers in the headings of the plots |
+| `facet.names` | figure | `'axis'` | one of 'axis', 'heading' | place of the names of two facet variables |
+| `facet.row_position` | figure | `'right'` | one of 'right', 'left' | place of the names of the rows |
+| `facet.row_orientation` | figure | `'vertical'` | one of 'vertical', 'horizontal' | direction of the names of the rows |
+| `facet.sharex` | figure | `True` | one of True, False, 'all', 'none', 'row', 'col' | common X range of the plots |
+| `facet.sharey` | figure | `True` | one of True, False, 'all', 'none', 'row', 'col' | common Y range of the plots |
+| `facet.shared_xlabel` | figure | `True` | True, False or a text | one name of the X axis for the grid |
+| `facet.shared_ylabel` | figure | `True` | True, False or a text | one name of the Y axis for the grid |
+| `text_fit.min_fontsize` | figure | `7.0` | a number > 0 | headings and names of the axes that are too long: smallest font |
+| `colors.palette` | figure | `'tab10'` | the name of a palette, such as 'tab10' or 'Dark2', or a list of colours | colours of the curves |
+| `colors.shades` | figure | `True` | True or False | shades of the group's colour for several selections or weights |
+| `colors.shades_max` | figure | `4` | a whole number >= 2 | shades: with more curves there are none |
+| `colors.shades_lightest` | figure | `0.5` | a number from 0 to 0.8 | shades: part of white in the lightest one |
+| `markers.cycle` | figure | `['o', 's', '^', 'D', 'P', 'X', 'v', '<', '>', 'h']` | a non-empty list of marker codes | markers of the groups |
+| `legend.loc` | figure | `'best'` | a place such as 'upper right', a number from 0 to 10, or a pair of numbers | legend inside a plot: place |
+| `legend.ncol` | figure | `1` | a whole number >= 1 | legend inside a plot: smallest number of columns |
+| `legend.frameon` | figure | `True` | True or False | legend inside a plot: frame |
+| `legend.figure_title_gap_pt` | figure | `6.0` | a number >= 0 | gap between title and legend |
+| `legend.position` | figure | `'above'` | one of 'above', 'inside' | legend: above the plots or inside them; the option legend of the figure wins |
+| `legend.facet_fontsize` | figure | `9` | a number >= 1 (points) | legend: normal font with facets |
+| `legend.title_fontsize` | figure | `None` | a number >= 1 (points) or None | legend: font of the heading; None: as the entries |
+| `legend.min_fontsize` | figure | `6` | a number >= 1 (points) | legend: smallest font |
+| `legend.max_rows` | figure | `3` | a whole number >= 1 or None | legend above: largest number of rows |
+| `legend.inside_max_rows` | figure | `10` | a whole number >= 1 or None | legend inside a plot: largest number of rows |
+| `legend.max_height_fraction` | figure | `0.5` | a number above 0, up to 1 or None | legend inside a plot: largest part of its height |
+| `legend.min_plot_fraction` | figure | `0.55` | a number from 0 to 0.9 | smallest part of the plots in the height of the grid; 0: off |
+| `channels.cycles.linestyle` | figure | `['-', '--', '-.', ':']` | a non-empty list of line styles | line styles of several curves |
+| `channels.cycles.marker` | figure | `['o', 's', '^', 'D', 'v', '<', '>', 'p']` | a non-empty list of marker codes | markers of several curves |
+| `channels.default.vector` | figure | `None` | one of None, 'color', 'marker', 'linestyle', 'marker+linestyle' | what tells several Y apart |
+| `lines.linewidth` | figure | `1.5` | a number >= 0 | width of the lines and error bars of a profile |
+| `profile.error_bars` (own name of RootInteractive) | figure | `True` | True or False | error bars of a profile: shown or hidden |
+| `facet.subplot_spacing` (own name of RootInteractive) | figure | `None` | None or [between columns, between rows], two numbers >= 0 | space between the plots, as parts of a plot; None: only the room that the texts need |
+| `facet.figure_margins` (own name of RootInteractive) | figure | `None` | None or [left, right, top, bottom], numbers from 0 to 1 with left < right and bottom < top | place of the plots, as parts of the grid; None: only the room that the texts need |
+| `page.scroll` (own name of RootInteractive) | page | `'auto'` | one of 'auto', 'never' | page_layout: whether a tab of figures scrolls as the last resort |
+| `page.min_plot_height` (own name of RootInteractive) | page | `40` | a number >= 10 (px) | page_layout: smallest height of a plot |
+| `page.max_plot_height` (own name of RootInteractive) | page | `333` | a number >= 10 (px) | page_layout: largest height of a plot |
+| `page.min_fontsize` (own name of RootInteractive) | figure | `8` | a number >= 1 | smallest font of numbers, headings and names of the axes in plots lower than 200 px |
+| `page.max_cells` (own name of RootInteractive) | figure | `100` | a whole number >= 1 | largest number of plots in one grid |
+| `page.max_lines` (own name of RootInteractive) | figure | `None` | a whole number >= 1 or None | largest number of curves in one grid, over all its plots; None: no limit |
+| `page.many_groups` (own name of RootInteractive) | figure | `None` | one of None, 'tab20', 'repeat' | more than 10 groups with tab10: 20 colours, or 10 colours repeated; None: 20 colours in the grids of today's kind |
+| `page.no_data.text` (own name of RootInteractive) | figure | `'(no data)'` | a text | text in an empty plot |
+| `page.no_data.fontsize` (own name of RootInteractive) | figure | `11` | a number > 0 | text in an empty plot: font |
+| `page.no_data.color` (own name of RootInteractive) | figure | `'gray'` | a colour | text in an empty plot: colour |
 
 ### Later: accepted; it works with a later step of PHASE_5_7 (24)
 
-| Name | Default | Allowed values | Meaning |
-|---|---|---|---|
-| `scatter.alpha` | `0.7` | a number from 0 to 1 | points: opacity (0 is not visible) |
-| `scatter.edgecolors` | `'black'` | a colour | points: colour of the edges |
-| `scatter.linewidths` | `0.5` | a number >= 0 | points: width of the edges |
-| `scatter.size` | `50` | a number >= 0 | points: size, an area |
-| `scatter.error_capsize` | `2` | a number >= 0 | points: caps of the error bars |
-| `scatter.error_elinewidth` | `1.0` | a number >= 0 | points: width of the error bars |
-| `scatter.error_ecolor` | `None` | a colour or None | points: colour of the error bars; None: as the points |
-| `quantile.band.alpha` | `0.25` | a number from 0 to 1 | band of quantiles: opacity (0 is not visible) |
-| `quantile.band.alpha_grouped` | `0.15` | a number from 0 to 1 | band of quantiles with groups: opacity (0 is not visible) |
-| `quantile.band.hatch` | `None` | a text, not empty or None | band of quantiles: hatching |
-| `quantile.error_bars.capsize` | `3.0` | a number >= 0 | quantiles as error bars: caps |
-| `auto_title` | `False` | True, False, 'all', or some of expr, group, weights, sel, joined with + | automatic title; here the texts are given with title and selection |
-| `text_fit.strategy` | `('wrap', 'shrink')` | a list of 'wrap', 'shrink', 'shorten', each at most once, 'shorten' as the last | long texts of the plots: steps, in this order |
-| `text_fit.max_lines` | `3` | a whole number >= 1 | long texts of the plots: largest number of lines |
-| `text_fit.break_chars` | `'/*+-, '` | a text, not empty | long texts of the plots: where a line may break |
-| `text_fit.min_fragment_chars` | `3` | a whole number >= 1 | long texts of the plots: smallest piece |
-| `stats.show` | `False` | True or False | statistics box |
-| `stats.position` | `'upper right'` | one of 'upper right', 'upper left', 'lower right', 'lower left' | statistics box: place |
-| `stats.fields` | `['n', 'mean', 'std']` | a non-empty list of names | statistics box: numbers |
-| `stats.fontsize` | `10` | a number > 0 | statistics box: font |
-| `stats.alpha` | `0.8` | a number from 0 to 1 | statistics box: opacity (0 is not visible) |
-| `stats.boxstyle` | `'round'` | a text, not empty | statistics box: form |
-| `channels.default.quantiles` | `None` | one of None, 'color', 'marker', 'linestyle' | what tells quantile lines apart |
-| `channels.label.delta_separator` | `' \| '` | a text, not empty | text between the names of Y, selection and weight |
+| Name | Of | Default | Allowed values | Meaning |
+|---|---|---|---|---|
+| `scatter.alpha` | figure | `0.7` | a number from 0 to 1 | points: opacity (0 is not visible) |
+| `scatter.edgecolors` | figure | `'black'` | a colour | points: colour of the edges |
+| `scatter.linewidths` | figure | `0.5` | a number >= 0 | points: width of the edges |
+| `scatter.size` | figure | `50` | a number >= 0 | points: size, an area |
+| `scatter.error_capsize` | figure | `2` | a number >= 0 | points: caps of the error bars |
+| `scatter.error_elinewidth` | figure | `1.0` | a number >= 0 | points: width of the error bars |
+| `scatter.error_ecolor` | figure | `None` | a colour or None | points: colour of the error bars; None: as the points |
+| `quantile.band.alpha` | figure | `0.25` | a number from 0 to 1 | band of quantiles: opacity (0 is not visible) |
+| `quantile.band.alpha_grouped` | figure | `0.15` | a number from 0 to 1 | band of quantiles with groups: opacity (0 is not visible) |
+| `quantile.band.hatch` | figure | `None` | a text, not empty or None | band of quantiles: hatching |
+| `quantile.error_bars.capsize` | figure | `3.0` | a number >= 0 | quantiles as error bars: caps |
+| `auto_title` | figure | `False` | True, False, 'all', or some of expr, group, weights, sel, joined with + | automatic title; here the texts are given with title and selection |
+| `text_fit.strategy` | figure | `('wrap', 'shrink')` | a list of 'wrap', 'shrink', 'shorten', each at most once, 'shorten' as the last | long texts of the plots: steps, in this order |
+| `text_fit.max_lines` | figure | `3` | a whole number >= 1 | long texts of the plots: largest number of lines |
+| `text_fit.break_chars` | figure | `'/*+-, '` | a text, not empty | long texts of the plots: where a line may break |
+| `text_fit.min_fragment_chars` | figure | `3` | a whole number >= 1 | long texts of the plots: smallest piece |
+| `stats.show` | figure | `False` | True or False | statistics box |
+| `stats.position` | figure | `'upper right'` | one of 'upper right', 'upper left', 'lower right', 'lower left' | statistics box: place |
+| `stats.fields` | figure | `['n', 'mean', 'std']` | a non-empty list of names | statistics box: numbers |
+| `stats.fontsize` | figure | `10` | a number > 0 | statistics box: font |
+| `stats.alpha` | figure | `0.8` | a number from 0 to 1 | statistics box: opacity (0 is not visible) |
+| `stats.boxstyle` | figure | `'round'` | a text, not empty | statistics box: form |
+| `channels.default.quantiles` | figure | `None` | one of None, 'color', 'marker', 'linestyle' | what tells quantile lines apart |
+| `channels.label.delta_separator` | figure | `' \| '` | a text, not empty | text between the names of Y, selection and weight |
 
 ### Start value: accepted; not a look, it is given in another place (12)
 

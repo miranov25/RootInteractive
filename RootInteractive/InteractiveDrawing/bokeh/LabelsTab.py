@@ -3,9 +3,9 @@
 In plain words. The tab changes the texts of the figures of the open tab: title, second line (the selection), X and Y title, the headings
 of the plots, the names in the legend. Fonts and colours belong to the tab "Style". The state is one control named "labels", saved in the
 snapshots and written into the log. It holds only the changed texts:
-    {"name of the figure": {"title": "...", "xlabel": "...", "headings": {"rate [0, 10)": "low rate"}, "legend": {"[-3, -1)": "negative"}}}
-A heading and a name of the legend are known by the text that Python gave them. A saved text therefore never stands at another bin when
-the page is made again with other bins. The same texts in Python: the options title, selection, xlabel, ylabel, group_labels,
+    {"name of the figure": {"title": "...", "xlabel": "...", "headings": {"rate [0, 10)": "low rate"}, "legend": {"qPt [-3, -1)": "negative"}}}
+A heading is known by its bin, a name of the legend by its bin or its curve, whatever text Python gave them. A saved text therefore never
+stands at another bin when the page is made again with other bins, and two bins with the same text are told apart. The same texts in Python: the options title, selection, xlabel, ylabel, group_labels,
 curve_labels, legend={"title": ...} and facetGrid={"columnHeadings": ...} of the figure."""
 from bokeh.core.properties import Any, String
 from bokeh.models import Column, Div, TabPanel
@@ -29,17 +29,22 @@ class LabelsTab(Div):
     lists = Any(default={}, help="LISTS")
 
 
+def _isText(v):
+    return isinstance(v, str) and len(v) <= LONGEST
+
+
 def checkLabels(content):
-    """The state of the tab in Python (for tests and files), each part checked."""
+    """The state of the tab in Python (for tests and files), each part checked by the rules of the page."""
     for figure, labels in content.items():
         for name, value in labels.items():
             if name in LISTS:
-                if not isinstance(value, dict) or not all(isinstance(t, str) for pair in value.items() for t in pair):
-                    raise ValueError(f"{CONTROL}: {figure!r}: {name} must be a dictionary {{text of Python: new text}}; got {value!r}")
+                if not isinstance(value, dict) or not all(isinstance(key, str) and _isText(t) for key, t in value.items()):
+                    raise ValueError(f"{CONTROL}: {figure!r}: {name} must be a dictionary {{bin or curve: new text}}, a text with at most "
+                                     f"{LONGEST} letters; got {str(value)[:200]}")
             elif name not in TEXTS:
                 raise ValueError(f"{CONTROL}: {figure!r}: unknown text {name!r}; the known ones are {[*TEXTS, *LISTS]}")
-            elif not isinstance(value, str):
-                raise ValueError(f"{CONTROL}: {figure!r}: {name} must be a text; got {value!r}")
+            elif not _isText(value):
+                raise ValueError(f"{CONTROL}: {figure!r}: {name} must be a text with at most {LONGEST} letters; got {str(value)[:200]!r}")
     return content
 
 

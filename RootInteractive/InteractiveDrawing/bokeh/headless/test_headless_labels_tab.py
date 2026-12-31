@@ -4,7 +4,7 @@ In plain words.
 - b1: a text written on the page gives the same picture, pixel by pixel, as the same text given in Python: titles, plot headings, names of
   the legend, above and inside the plots; a figure without a title gets one;
 - b2: the texts change nothing else; Reset gives the first picture; a text is never read as HTML;
-- b3: the state: snapshots, a page with other bins, wrong texts, the log and its replay;
+- b3: the state: snapshots, a page with other bins, wrong texts, two bins with one text, the log and its replay;
 - b4: together with the tab Style; b5: as a user, with the keyboard and in a small window; b6: the option.
 Author: Claude10.RI, 2026-12-31.
 """
@@ -165,14 +165,77 @@ def test_b3_a_text_never_moves_to_another_bin(demo):
 
 @pytest.mark.parametrize("wrong,why", [("{", "no JSON"), ("[]", "no list of figures"), ('{"one": 3}', "no list of figures"),
                                        ('{"one": {"font": "x"}}', "no text font"), ('{"one": {"title": 3}}', "title is no text"),
-                                       ('{"one": {"headings": "x"}}', "no list of texts"), ('{"one": {"title": "a", "legend": {"b": 1}}}', "no list of texts"),
-                                       (json.dumps({"one": {"title": "x" * 1001}}), "title is no text")])
-def test_b3_a_wrong_state_changes_nothing(demo, wrong, why):
-    _put(demo, "one", {"title": "mine"})
-    picture = demo.picture()
-    _restore(demo, wrong)
-    assert why in demo.js("() => Y.labels.message") and demo.js("() => Y.labels.state()") == {"one": {"title": "mine"}}
-    assert _differ(demo.picture(), picture) == 0
+                                       ('{"one": {"headings": "x"}}', "no list of texts"), ('{"one": {"title": null}}', "title is no text"),
+                                       (json.dumps({"one": {"title": "x" * 1001}}), "title is longer than 1000 letters")])
+def test_b3_what_does_not_fit_is_as_in_python(demo, wrong, why):
+    """Also in a snapshot: the title before is gone, the other texts are used, the page says why, and what is saved next is what is drawn."""
+    first = demo.picture()
+    for way in ("text", "snapshot"):
+        _put(demo, "one", {"title": "mine"})
+        content = json.dumps({**json.loads(wrong), "left": {"title": "used"}}) if wrong.startswith('{"one": {') else wrong
+        if way == "text":
+            _restore(demo, content)
+        else:
+            out = demo.js("v => T.S.restore({controls: {...T.S.start, labels: {value: v}}})", content)
+            demo.settle()
+            assert len(out["problems"]) == 1 and out["problems"][0].startswith("labels: ") and why in out["problems"][0], out
+        assert why in demo.js("() => Y.labels.message")
+        assert json.loads(demo.js("() => Y.labels.value")) == demo.js("() => Y.labels.state()") == ({"left": {"title": "used"}} if content != wrong else {})
+        assert _differ(demo.picture(), first) == 0
+
+
+def test_b3_two_bins_with_one_text(pages):
+    """Report of GPT44.RI: headings and names of the legend with the same text were renamed together. A text belongs to its bin: a page with other
+    bins and the same texts does not get it."""
+    same = {"facetGrid": {"columnHeadings": ["same", "same"]}, "group_labels": ["same", "same", "other"]}
+    p = _ready(pages("equal texts", {"0": [_figure("profile", "a", **same)]}))
+    keys = _texts(p, "a")
+    assert keys == {"headings": ["side [-0.5, 0.5)", "side [0.5, 1.5]"], "legend": ["heading of q", "q [-3, -1)", "q [-1, 1)", "q [1, 3]"]}
+    _put(p, "a", {"headings": {keys["headings"][1]: "second"}, "legend": {keys["legend"][2]: "middle"}})
+    assert p.js("() => Y.figure('a').grid.look.cells[0].map(c => c.title.text)") == ["same", "second"]
+    assert p.js("() => Y.figure('a').description.legends[0].entries.map(e => e.label)") == ["same", "middle", "other"]
+    p.page.locator(".bk-tab", has_text="Labels").first.click()
+    menu = lambda n: p.page.locator(f'.ri-control[data-name="{n} from"] select option').all_inner_texts()
+    assert menu("headings") == ["same (side [-0.5, 0.5))", "same (side [0.5, 1.5])"] and menu("legend")[1:3] == ["same (q [-3, -1))", "same (q [-1, 1))"]
+    state = _state(p)
+    figure = _figure("profile", "a", **{**same, "source": "hw_0"})
+    from . import test_headless_style_tab as t
+    t.HISTOGRAMS.append(t._histogram("hw", ("y", 6, [0, 3]), t.TGL, ("side", 2, [-.5, 3.5]), ("q", 3, [-2, 2])))
+    try:
+        q = _ready(pages("equal texts, other bins", {"0": [figure]}))
+    finally:
+        t.HISTOGRAMS.pop()
+    first = q.picture()
+    _restore(q, state)
+    assert _differ(q.picture(), first) == 0 and "side [0.5, 1.5]" in q.js("() => Y.labels.message")
+
+
+def test_b3_headings_of_two_facet_variables(pages):
+    """Columns, rows, and a grid with a heading for each plot."""
+    p = _ready(pages("two variables", {"0": [_figure("two facets", "a")], "1": [_figure("two facets", "b", facetGrid={"cellTitles": [["p", "q"], ["r", "p"]]})]}))
+    assert _texts(p, "a")["headings"] == ["run [-0.5, 0.5)", "run [0.5, 1.5]", "side [-0.5, 0.5)", "side [0.5, 1.5]"]
+    keys = _texts(p, "b")["headings"]
+    assert keys == ["run [-0.5, 0.5), side [-0.5, 0.5)", "run [0.5, 1.5], side [-0.5, 0.5)", "run [-0.5, 0.5), side [0.5, 1.5]", "run [0.5, 1.5], side [0.5, 1.5]"]
+    p.open(1)
+    _put(p, "b", {"headings": {keys[3]: "last"}})
+    assert p.js("() => Y.figure('b').grid.look.cells.map(r => r.map(c => c.title.text))") == [["p", "q"], ["r", "last"]]
+
+
+def test_b5_a_formula_is_not_damaged(demo):
+    """Report of GPT44.RI: `$\\nu$` became a new line and "u" when anything was typed in its field."""
+    formula = "$\\nu$ and $\\nabla$\nsecond line"
+    _restore(demo, {"one": {"title": formula}})
+    page = demo.page
+    page.locator(".bk-tab", has_text="Labels").first.click()
+    field = page.locator('.ri-control[data-name="title"] input[type=text]')
+    assert field.input_value() == "$\\nu$ and $\\nabla$\u21b5second line"
+    field.press("End")
+    page.keyboard.type("!")
+    page.keyboard.press("Enter")
+    page.keyboard.type("third")
+    page.keyboard.press("Tab")
+    assert _state(demo) == {"one": {"title": formula + "!\nthird"}}
+    page.locator(".bk-tab", has_text="Ranges").first.click()
 
 
 def test_b3_the_log_replays_texts_and_style(pages):
@@ -230,17 +293,20 @@ def test_b5_typing_and_choosing(demo):
     field = lambda n: page.locator(f'.ri-control[data-name="{n}"] input[type=text]')
     field("title").click()
     page.keyboard.press("End")
-    page.keyboard.type(" ABC", delay=15)
+    page.keyboard.type(" A", delay=15)
+    page.wait_for_timeout(800)                                # a pause while writing: the text is saved, the cursor stays
+    assert _state(demo)["one"]["title"].endswith(" A")
+    page.keyboard.type("BC", delay=15)
     assert field("title").input_value().endswith(" ABC"), "the field keeps the cursor while the figure is drawn"
     page.keyboard.press("Tab")
     assert _state(demo)["one"]["title"].endswith(" ABC")
-    field("title").fill("two\\\\nlines".replace("\\\\", "\\"))
+    field("title").fill("two\u21b5lines")
     page.keyboard.press("Tab")
     assert _state(demo)["one"]["title"] == "two\nlines"
     menu = page.locator('.ri-control[data-name="legend from"] select')
     name = _texts(demo, "one")["legend"][2]
     menu.select_option(label=name)
-    assert field("legend").input_value() == name
+    assert name == "q [-1, 1)" and field("legend").input_value() == "[-1, 1)"
     field("legend").fill("middle")
     page.keyboard.press("Tab")
     assert _state(demo)["one"]["legend"] == {name: "middle"}
@@ -287,6 +353,6 @@ def test_b6_the_option(tmp_path):
 
 def test_b6_the_state_is_checked_in_python():
     assert checkLabels({"a": {"title": "x", "headings": {"b": "c"}}})
-    for wrong in ({"a": {"titel": "x"}}, {"a": {"title": 3}}, {"a": {"legend": ["x"]}}):
+    for wrong in ({"a": {"titel": "x"}}, {"a": {"title": 3}}, {"a": {"legend": ["x"]}}, {"a": {"title": "x" * 1001}}, {"a": {"headings": {"b": "x" * 1001}}}):
         with pytest.raises(ValueError, match="labels: 'a'"):
             checkLabels(wrong)

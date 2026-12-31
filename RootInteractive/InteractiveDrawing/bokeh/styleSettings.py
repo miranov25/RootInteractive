@@ -34,17 +34,25 @@ def _isCount(v, least):
 
 
 def _orNone(kind):
-    return kind[0] + " or None", lambda v: v is None or kind[1](v)
+    test = lambda v: v is None or kind[1](v)
+    test.limits = getattr(kind[1], "limits", None)
+    return kind[0] + " or None", test
+
+
+def _within(low, high, above, whole, test):
+    """The test with its limits, so that the browser can check a saved style by the same rule (limitsOf)."""
+    test.limits = [None if math.isinf(low) else low, None if math.isinf(high) else high, above, whole]
+    return test
 
 
 def number(low=-math.inf, high=math.inf, above=False):
     text = "a number" if low == -math.inf else f"a number {'>' if above else '>='} {low}" if high == math.inf else \
         f"a number {'above' if above else 'from'} {low}{', up' if above else ''} to {high}"
-    return text, lambda v: _isNumber(v) and (low < v if above else low <= v) and v <= high
+    return text, _within(low, high, above, False, lambda v: _isNumber(v) and (low < v if above else low <= v) and v <= high)
 
 
 def count(least=1):
-    return f"a whole number >= {least}", lambda v: _isCount(v, least)
+    return f"a whole number >= {least}", _within(least, math.inf, False, True, lambda v: _isCount(v, least))
 
 
 def choice(*allowed):
@@ -61,9 +69,10 @@ SIZE_NAMES = {"xx-small": .579, "x-small": .694, "small": .833, "medium": 1., "l
 ANY = "any value", lambda v: True
 SWITCH = "True or False", lambda v: isinstance(v, bool)
 TEXT = "a text, not empty", lambda v: isinstance(v, str) and v != ""
-POINTS = "a number >= 1 (points)", lambda v: _isNumber(v) and v >= 1
-SIZE = "a number > 0 (points) or a size name such as 'large'", \
-    lambda v: _isNumber(v) and v > 0 or isinstance(v, str) and v.lower() in SIZE_NAMES
+POINTS = "a number >= 1 (points)", number(1)[1]
+SIZE = "a number > 0 (points) or a size name such as 'large'", _within(
+    0, math.inf, True, False, lambda v: _isNumber(v) and v > 0 or isinstance(v, str) and v.lower() in SIZE_NAMES)
+PIXELS = "a number >= 10 (px)", number(10)[1]
 PART = number(0, 1)
 PAIR = "two numbers", lambda v: isinstance(v, (list, tuple)) and len(v) == 2 and all(_isNumber(x) for x in v)
 SHARE = choice(True, False, "all", "none", "row", "col")
@@ -369,8 +378,8 @@ OWN = [
      USED, "space between the plots, as parts of a plot; None: only the room that the texts need"),
     ("facet.figure_margins", None, MARGINS, USED, "place of the plots, as parts of the grid; None: only the room that the texts need"),
     ("page.scroll", "auto", choice("auto", "never"), USED, "page_layout: whether a tab of figures scrolls as the last resort"),
-    ("page.min_plot_height", 40, ("a number >= 10 (px)", lambda v: _isNumber(v) and v >= 10), USED, "page_layout: smallest height of a plot"),
-    ("page.max_plot_height", 333, ("a number >= 10 (px)", lambda v: _isNumber(v) and v >= 10), USED, "page_layout: largest height of a plot"),
+    ("page.min_plot_height", 40, PIXELS, USED, "page_layout: smallest height of a plot"),
+    ("page.max_plot_height", 333, PIXELS, USED, "page_layout: largest height of a plot"),
     ("page.min_fontsize", 8, number(1), USED, "smallest font of numbers, headings and names of the axes in plots lower than 200 px"),
     ("page.max_cells", 100, count(1), USED, "largest number of plots in one grid"),
     ("page.max_lines", None, _orNone(count(1)), USED, "largest number of curves in one grid, over all its plots; None: no limit"),
@@ -415,6 +424,12 @@ def isDefault(name, value):
     """Whether a value is the default of its name (a list of a file and a tuple in Python are the same)."""
     default = _plain(SETTINGS[newName(name)]["default"])
     return _plain(value) == default and isinstance(value, bool) == isinstance(default, bool)
+
+
+def limitsOf(name):
+    """The limits of a setting that is a number: [smallest, largest, whether the smallest itself is refused, whether only whole
+    numbers]; None: no limit; None for a setting of another kind."""
+    return getattr(SETTINGS[newName(name)]["test"], "limits", None)
 
 
 def checkValue(name, value):
@@ -509,6 +524,7 @@ def fontPoints(value, font_size=12):
     return value * 1. if not isinstance(value, str) else font_size * SIZE_NAMES[value.lower()]
 
 
+# "page": one value for the whole page; the others belong to a figure, and the style of the page gives them to every figure
 PAGE_FIT = ("page.scroll", "page.min_plot_height", "page.max_plot_height")          # of the page, not of a figure
 
 
@@ -554,6 +570,9 @@ class StyleReport:
 # ---------------------------------------------------------------- the document
 def document():
     """The text of doc/RootInteractive_STYLE_SETTINGS.md."""
+    def owner(n):
+        return "page" if n in PAGE_FIT else "figure"
+
     def cell(v):
         return f"`{v!r}`".replace("|", "\\|")
     head = """# The style of a page: all settings
@@ -587,12 +606,17 @@ bokehDrawSA.fromArray(df, None, figures, widgets, layout=layout, histogramArray=
 - **On the page:** the page option `style_controls=True` adds the control tab **Style**, see [the facet grid](READMEfacetGrid.md), chapter 4.
 
 ## 2. The settings
+
+**Of:** a setting of a *figure* can be given for one figure; in the style of the page it is for all figures. A setting of the *page* is given in the style of
+the page only. On the page, the tab **Style** changes the largest plot height for each tab of figures.
 """
     out = [head]
     for state, text in STATES.items():
         rows = [(n, s) for n, s in SETTINGS.items() if s["state"] == state]
-        out.append(f"### {state[0].upper() + state[1:]}: {text} ({len(rows)})\n\n| Name | Default | Allowed values | Meaning |\n|---|---|---|---|\n" + "\n".join(
-            f"| `{n}`{' (own name of RootInteractive)' if s['own'] and n != 'lines.linewidth' else ''} | {cell(s['default'])} | "
+        which = state in (USED, LATER)
+        out.append(f"### {state[0].upper() + state[1:]}: {text} ({len(rows)})\n\n| Name |{' Of |' if which else ''} Default | Allowed values | Meaning |\n"
+                   f"|---|{'---|' if which else ''}---|---|---|\n" + "\n".join(
+            f"| `{n}`{' (own name of RootInteractive)' if s['own'] and n != 'lines.linewidth' else ''} |{f' {owner(n)} |' if which else ''} {cell(s['default'])} | "
             f"{s['allowed'].replace('|', chr(92) + '|')} | {s['text']} |" for n, s in rows) + "\n")
     out.append("## 3. Old names that stay valid\n\n| Old name | New name |\n|---|---|\n" + "\n".join(
         f"| `{o}` | `{n}` |" for o, n in OLD_NAMES.items()) + "\n")

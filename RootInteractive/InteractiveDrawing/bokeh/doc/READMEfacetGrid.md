@@ -82,7 +82,10 @@ Curves, Histogram and Layout. Nothing is calculated again.
 - **Different sizes in one tab,** for example markers of 5 and 10 points: the control shows a factor; 1.5 gives 7.5 and 15.
 - **Reset** gives the open tab the style of Python. **Apply to all tabs** gives the look of the open tab, with its colours and markers, to the figures of
   all tabs, each setting only where it is used.
-- **It is saved in the snapshots** as the control `styles`. A state can be written in Python, too, with the name of each figure (its option `name`):
+- **It is saved in the snapshots** as the control `styles`, with all settings of all figures: the saved picture comes back, also when the style in
+  Python is another one meanwhile. A setting that does not fit this page is as in Python, and the tab **Snapshots** says which one.
+- **Every figure needs its own name** (option `name`), because a saved style belongs to a name. Two figures with one name are refused.
+- A state can be written in Python, too; what is not written is as in Python:
   `snapshots={"states": {"for a talk": {"styles": json.dumps({"my_figure": {"profile.markersize": 12, "font.size": 16}})}}}`
 - **The same in Python:** the names of the settings are those of the option `style`; the mouse over a control shows the name. One difference: without a
   size of its own the title has in Python the size of `axes.titlesize`, and the heading of the legend that of its names; on the page each has its control.
@@ -92,12 +95,12 @@ Curves, Histogram and Layout. Nothing is calculated again.
 It comes with `style_controls=True` (without it: `label_controls=False`). Choose the figure, if the open tab has several, and write the new texts:
 title, second line, X and Y title, the heading of a plot, a name in the legend.
 
-- An empty text hides the text; `\n` begins a new line; **Reset** gives the texts of Python for the open tab.
+- An empty text hides the text; the key Enter begins a new line (shown as ↵); **Reset** gives the texts of Python for the open tab.
 - A figure without a title can get one here.
 - The texts are saved in the snapshots as the control `labels`. **Apply to all tabs** of the tab Style never copies them.
-- Headings and names of the legend are saved with the text that Python gave them:
-  `{"my_figure": {"title": "New title", "headings": {"rate [0, 10)": "low rate"}}}`. If the page is made again with other bins, a saved text is
-  not written to another bin; the page says which texts it did not use.
+- Headings and names of the legend are saved with their bin or curve:
+  `{"my_figure": {"title": "New title", "headings": {"rate [0, 10)": "low rate"}, "legend": {"qPt [-3, -1)": "negative"}}}`. If the page is made
+  again with other bins, a saved text is not written to another bin; the page says which texts it did not use.
 - **The same in Python:** the options `title`, `selection`, `xlabel`, `ylabel`, `group_labels`, `curve_labels`, `legend={"title": ...}` and
   `facetGrid={"columnHeadings": [...]}` of the figure.
 

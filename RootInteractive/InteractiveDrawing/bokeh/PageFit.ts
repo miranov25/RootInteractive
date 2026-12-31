@@ -107,6 +107,22 @@ export class PageFitView extends ColumnView {
     return isPlot(view) || [...(view.child_views ?? [])].some((v: any) => this._has_plot(v))
   }
 
+  // the width of each child: figures side by side share the width of their row. The fonts and the legends of a grid follow it
+  private _widths(view: any, width: number): (child: any) => number {
+    const {children, spacing} = view.model, own = (v: any) => typeof v.model.width == "number" && v.model.sizing_mode != "stretch_width" && v.model.sizing_mode != "stretch_both"
+      && v.model.sizing_mode != "scale_width" ? v.model.width : null
+    if (!Array.isArray(children) || isGrid(view)) return () => width
+    const gap = typeof spacing == "number" ? spacing : spacing?.[1] ?? spacing?.[0] ?? 0
+    if (Array.isArray(children[0])) {                             // a grid of figures: columns of one width
+      const n = Math.max(...children.map(([, , column, , span]: any) => column + (span ?? 1))), column = (width - gap * (n - 1)) / n
+      return (v) => { const span = children[view.child_views.indexOf(v)]?.[4] ?? 1; return span * column + (span - 1) * gap }
+    }
+    if (view._direction != "row") return () => width
+    const views = [...view.child_views], fixed = views.map(own), free = fixed.filter((x) => x == null).length
+    const left = width - gap * (views.length - 1) - fixed.reduce((a: number, b) => a + (b ?? 0), 0)
+    return (v) => fixed[views.indexOf(v)] ?? Math.max(1, left / Math.max(1, free))
+  }
+
   // the height of a view when the plots take the part t (0 .. 1) of the way from `least` to their largest height
   private _height(view: any, t: number, f: TabFit, least: number, width: number): number {
     const around = margins(view.model)
@@ -117,7 +133,7 @@ export class PageFitView extends ColumnView {
       if (px > 0) this._leaves.set(view.model, px)
       return around + (px || (this._leaves.get(view.model) ?? view.model.height ?? 0))
     }
-    const inner = (v: any) => this._height(v, t, f, least, width)
+    const wide = this._widths(view, width), inner = (v: any) => this._height(v, t, f, least, wide(v))
     if (isTabs(view)) return around + this._header(view) + Math.max(0, ...view.child_views.map(inner))
     const {children, spacing} = view.model
     const gap = typeof spacing == "number" ? spacing : spacing?.[0] ?? 0
@@ -159,7 +175,8 @@ export class PageFitView extends ColumnView {
       if (view.model.height != height) view.model.setv({height}, {silent: true})        // the page is laid out once, below
       return
     }
-    for (const v of view.child_views ?? []) this._apply(v, t, f, least, width)
+    const wide = this._widths(view, width)
+    for (const v of view.child_views ?? []) this._apply(v, t, f, least, wide(v))
   }
 
   fit(): void {

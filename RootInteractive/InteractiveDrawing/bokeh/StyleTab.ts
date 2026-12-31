@@ -3,8 +3,10 @@
 // - Every figure has a style of its own. A control changes all figures of the open tab.
 // - The same value in all of them: the control shows it. Sizes with one common factor on Python's sizes: it shows the factor.
 //   Otherwise it shows "different"; a chosen value then acts on all, for sizes a factor on the present ones.
-// - The state (`value`) holds only what differs from Python, by the fixed name of the figure, so that a saved state fits a page with
-//   other figures, too. A wrong value changes nothing at all.
+// - The state (`value`) holds only what differs from Python, by the fixed name of the figure. A snapshot gets `complete()`: all
+//   settings, so that the saved picture comes back, also when the style in Python is another one meanwhile.
+// - check() reads a state before anything changes: a setting that does not fit is as in Python and is named, for the tab, for the
+//   snapshots and for the replay of the log; never the setting that was there before.
 import {Div, DivView} from "models/widgets/div"
 import {Signal0} from "core/signaling"
 import * as p from "core/properties"
@@ -12,23 +14,36 @@ import * as p from "core/properties"
 const PT = 4 / 3
 export type Style = {[name: string]: any}
 export type State = {[figure: string]: Style}
-export type Control = {kind: "slider" | "menu", text: string, range: [number, number, number], size: boolean, options: [string, any][]}
+export type Control = {kind: "slider" | "menu", text: string, range: [number, number, number], size: boolean, options: [string, any][],
+                       limits: [number | null, number | null, boolean, boolean] | null, allowed: string}
+// a state as it will be used, and what does not fit
+export type Checked = {text: string, notes: string[]}
 type Part = [any, string, number, number, string]                // model, what it is, group, curve, its Y column
 export type Figure = {name: string, tab: number, grid: any, start: Style, used: string[], parts: Part[],
                       colors: {[label: string]: {value: any, drawn: string[][], groups: string[], curves: string[]}}, pairs: number | null,
                       markers: {[label: string]: {value: any, groups: [string, number][]}} | null, dashes: {[code: string]: any}, patterns: number[][],
                       facets: number, counts: boolean, description: any, texts: any[], legends: any[], inside: any, groups: number,
-                      labels: {models: [any, string, string][], headings: {[from: string]: string}, legend: {[from: string]: string}, title: string, selection: string,
-                               xlabel: string | null, ylabel: string | null}}
-// the texts that the control tab "Labels" changed (LabelsTab.ts); headings and names of the legend by the text of Python
+                      labels: {models: [any, string, string][], headings: {[key: string]: string}, legend: {[key: string]: string}, title: string, selection: string,
+                               legend_keys: [string, string[]][], xlabel: string | null, ylabel: string | null}}
+// the texts that the control tab "Labels" changed (LabelsTab.ts); headings and names of the legend by their bin or curve (gridLabels)
 export type Labels = {title?: string, selection?: string, xlabel?: string, ylabel?: string, headings?: {[text: string]: string},
                       legend?: {[text: string]: string}}
-export type Shown = {used: boolean, value: any, factor: number | null, different: boolean}
+export type Shown = {used: boolean, value: any, factor: number | null, different: boolean, zero?: boolean}
 
 export const same = (a: any, b: any): boolean => JSON.stringify(a) === JSON.stringify(b)
 const round = (x: number): number => Number(x.toPrecision(6))
 const px = (pt: number): number => Math.round(1000 * pt * PT) / 1000
 const PLACES: {[name: string]: string} = {"upper right": "top_right", "upper left": "top_left", "lower right": "bottom_right", "lower left": "bottom_left"}
+
+export const list = (all: string[], most: number = 5): string => all.slice(0, most).join("; ") + (all.length > most ? `; and ${all.length - most} more` : "")
+
+// a state from its text: a dictionary of dictionaries; what is no such thing is empty, with a note
+export function parse(content: any, what: string): {given: {[figure: string]: any}, notes: string[]} {
+  const plain = (x: any) => x != null && typeof x == "object" && !Array.isArray(x)
+  let given = content
+  if (typeof content == "string") try { given = JSON.parse(content) } catch { return {given: {}, notes: ["it is no JSON text; as in Python"]} }
+  return plain(given) && Object.values(given).every(plain) ? {given, notes: []} : {given: {}, notes: [`it is no list of ${what}; as in Python`]}
+}
 
 // sets only what differs, so that nothing is drawn again without a reason; returns whether something did
 function set(model: any, values: {[name: string]: any}): boolean {
@@ -71,7 +86,7 @@ export class StyleTabView extends DivView {
     const c = this.model.controls[name] as Control, shown = this.model.look_up(name)
     const cell = document.createElement("label"), text = document.createElement("span"), title = document.createElement("span"), value = document.createElement("b")
     cell.className = "ri-control"
-    cell.title = name
+    cell.title = shown.zero ? `${name}; a size 0 in Python stays 0` : name
     cell.dataset.name = name
     title.textContent = shown.factor != null ? `${c.text.replace(/, pt$/, "")}, factor: ` : `${c.text}: `
     text.append(title, value)
@@ -215,12 +230,12 @@ export class StyleTab extends Div {
   style_of(name: string): Style { return {...this._styles.get(name)} }
 
   // whether the setting changes something that the figure shows now: a place for the legend only while it is inside
-  private _acts(f: Figure, name: string): boolean {
+  private _acts(f: Figure, name: string, style: Style = this._styles.get(f.name)!): boolean {
     if (!f.used.includes(name)) return false
-    if (["legend.loc", "legend.frameon", "legend.ncol"].includes(name)) return this._styles.get(f.name)!["legend.position"] == "inside"
-    if (name.startsWith("legend.") && name != "legend.position") return this._styles.get(f.name)!["legend.position"] != "none"
+    if (["legend.loc", "legend.frameon", "legend.ncol"].includes(name)) return style["legend.position"] == "inside"
+    if (name.startsWith("legend.") && name != "legend.position") return style["legend.position"] != "none"
     if (name == "auto_title" || name == "auto_title.facet_fontsize") {
-      return this._texts(f).length > 0 && (name == "auto_title" || this._styles.get(f.name)!["auto_title"] !== false)
+      return this._texts(f).length > 0 && (name == "auto_title" || style["auto_title"] !== false)
     }
     return true
   }
@@ -259,9 +274,10 @@ export class StyleTab extends Div {
     const values = users.map((f) => this._styles.get(f.name)![name]), starts = users.map((f) => f.start[name])
     if (values.every((v) => same(v, values[0]))) return {used: true, value: values[0], factor: null, different: false}
     if (control.size === true) {
-      const factors = values.map((v, i) => v / starts[i])
-      const common = factors.every((x) => Math.abs(x - factors[0]) < 1e-3 * factors[0])
-      return {used: true, value: null, factor: common ? round(factors[0]) : 1, different: !common}
+      // a size 0 in Python has every factor: 0 / 0 does not count
+      const zero = starts.some((x) => x == 0), factors = values.map((v, i) => v / starts[i]).filter((x) => !Number.isNaN(x))
+      const common = factors.every((x) => Number.isFinite(x) && Math.abs(x - factors[0]) <= 1e-3 * factors[0])
+      return {used: true, value: null, factor: common ? round(factors[0]) : 1, different: !common, ...(zero ? {zero} : {})}
     }
     return {used: true, value: null, factor: null, different: true}
   }
@@ -281,13 +297,14 @@ export class StyleTab extends Div {
   // the control was released: the tab is drawn again, for the other control of the same setting
   finish(): void {
     this._from = null
+    this.write_now()                       // a snapshot that is saved now has this change
     this.shown.emit()
   }
 
   reset(): void {
     for (const f of this.open_figures()) this._change(f, f.start)
     this.message = ""
-    this._write()
+    this.write_now()
     this.shown.emit()
   }
 
@@ -303,10 +320,12 @@ export class StyleTab extends Div {
         if (s.different) { if (!left.includes(name)) left.push(name) }
         else next[name] = s.factor != null ? round(s.factor * f.start[name]) : s.value
       }
-      this._change(f, next)
+      // what stays grey in the other figure stays as it is there, for example the place of a legend that is not inside
+      const then = {...this._styles.get(f.name), ...next}
+      this._change(f, Object.fromEntries(Object.entries(next).filter(([name]) => this._acts(f, name, then))))
     }
     this.message = left.length == 0 ? "" : `not copied, because the figures of this tab differ: ${left.map((n) => (this.controls[n] as Control).text).join(", ")}`
-    this._write()
+    this.write_now()
     this.shown.emit()
   }
 
@@ -328,42 +347,74 @@ export class StyleTab extends Div {
 
   write_now(): void {
     clearTimeout(this._timer)
-    const text = JSON.stringify(this.state())
+    const text = JSON.stringify(this._ordered(this.state()))
     if (text == this.value) return
+    this._checked = null
     this._written = text
-    this.value = text
+    // no_change: the tab is not drawn again, so the field or slider that the user holds stays (Bokeh draws a Div after every change)
+    this.setv({value: text}, {no_change: true})
   }
 
-  // why a value does not fit, or null
+  // all settings of all figures that they use, for a snapshot
+  complete(): string {
+    this.write_now()
+    return JSON.stringify(Object.fromEntries((this.figures as Figure[]).map((f) => {
+      const now = this._styles.get(f.name)!
+      return [f.name, Object.fromEntries(f.used.map((n) => [n, now[n]]))]
+    })))
+  }
+
+  // why a value does not fit, or null: the rule of Python (styleSettings.py)
   private _wrong(name: string, v: any): string | null {
     const c = this.controls[name] as Control | undefined
     if (c == null) return `there is no setting ${name}`
-    if (c.kind == "slider") return typeof v == "number" && Number.isFinite(v) && v >= 0 && v <= 10 * c.range[1] ? null : `${name} ${JSON.stringify(v)} is no size of this page`
+    if (c.kind == "slider") {
+      const [low, high, above, whole] = c.limits ?? [null, null, false, false]
+      const good = typeof v == "number" && Number.isFinite(v) && (low == null || (above ? v > low : v >= low)) && (high == null || v <= high)
+        && (!whole || Number.isInteger(v))
+      return good ? null : `${name} must be ${c.allowed}, not ${JSON.stringify(v)}`
+    }
     return c.options.some(([, o]) => same(o, v)) ? null : `${name} ${JSON.stringify(v)} is not among the choices of this page`
+  }
+
+  // reads a state and changes nothing
+  check(content: any): Checked {
+    const {given, notes} = parse(content, "figures with their settings"), figures = this.figures as Figure[], out: State = {}
+    const unknown = Object.keys(given).filter((name) => !figures.some((f) => f.name == name))
+    if (unknown.length > 0) notes.push(`not on this page: ${list(unknown)}`)
+    for (const f of figures) {
+      const idle: string[] = [], own: Style = {}
+      for (const [name, v] of Object.entries(given[f.name] ?? {})) {
+        const why = this._wrong(name, v)
+        if (why != null) notes.push(`${f.name}: ${why}; as in Python`)
+        else if (!f.used.includes(name)) idle.push(name)
+        else if (!same(v, f.start[name])) own[name] = v
+      }
+      if (idle.length > 0) notes.push(`${f.name}: this figure does not use ${list(idle)}`)
+      if (Object.keys(own).length > 0) out[f.name] = own
+    }
+    this._checked = {text: JSON.stringify(this._ordered(out)), notes}
+    return this._checked
+  }
+  private _checked: Checked | null = null
+
+  // always in the same order, so that the same style is the same text
+  private _ordered(state: State): State {
+    return Object.fromEntries((this.figures as Figure[]).filter((f) => state[f.name] != null)
+      .map((f) => [f.name, Object.fromEntries(Object.keys(f.start).filter((n) => state[f.name][n] !== undefined).map((n) => [n, state[f.name][n]]))]))
   }
 
   // a saved state, a step of the log, or a text set by a program
   private _restore(): void {
     if (this.value == this._written) return
     clearTimeout(this._timer)
-    this._written = this.value
-    let given: any
-    const problems: string[] = [], unknown: string[] = [], figures = this.figures as Figure[]
-    try { given = JSON.parse(this.value) } catch { problems.push("it is no JSON text") }
-    const plain = (x: any) => x != null && typeof x == "object" && !Array.isArray(x)
-    if (problems.length == 0 && (!plain(given) || !Object.values(given).every(plain))) problems.push("it is no list of figures with their settings")
-    if (problems.length == 0) {
-      for (const [figure, style] of Object.entries(given as State)) {
-        if (!figures.some((f) => f.name == figure)) { unknown.push(figure); continue }
-        for (const [name, v] of Object.entries(style)) { const why = this._wrong(name, v); if (why != null) problems.push(`${figure}: ${why}`) }
-      }
-    }
-    if (problems.length > 0) this.message = `the saved style is not used, nothing was changed: ${problems.slice(0, 3).join("; ")}`
-    else {
-      for (const f of figures) this._change(f, {...f.start, ...given[f.name]})
-      this.message = unknown.length == 0 ? "" : `not on this page, its saved style is not used: ${unknown.join(", ")}`
-    }
+    const {text, notes} = this._checked?.text === this.value ? this._checked : this.check(this.value), given = JSON.parse(text) as State
+    this._checked = null
+    this._written = text
+    for (const f of this.figures as Figure[]) this._change(f, {...f.start, ...given[f.name]})
+    this.message = notes.length == 0 ? "" : `of the saved style: ${list(notes)}`
     if (this.message != "") console.warn(`RootInteractive style: ${this.message}`)
+    if (this.value != text) this.value = text                       // what is saved next is what the page shows
     this.shown.emit()
   }
 
@@ -463,10 +514,10 @@ export class StyleTab extends Div {
   private _legends(f: Figure, s: Style, colors: {groups: string[], curves: string[]}, markers: [string, number][] | null, step: boolean): void {
     const {description, grid} = f
     if (description == null) return
-    const names = this._labels.get(f.name)?.legend ?? {}, named = (t: string | null) => t == null ? t : names[t] ?? t
-    const heading = (t: string | null) => named(t) === "" ? null : named(t)
-    const entry = (e: any, group: number, curve: number): any => {
-      const out = {...e, label: named(e.label), dash: f.used.includes("lines.linewidth") ? this._dash(f, e.dash, s["lines.linewidth"]) : e.dash}
+    const names = this._labels.get(f.name)?.legend ?? {}, keys = f.labels.legend_keys
+    const heading = (t: string | null, key: string | undefined) => t == null ? t : ((new_text) => new_text === "" ? null : new_text)(names[key!] ?? t)
+    const entry = (e: any, group: number, curve: number, key: string | undefined): any => {
+      const out = {...e, label: names[key!] ?? e.label, dash: f.used.includes("lines.linewidth") ? this._dash(f, e.dash, s["lines.linewidth"]) : e.dash}
       if (group >= 0) {
         if (f.used.includes("colors.palette")) out.color = colors.groups[group]
         if (markers != null && e.marker != null) [out.marker, out.angle] = markers[group]
@@ -480,13 +531,15 @@ export class StyleTab extends Div {
     // without a size of its own the heading has in Python the size of the names; here it keeps the size that its control shows
     const as_built = ["legend.facet_fontsize", "legend.title_fontsize"].every((n) => same(s[n], f.start[n]))
     const sizes = {fontsize: s["legend.facet_fontsize"], title_fontsize: as_built ? f.legends[0]?.title_fontsize ?? null : s["legend.title_fontsize"]}
-    const above = f.legends.map((g, i) => ({...g, ...sizes, title: heading(g.title), entries: g.entries.map((e: any, k: number) => entry(e, i == 0 && f.groups > 0 ? k : -1, i == 0 && f.groups > 0 ? -1 : k))}))
+    const above = f.legends.map((g, i) => ({...g, ...sizes, title: heading(g.title, keys[i]?.[0]),
+                                              entries: g.entries.map((e: any, k: number) => entry(e, i == 0 && f.groups > 0 ? k : -1, i == 0 && f.groups > 0 ? -1 : k, keys[i]?.[1][k]))}))
     const place = s["legend.position"], size = f.used.includes("profile.markersize") ? px(s["profile.markersize"]) : description.marker_size
     const texts = s["auto_title"] === false ? [] : this._texts(f).map((t) => same(s["auto_title.facet_fontsize"], f.start["auto_title.facet_fontsize"]) ? t
       : {...t, fontsize: s["auto_title.facet_fontsize"]})
     if (f.inside != null) {
+      const flat = keys.flatMap(([, all]) => all)
       for (const legend of f.inside.legends) for (const [n, item] of legend.items.entries()) {
-        const e = entry(f.legends.flatMap((g) => g.entries)[n] ?? {}, n < f.groups ? n : -1, n < f.groups ? -1 : n - f.groups)
+        const e = entry(f.legends.flatMap((g) => g.entries)[n] ?? {}, n < f.groups ? n : -1, n < f.groups ? -1 : n - f.groups, flat[n])
         if (e.label != null) set(item, {label: e.label})
         for (const r of item.renderers) {
           if (e.color != null) set(r.glyph, {line_color: e.color, ...(r.glyph.type == "Scatter" ? {fill_color: e.color} : {})})
@@ -508,8 +561,8 @@ export class StyleTab extends Div {
       const ncol = !f.used.includes("legend.ncol") || same(s["legend.ncol"], f.start["legend.ncol"]) ? f.inside.ncol
         : Math.min(lines, Math.max(s["legend.ncol"], f.inside.least_ncol))
       for (const legend of f.inside.legends) if (legend.ncols !== ncol) legend.ncols = ncol
-      const inside = place != "inside" ? null : {...f.inside, above, ...sizes, frame: s["legend.frameon"], labels: f.inside.labels.map(named),
-                                                 title: heading(f.inside.title), ncol, rows: Math.ceil(lines / ncol)}
+      const inside = place != "inside" ? null : {...f.inside, above, ...sizes, frame: s["legend.frameon"], labels: f.inside.labels.map((t: string, n: number) => names[flat[n]] ?? t),
+                                                 title: heading(f.inside.title, keys[0]?.[0]), ncol, rows: Math.ceil(lines / ncol)}
       if (!same(this._plain(grid.inside), this._plain(inside))) grid.inside = inside
     }
     const legends = f.inside == null ? description.legends : place == "above" ? above : place == "none" ? [] : description.legends

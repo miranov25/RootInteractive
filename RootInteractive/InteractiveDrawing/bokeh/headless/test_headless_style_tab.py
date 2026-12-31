@@ -6,7 +6,8 @@ In plain words. The tab changes the look of the figures on the open page. Most t
 - g2: opening the tab changes nothing; Reset and choosing the old value give the first picture; no style changes a number or a row;
 - g3: what the controls show: a factor for different sizes, "different", grey for settings that are not used;
 - g4: Apply to all tabs: only settings that both use; a factor acts on Python's sizes; nothing is lost in silence;
-- g5: the state: in the snapshots, after Save page, in the log; for another page; a wrong text changes nothing;
+- g5: the state: in the snapshots with all settings, in the log; for another page; what does not fit is as in Python and is named;
+- g8: the findings of the reviews of 2026-12-31 (Claude3.RI, GPT43.RI, GPT44.RI);
 - g6: as a user: a slider, a menu, the keyboard, a small window; the time of a change with 100 plots.
 Author: Claude10.RI, 2026-12-30.
 """
@@ -50,7 +51,7 @@ def _histogram(name, *axes, profile=True):
 
 HISTOGRAMS = [_histogram("hp", ("y", 6, [0, 3]), TGL, SIDE, Q), _histogram("hz", ("z", 6, [0, 3]), TGL, SIDE, Q),
               _histogram("h2", ("y", 6, [0, 3]), TGL, SIDE, RUN, Q), _histogram("hc", ("y", 30, [.5, 2.2]), SIDE, Q, profile=False),
-              _histogram("h100", ("y", 6, [0, 3]), ("tgl", 5, [-1, 1]), ("many", 100, [-.5, 99.5]), Q)]
+              _histogram("hm", ("y", 6, [0, 3]), TGL, ("many", 5, [-.5, 99.5]), Q), _histogram("h100", ("y", 6, [0, 3]), ("tgl", 5, [-1, 1]), ("many", 100, [-.5, 99.5]), Q)]
 PROFILE = {"source": "hp_0", "facet_by": "side", "ncols": 2, "group_by": "q", "visualization_type": "scatter+line", "error": "sem",
            "min_entries": 3, "title": "y vs tgl  group:q"}
 GRIDS = {
@@ -139,8 +140,8 @@ class StylePage(Page):
 
 
 def _differ(a, b):
-    """How many pixels differ visibly."""
-    return -1 if a.shape != b.shape else int((np.abs(a - b).max(axis=2) > 8).sum())
+    """How many pixels differ visibly; pictures of another size are other pictures."""
+    return a.size if a.shape != b.shape else int((np.abs(a - b).max(axis=2) > 8).sum())
 
 
 # a value for each setting that is neither dfdraw's nor RootInteractive's start
@@ -480,22 +481,39 @@ def test_g5_a_state_written_in_python(pages, headless_session, folder):
     assert p.state() == style and p.errors == []
 
 
-@pytest.mark.parametrize("wrong,why", [
+RULES = [
     ("{", "no JSON"), ("[]", "no list of figures"), ('{"one": 3}', "no list of figures"), ('{"one": {"no.such": 3}}', "no setting no.such"),
-    ('{"one": {"profile.markersize": "13"}}', "no size"), ('{"one": {"profile.markersize": -1}}', "no size"),
-    ('{"one": {"grid.alpha": 1000}}', "no size"), ('{"one": {"colors.palette": "blue"}}', "not among"), ('{"one": {"axes.grid": 1}}', "not among"),
-    ('{"left": {"lines.linewidth": 4}, "one": {"lines.linewidth": null}}', "no size")])
-def test_g5_a_wrong_state_changes_nothing(demo, wrong, why):
-    demo.choose("profile.markersize", 11)
-    before, picture = demo.js("() => Y.tab.state()"), demo.picture()
-    demo.restore(wrong)
-    assert why in demo.message() and "nothing was changed" in demo.message()
-    assert demo.js("() => Y.tab.state()") == before and _differ(demo.picture(), picture) == 0
+    ('{"one": {"profile.markersize": "13"}}', "must be a number >= 0"), ('{"one": {"profile.markersize": -1}}', "must be a number >= 0"),
+    ('{"one": {"grid.alpha": 2}}', "must be a number from 0 to 1"), ('{"one": {"legend.ncol": 1.5}}', "must be a whole number >= 1"),
+    ('{"one": {"page.max_plot_height": 0}}', "must be a number >= 10"), ('{"one": {"page.min_fontsize": 0}}', "must be a number >= 1"),
+    ('{"one": {"font.size": 0}}', "must be a number > 0"), ('{"one": {"colors.palette": "blue"}}', "not among"),
+    ('{"one": {"axes.grid": 1}}', "not among"), ('{"one": {"lines.linewidth": null}}', "must be a number >= 0"), ('{"one": {"hist.alpha": 0.5}}', "does not use")]
+
+
+@pytest.mark.parametrize("wrong,why", RULES)
+def test_g5_what_does_not_fit_is_as_in_python(demo, wrong, why):
+    """In every way: set by a program and restored as a snapshot. The setting before is gone, the figure beside it gets its style, the page
+    says why, and what is saved next is what is drawn."""
+    first = demo.picture()
+    for way in ("text", "snapshot"):
+        demo.choose("profile.markersize", 11), demo.choose("grid.alpha", .9)
+        content = json.loads(wrong) if wrong.startswith('{"') and '"one": 3' not in wrong else None
+        content = wrong if content is None else json.dumps({**content, "hist": {"hist.alpha": .4}})
+        if way == "text":
+            demo.restore(content)
+            assert why in demo.message(), demo.message()
+        else:
+            out = demo.js("v => T.S.restore({controls: {...T.S.start, styles: {value: v}}})", content)
+            demo.settle()
+            assert len(out["problems"]) == 1 and out["problems"][0].startswith("styles: ") and why in out["problems"][0] and not out["failed"], out
+            assert why in demo.message()
+        assert demo.js("() => Y.state()") == demo.js("() => Y.tab.state()") == ({"hist": {"hist.alpha": .4}} if content != wrong else {})
+        assert _differ(demo.picture(), first) == 0
 
 
 def test_g5_a_figure_of_another_page_is_told(demo):
     demo.restore({"other": {"profile.markersize": 3}, "one": {"profile.markersize": 9}})
-    assert demo.js("() => Y.tab.state()") == {"one": {"profile.markersize": 9}} and "other" in demo.message()
+    assert demo.js("() => Y.tab.state()") == {"one": {"profile.markersize": 9}} and "not on this page: other" in demo.message()
 
 
 def test_g5_a_long_sequence_comes_back(demo):
@@ -603,3 +621,207 @@ def test_g7_every_control_is_a_setting_with_allowed_values():
             checkStyles({"a": {name: value}}, None)
     with pytest.raises(ValueError, match="does not have"):
         checkStyles({"a": {"fit.fontsize": 3}}, None)
+
+
+# ------------------------------------------------------------------ g8: the reviews of 2026-12-31
+
+def _file(p, name="mine"):
+    """The state of the tab "Style" as a snapshot has it now."""
+    assert p.js("n => T.S.save(n)", name) == name
+    return json.loads(p.js("n => T.S.snapshots.get(n).controls.styles.value", name))
+
+
+def test_g8_a_snapshot_has_all_settings_and_brings_the_picture_back(pages):
+    """The Architect's decision (proposal v0.3, chapter 2): the saved picture comes back, also when the style in Python is another one."""
+    p = pages("old python", {"1": [_figure("profile", "one", {"colors.palette": "tab20", "profile.markersize": 8})], "2": [_figure("histogram", "hist")]})
+    p.choose("lines.linewidth", 3)
+    saved = _file(p)
+    assert p.state() == {"one": {"lines.linewidth": 3}}
+    assert set(saved) == {"one", "hist"} and all(set(saved[n]) == set(p.js("n => Y.figure(n).used", n)) for n in saved)
+    assert saved["one"]["colors.palette"] == "tab20" and saved["one"]["lines.linewidth"] == 3 and saved["hist"]["hist.alpha"] == .7
+    file, pictures = p.js("() => T.S.file()"), []
+    for i in range(2):
+        p.open(i)
+        pictures.append(p.picture())
+    q = pages("new python", {"1": [_figure("profile", "one", {"colors.palette": "Dark2", "profile.markersize": 14, "font.size": 18})],
+                             "2": [_figure("histogram", "hist", {"hist.alpha": .2})]})
+    assert q.js("t => T.S.load(t)", file)
+    for turn in (1, 2):
+        out = q.js("() => T.S.go('mine')")
+        assert out["problems"] == out["missing"] == [], out
+        for i in range(2):
+            q.open(i)
+            assert _differ(q.picture(), pictures[i]) == 0, (turn, i)
+        q.js("() => T.S.go('start')")
+    # a state with only some settings: the others are as in Python
+    q.restore({"one": {"lines.linewidth": 3}})
+    assert q.state() == {"one": {"lines.linewidth": 3}}
+
+
+def test_g8_a_snapshot_directly_after_a_change(demo):
+    """The widgets of the tab, without a pause: a menu, a slider with a key, a slider that still moves, and a text that is still written."""
+    page = demo.page
+    page.locator(".bk-tab", has_text="Style").first.click()
+    cell = lambda n: page.locator(f'.ri-style:not(.ri-labels) .ri-control[data-name="{n}"]').first
+    cell("legend.position").locator("select").select_option(label="inside")
+    assert _file(demo)["one"]["legend.position"] == "inside"
+    cell("profile.markersize").locator("input").focus()
+    page.keyboard.press("ArrowRight")
+    assert _file(demo)["one"]["profile.markersize"] == 8.5
+    for size in (9, 9.5):                                    # slowly: the slider keeps the focus after its value is written
+        page.wait_for_timeout(300)
+        page.keyboard.press("ArrowRight")
+        assert _file(demo)["one"]["profile.markersize"] == size
+    assert demo.js("""() => { Y.tab.choose('profile.markersize', 13, Y.tab.look_up('profile.markersize')); const labels = T.M().find(m => m.type === 'LabelsTab')
+        labels.choose(Y.figure('one'), 'title', null, 'half'); T.S.save('now'); const c = T.S.snapshots.get('now').controls
+        return [JSON.parse(c.styles.value).one['profile.markersize'], JSON.parse(c.labels.value)] }""") == [13, {"one": {"title": "half"}}]
+    # a restore while a change waits to be written: the change does not come back afterwards
+    demo.js("() => T.S.go('start')")
+    demo.js("() => { Y.tab.choose('profile.markersize', 16, Y.tab.look_up('profile.markersize')); return T.S.go('start') }")
+    page.wait_for_timeout(300)
+    assert demo.state() == {}
+    page.locator(".bk-tab", has_text="Ranges").first.click()
+
+
+def test_g8_the_same_state_after_two_histories(demo):
+    """A state with parts that do not fit, restored in the tab "Snapshots": one picture, and the message there."""
+    wrong = {"styles": {"one": {"colors.palette": "Set3", "lines.linewidth": 4}, "gone": {"font.size": 9}}, "labels": {"one": {"title": "negative tracks", "no_such": "x"}}}
+    seen = []
+    for before in ({}, {"styles": {"one": {"colors.palette": "Dark2", "profile.markersize": 17}}, "labels": {"one": {"title": "positive tracks", "xlabel": "x"}}}):
+        restore = lambda c: demo.js("c => T.S.restore({controls: {...T.S.start, ...Object.fromEntries(Object.entries(c).map(([k, v]) => [k, {value: JSON.stringify(v)}]))}})", c)
+        restore(before)
+        out = restore(wrong)
+        demo.settle()
+        assert [any(w in x for x in out["problems"]) for w in ("Set3", "gone", "no_such")] == [True] * 3, out
+        seen.append((demo.picture(), demo.state(), demo.js("() => T.S.capture().controls.labels.value")))
+    assert _differ(seen[0][0], seen[1][0]) == 0 and seen[0][1:] == seen[1][1:] == ({"one": {"lines.linewidth": 4}}, '{"one":{"title":"negative tracks"}}')
+    demo.js("() => T.S.go('start')")
+
+
+def test_g8_two_figures_with_one_name_are_refused(tmp_path):
+    """The saved title of one figure stood over the other one after a change of their order."""
+    a, b = _figure("profile", "a"), _figure("histogram", "a")
+    with pytest.raises(ValueError, match="style_controls: 2 figures have the name 'a'. Give each figure its own name"):
+        _write(tmp_path / "x.html", {"0": [a], "1": [b]})
+
+
+def test_g8_a_state_follows_the_figure_not_the_order(pages):
+    figures = {n: [_figure(k, n, title=n)] for n, k in (("a", "profile"), ("b", "several Y"), ("a (2)", "histogram"))}
+    p = pages("order 1", figures)
+    p.js("() => { const l = T.M().find(m => m.type === 'LabelsTab'); for (const n of ['a', 'a (2)']) { l.choose(Y.figure(n), 'title', null, 'NEW ' + n); l.finish() } }")
+    p.choose("profile.markersize", 14)
+    assert p.js("n => T.S.save(n)", "mine") == "mine"
+    q = pages("order 2", dict(reversed(figures.items())))
+    assert q.js("t => T.S.load(t)", p.js("() => T.S.file()")) and q.js("() => T.S.go('mine')")["problems"] == []
+    title = "n => Y.figure(n).description.texts.map(t => t.text)[0]"
+    assert [q.js(title, n) for n in figures] == ["NEW a", "b", "NEW a (2)"] and q.state() == {"a": {"profile.markersize": 14}}
+
+
+def test_g8_every_figure_draws_every_choice(pages):
+    """Own palettes, markers and grid lines of one figure stand in the menus of all: another figure draws them as in Python, or not at all."""
+    own = {"colors.palette": ["#ff0000", "#00aa00", "#0000ff"], "markers.cycle": ["D", "v", "s"], "grid.linestyle": "-."}
+    p = pages("own choices", {"0": [_figure("profile", "a")], "1": [_figure("profile", "b", own)], "2": [_figure("profile", "c", {"colors.palette": "plasma"})]}, page_layout=WINDOW)
+    q = pages("own in python", {"0": [_figure("profile", "a", own)], "1": [_figure("profile", "c", {"colors.palette": "plasma"})]}, page_layout=WINDOW)
+    for name, value in own.items():
+        p.choose(name, value)
+    assert _differ(p.picture(), q.picture()) <= 20
+    glyph = p.js("() => Y.figure('a').parts.filter(x => x[1] === 'markers').map(([m, , k]) => { const g = m.glyph ?? m; return [k, (g.line_color.value ?? g.line_color), g.marker.value ?? g.marker] })")
+    assert {tuple(g) for g in glyph} == {(0, "#ff0000", "square"), (1, "#00aa00", "inverted_triangle"), (2, "#0000ff", "square")}
+    p.js("() => Y.tab.reset()"), p.open(1)
+    p.js("() => Y.tab.apply_to_all()"), p.open(0)
+    assert _differ(p.picture(), q.picture()) <= 20, "the same with Apply to all tabs"
+    p.restore({"a": {"colors.palette": "plasma"}}), q.open(1)
+    assert _differ(p.picture(), q.picture()) <= 20
+    _back(p)
+    # every palette of the menu: the colours of the page are those of Python
+    from RootInteractive.InteractiveDrawing.bokeh.styleTable import groupColors
+    for label, value in p.js("() => Y.tab.controls['colors.palette'].options"):
+        p.choose("colors.palette", value)
+        drawn = p.js("() => Object.fromEntries(Y.figure('a').parts.filter(x => x[1] === 'line').map(([m, , k]) => { const g = m.glyph ?? m; return [k, g.line_color.value ?? g.line_color] }))")
+        assert [drawn[str(k)].lower() for k in range(3)] == [c.lower() for c in groupColors(value, 3)[:3]], label
+    _back(p)
+
+
+def test_g8_apply_to_all_leaves_a_grey_setting(pages):
+    """Report of GPT43.RI: the place of a legend that is not inside changed unseen, and appeared later."""
+    p = pages("grey", {"0": [_figure("profile", "left"), _figure("profile", "right")], "1": [_figure("profile", "c")], "2": [_figure("profile", "d", {"legend.position": "inside"})]})
+    p.restore({"left": {"legend.position": "inside", "legend.loc": "lower left"}})
+    for _ in range(2):
+        p.js("() => Y.tab.apply_to_all()")
+    state = p.state()
+    assert "c" not in state and state["d"] == {"legend.loc": "lower left"} and "legend" in p.message(), "the legend of d is inside, so its place is used"
+    p.restore({"left": {"legend.position": "inside", "legend.loc": "lower left"}, "right": {"legend.position": "inside", "legend.loc": "lower left"}})
+    p.js("() => Y.tab.apply_to_all()")
+    assert p.state()["c"] == {"legend.position": "inside", "legend.loc": "lower left"}
+
+
+def test_g8_a_size_that_is_zero_in_python(pages):
+    """Reports of Claude3.RI and GPT43.RI: with caps of 0, 3 and 6 pt the slider shows a factor, not "different"."""
+    p = pages("caps", {"0": [_figure("profile", n, {"profile.capsize": c}) for n, c in (("a", 0), ("b", 3), ("c", 6))], "1": [_figure("profile", "d", {"profile.capsize": 4})]})
+    shown = lambda: _shown(p, "profile.capsize")
+    assert shown() == {"used": True, "value": None, "factor": 1, "different": False, "zero": True}
+    p.choose("profile.capsize", 2)
+    assert p.state() == {"b": {"profile.capsize": 6}, "c": {"profile.capsize": 12}} and shown()["factor"] == 2 and not shown()["different"]
+    p.js("() => Y.tab.apply_to_all()")
+    assert p.state()["d"] == {"profile.capsize": 8}
+    p.restore({"a": {"profile.capsize": 1}, "b": {"profile.capsize": 6}})
+    assert shown()["different"]
+
+
+def test_g8_figures_side_by_side_have_the_texts_of_their_width(pages):
+    """Report of Claude3.RI: two figures side by side had the fonts of the whole page, so the headings overlapped. Now they are as in a window
+    of their own width: the fonts, no heading wider than its plot, and a title of several lines has its room."""
+    title = "a long title that needs two lines where the figure has only the half of the window, so the plots become lower"
+    five = {"source": "hm_0", "facet_by": "many", "ncols": 5, "title": title}
+    p = pages("side by side", {"two": [_figure("profile", n, title=title) for n in "ab"], "five": [_figure("profile", n, **five) for n in "cd"]})
+    alone = pages("alone", {"two": [_figure("profile", "a", title=title)], "five": [_figure("profile", "c", **five)]})
+    look = """() => Y.tab.figures.filter(f => f.tab === Y.tab.tabs.active).map(f => { const c = f.grid.look.cells[0], g = document.createElement('canvas').getContext('2d')
+        const view = [...Bokeh.index.query(v => v.model === f.grid)][0], box = view.el.getBoundingClientRect(), fit = [...Bokeh.index.query(v => v.model.type === 'PageFit')][0]
+        return {width: box.width, plot: c[0].inner_width, says: f.grid.plot_width(box.width), font: parseFloat(c[0].title.text_font_size),
+                headings: c.map(x => { g.font = `${x.title.text_font_size} Helvetica, Arial, sans-serif`; return g.measureText(x.title.text).width }),
+                free: fit.child_views[1].el.getBoundingClientRect().top - box.bottom, lines: f.description.texts.length} })"""
+    try:
+        for width, height in ((1300, 900), (1300, 420), (1000, 420)):
+            p.page.set_viewport_size({"width": width, "height": height}), alone.page.set_viewport_size({"width": width // 2, "height": height})
+            for tab in range(2):
+                p.open(tab), alone.open(tab), p.settle(), alone.settle()
+                for one in p.js(look):
+                    assert abs(one["width"] - width / 2) <= 1 and abs(one["says"] - one["plot"]) <= 2 and one["free"] >= -1, (width, height, tab, one)
+                    assert max(one["headings"]) <= one["plot"] + 6 or one["font"] < 9.5, (width, tab, one)
+                    assert abs(one["font"] - alone.js(look)[0]["font"]) < .3, (width, height, tab, one["font"], alone.js(look)[0]["font"])
+    finally:
+        for page in (p, alone):
+            page.page.set_viewport_size({"width": 1300, "height": 900})
+
+
+def test_g8_a_long_session_with_bins_and_cuts(demo):
+    """Style, labels, cuts and other tabs in a random order; then the same final state on the page as it opened: the same pictures."""
+    r, settings = np.random.default_rng(11), sorted(set(CONTROLS) - {"page.max_plot_height"})
+    cut = "([n, a, b]) => { T.M().find(m => m.type === 'RangeSlider' && m.title === n).value = [a, b] }"
+    for step in range(40):
+        k = r.integers(0, 8)
+        if k == 0:
+            demo.js("i => T.open(i)", int(r.integers(0, 3)))
+        elif k == 1:
+            demo.js(cut, ["tgl", float(-r.uniform(.2, .9)), float(r.uniform(.2, .9))])
+        elif k == 2:
+            demo.js("t => { const l = T.M().find(m => m.type === 'LabelsTab'), f = l.open_figures()[0]; l.choose(f, 'title', null, t); l.finish() }", f"title {step}")
+        else:
+            name = settings[r.integers(0, len(settings))]
+            if _shown(demo, name)["used"]:
+                demo.js("([n, v]) => Y.choose(n, v)", [name, OTHER[name] if _shown(demo, name)["factor"] is None else 1.4])
+    demo.settle()
+    assert demo.js("() => T.S.save('long')") == "long"
+    now, pictures = demo.all(), []
+    for i in range(3):
+        demo.open(i)
+        pictures.append(demo.picture())
+    file = demo.js("() => T.S.file()")
+    fresh = StylePage(demo.session, demo.path)
+    assert fresh.js("t => T.S.load(t)", file) and fresh.js("() => T.S.go('long')")["problems"] == []
+    for i in range(3):
+        fresh.open(i)
+        assert _differ(fresh.picture(), pictures[i]) == 0, i
+    assert fresh.all() == now
+    fresh.close()
+    demo.js("() => T.S.go('start')")
