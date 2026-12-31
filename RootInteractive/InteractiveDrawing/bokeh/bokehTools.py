@@ -2954,9 +2954,14 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
         items = []
         for e in entries:
             stand_ins = []
-            if e["dash"] != "none":
-                stand_ins.append(fig.line(x=x_name, y=y_name, source=no_position, line_color=e["color"], line_dash=e["dash"],
+            both = bool(styled and histtype)             # the tab Style can change a filled histogram into a line and back
+            if e["dash"] != "none" or both:
+                stand_ins.append(fig.line(x=x_name, y=y_name, source=no_position, line_color=e["color"],
+                                          line_dash="solid" if e["dash"] == "none" else e["dash"], line_alpha=float(e["dash"] != "none"),
                                           line_width=line_px if marked else 2))
+            if both and e["marker"] is None:
+                stand_ins.append(fig.scatter(x=x_name, y=y_name, source=no_position, marker="square", size=size, fill_color=e["color"],
+                                             line_color=e["color"], fill_alpha=0, line_alpha=0))
             if e["marker"] is not None:
                 marker = "diamond" if e["marker"] == "square" and e["angle"] else e["marker"]
                 stand_ins.append(fig.scatter(x=x_name, y=y_name, source=no_position, marker=marker, size=size,
@@ -3149,6 +3154,8 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
         grid.inside = inside
     if styled:
         start = startStyle(style, structure["legend"], structure["texts"])
+        if histtype:
+            start["hist.histtype"] = histtype                      # the parameter of the figure wins over the style
         own_size = marked and "size" in (variables[-1] if isinstance(variables[-1], dict) else {})
         used = {"page.max_plot_height", "figure.facecolor", "font.size", "axes.titlesize", "xtick.labelsize", "ytick.labelsize",
                 "page.min_fontsize", "axes.grid", "grid.alpha", "grid.linestyle"}

@@ -67,8 +67,9 @@ GRIDS = {
 
 def _figure(kind, name, style=None, **options):
     counts = kind in ("histogram", "steps")
+    grid = {k: v for k, v in copy.deepcopy(GRIDS[kind]).items() if k != "histtype" or "hist.histtype" not in (style or {})}     # the parameter wins
     return [["bin_center_0"] if counts else ["bin_center_1"], ["bin_count"] if counts else ["mean"],
-            {**copy.deepcopy(GRIDS[kind]), "name": name, **({"style": style} if style else {}), **options}]
+            {**grid, "name": name, **({"style": style} if style else {}), **options}]
 
 
 def _write(path, tabs, **options):
@@ -283,6 +284,21 @@ def test_g2_the_tab_changes_nothing_by_itself(pages):
         p.open(i), q.open(i)
         assert _differ(p.picture(), q.picture()) <= 20, i
     assert q.js("() => T.M().filter(m => m.type === 'StyleTab').length") == 0
+
+
+def test_g2_the_tab_changes_no_kind_of_figure(pages):
+    """Every kind, also with a parameter that wins over the style, such as histtype="step"."""
+    tabs = {str(i): [_figure(k, f"a{i}")] for i, k in enumerate(GRIDS) if k != "100 plots"}
+    tabs["bar"] = [_figure("steps", "bar", histtype="bar")]
+    p = pages("kinds with", tabs, page_layout={"max_plot_height": 250}, snapshots=None)
+    q = pages("kinds without", tabs, page_layout={"max_plot_height": 250}, snapshots=None, style_controls=False)
+    q.js("n => { Y.tab = {tabs: T.M().find(m => m.type === 'LazyTabs' && m.tabs.length === n)} }", len(tabs))
+    wrong = []
+    for i, kind in enumerate(tabs):
+        p.open(i), q.open(i)
+        if _differ(p.picture(), q.picture()) > 20:
+            wrong.append(tabs[kind][0][2]["name"])
+    assert wrong == [] and p.errors == q.errors == []
 
 
 def test_g2_no_number_and_no_row_changes(demo):

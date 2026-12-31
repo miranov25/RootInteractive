@@ -434,6 +434,10 @@ export class StyleTab extends Div {
         const e = entry(f.legends.flatMap((g) => g.entries)[n] ?? {}, n < f.groups ? n : -1, n < f.groups ? -1 : n - f.groups)
         for (const r of item.renderers) {
           if (e.color != null) set(r.glyph, {line_color: e.color, ...(r.glyph.type == "Scatter" ? {fill_color: e.color} : {})})
+          if (f.used.includes("hist.histtype")) {
+            const shown = (r.glyph.type == "Line" ? e.dash != "none" : e.marker != null) ? 1 : 0
+            set(r.glyph, {line_alpha: shown, ...(r.glyph.type == "Scatter" ? {fill_alpha: shown} : {})})
+          }
           if (r.glyph.type == "Scatter" && e.marker != null) {
             const diamond = e.marker == "square" && e.angle != 0                      // Bokeh's legend does not turn a marker
             set(r.glyph, {marker: diamond ? "diamond" : e.marker, angle: diamond ? 0 : e.angle, ...(f.used.includes("profile.markersize") ? {size} : {})})
