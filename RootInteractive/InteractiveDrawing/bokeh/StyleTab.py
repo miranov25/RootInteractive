@@ -2,7 +2,7 @@
 
 In plain words. The page option style_controls=True adds the tab "Style" to the controls. It changes the look of the figures of the open
 tab: every figure has its own style, beginning with the one from Python. No histogram is calculated again. The state of the tab is one
-control named "styles". On the page and in the log it holds only what differs from Python: {"name of the figure":
+control named "styles"; it holds the choices of the tab "Statistics" too (StatisticsTab.py). On the page and in the log it holds only what differs from Python: {"name of the figure":
 {"profile.markersize": 13}}. A snapshot saves all settings of all figures (the Architect's decision, proposal v0.3, chapter 2): it brings
 the saved picture back, also when the style in Python is another one meanwhile. What a state does not have is as in Python.
 - A saved style belongs to a figure by its name. So two figures with one name are refused.
@@ -15,7 +15,7 @@ from bokeh.core.properties import Any, List, String
 from bokeh.models import Column, Div, TabPanel
 
 from RootInteractive.InteractiveDrawing.bokeh.LabelsTab import addLabelsTab
-from RootInteractive.InteractiveDrawing.bokeh.PageStates import controlTabs
+from RootInteractive.InteractiveDrawing.bokeh.StatisticsTab import STATISTICS, addStatisticsTab
 from RootInteractive.InteractiveDrawing.bokeh.styleSettings import SETTINGS, checkValue, limitsOf, mixWithWhite
 from RootInteractive.InteractiveDrawing.bokeh.styleTable import (NOT_GIVEN, bokehMarker, fontPoints, groupColors, lineDash, paletteColors,
                                                                   styleValue)
@@ -64,6 +64,13 @@ CONTROLS = {
     "hist.alpha": _slider("histogram: opacity", 0, 1, .05),
     "hist.edgecolor": _menu("histogram: edges", [["black", "black"], ["grey", "gray"], ["none", "none"]]),
     "hist.linewidth": _slider("histogram: edge width, pt", 0, 5, .25, True),
+    "stats.show": _menu("statistics box", YES_NO),
+    "stats.fields": _menu("box: numbers", [["N, mean, spread", ["n", "mean", "std"]], ["N", ["n"]], ["N, median, MAD", ["n", "median", "mad"]],
+                                           ["N, mean, spread, min, max", ["n", "mean", "std", "min", "max"]],
+                                           ["X and Y, correlation", ["n", "mean_x", "mean_y", "std_x", "std_y", "corr"]]]),
+    "stats.position": _menu("box: place", [[p, p] for p in ("upper right", "upper left", "lower right", "lower left")]),
+    "stats.fontsize": _slider("box: font, pt", 5, 20, 1, True),
+    "stats.alpha": _slider("box: opacity", 0, 1, .05),
     "figure.facecolor": _menu("background", [["white", "white"], ["light grey", "#f4f4f4"], ["cream", "#fffbe6"]]),
     "page.max_plot_height": _slider("largest plot height, px", 100, 800, 10),
 }
@@ -75,6 +82,7 @@ SUBTABS = {
     "Grid lines": ["axes.grid", "grid.alpha", "grid.linestyle"],
     "Curves": ["colors.palette", "profile.markersize", "lines.linewidth", "markers.cycle", "profile.error_bars", "profile.capsize"],
     "Histogram": ["hist.histtype", "hist.alpha", "hist.edgecolor", "hist.linewidth"],
+    "Statistics box": ["stats.show", "stats.fields", "stats.position", "stats.fontsize", "stats.alpha"],
     "Layout": ["figure.facecolor", "page.max_plot_height"],
 }
 
@@ -85,7 +93,7 @@ class StyleTab(Div):
 
     value = String(default="{}", help="the state: for each figure the settings that differ from Python, as JSON")
     figures = List(Any, help="for each figure: name, tab, start, used, parts (see figureStyle)")
-    controls = Any(default={}, help="CONTROLS")
+    controls = Any(default={}, help="CONTROLS, and STATISTICS of the tab Statistics")
     subtabs = Any(default={}, help="SUBTABS")
     tabs = Any(default=None, help="the tabs of the figures, or None")
 
@@ -153,7 +161,7 @@ def dashes(options, start):
 
 def controlsOf(figures):
     """CONTROLS with the values of Python: menus have them as an option, sliders reach them."""
-    out = copy.deepcopy(CONTROLS)
+    out = copy.deepcopy({**CONTROLS, **STATISTICS})
     for name, c in out.items():
         values = [f["start"][name] for f in figures if name in f["used"]]
         if c["kind"] == "menu":
@@ -175,6 +183,10 @@ def checkStyles(content, names):
     """The state of the tab in Python (for tests and files): {figure: {setting: value}}, each value checked."""
     for figure, style in content.items():
         for name, value in style.items():
+            if name in STATISTICS:
+                if value not in [v for _, v in STATISTICS[name]["options"]]:
+                    raise ValueError(f"{CONTROL}: {figure!r}: {name} must be one of {[v for _, v in STATISTICS[name]['options']]}, not {value!r}")
+                continue
             if name not in CONTROLS:
                 raise ValueError(f"{CONTROL}: {figure!r} has the setting {name!r}, which the tab does not have")
             if not (name == "legend.position" and value == "none"):
@@ -183,7 +195,7 @@ def checkStyles(content, names):
 
 
 def addStyleTab(widgetList, figures, tabs, controls, titles, labels=False):
-    """The controls with the tab "Style" after the other tabs; `figures`: figureStyle of each grid, `tabs`: the tabs of the figures."""
+    """The controls with the tabs "Statistics" and "Style" after the other tabs; `figures`: figureStyle of each grid, `tabs`: the tabs of the figures."""
     if not figures:
         raise ValueError("style_controls: no figure of this page has a style; the tab Style changes grids of facets and groups")
     names = [f["name"] for f in figures]
@@ -198,7 +210,7 @@ def addStyleTab(widgetList, figures, tabs, controls, titles, labels=False):
             f[key] = f[key](menus[setting]["options"]) if f[key] is not None else None
         f["tab"] = next((i for i, t in enumerate(titles) if f["grid"] in t.references()), 0) if titles else 0
     tab = StyleTab(figures=figures, controls=menus, subtabs=SUBTABS, tabs=tabs, sizing_mode="stretch_width", name="ri_style")
-    widgetList = controlTabs(widgetList)
+    widgetList = addStatisticsTab(widgetList, tab)
     widgetList.renderers = list(widgetList.renderers) + [[]]
     widgetList.tabs = list(widgetList.tabs) + [TabPanel(title=TAB_TITLE, child=Column(tab, sizing_mode="stretch_width"))]
     controls.append({"name": CONTROL, "kind": "style", "widgets": [tab], "popup": None, "toggle": None, "filter": None, "limits": None,

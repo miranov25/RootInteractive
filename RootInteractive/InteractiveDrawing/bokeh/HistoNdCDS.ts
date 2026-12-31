@@ -428,33 +428,38 @@ export class HistoNdCDS extends ColumnarDataSource {
   // PHASE_5_6, the memory work: the cell of each row for the projection onto all axes but axis_idx, shared with every other
   // histogram of the table that has the same axes (RowCells.ts). The profile with dfdraw's statistics uses these instead of
   // the bins, the row order and the sorted copies above.
-  private _row_cells: Map<number, {key: string, cells: RowCells}> = new Map()
+  private _row_cells: Map<unknown, {key: string, cells: RowCells}> = new Map()
 
   public row_cells(axis_idx: number): RowCells {
+    return this.cells_over(this.sample_variables.map((_v: string, i: number) => i).filter((i: number) => i !== axis_idx), axis_idx)
+  }
+
+  // the cells of the rows over some of the axes, in ascending order. user: who reads them; its earlier cells are given back when it
+  // asks for other ones. (PHASE_5_7: the statistics box of a plot needs the cells of facets and groups alone.)
+  public cells_over(of_axes: number[], user: unknown): RowCells {
     if(this._stale_range){
       this.update_range()
     }
-    const axes: CellAxis[] = []
-    for(let i = 0; i < this.dim; i++){
-      if(i === axis_idx) continue
-      axes.push({variable: this.sample_variables[i], nbins: this._nbins[i], range_min: this._range_min[i],
-                 range_max: this._range_max[i], scale: this._transform_scale[i], origin: this._transform_origin[i],
-                 edges: this._bin_edges[i]})
-    }
+    const axes: CellAxis[] = of_axes.map((i) => ({variable: this.sample_variables[i], nbins: this._nbins[i], range_min: this._range_min[i],
+                                                  range_max: this._range_max[i], scale: this._transform_scale[i],
+                                                  origin: this._transform_origin[i], edges: this._bin_edges[i]}))
     const key = JSON.stringify(axes.map(a => [a.variable, a.nbins, a.range_min, a.range_max]))
     const table = cells_of_table(this.source)
-    const before = this._row_cells.get(axis_idx)
-    if(before != null && before.key !== key){
-      this._row_cells.delete(axis_idx)
-      if(![...this._row_cells.values()].some(c => c.key === before.key)) table.release(this, before.key)
-    }
+    if(this._row_cells.get(user)?.key !== key) this.release_cells(user)
     const n_rows = this.source.get_length()!
     const cells = table.get(this, key, n_rows, (version: number) => {
       const columns = axes.map(a => this.source.get_column(a.variable) as ArrayLike<number>)
       return compute_cells(columns, axes, n_rows, version)
     })
-    this._row_cells.set(axis_idx, {key, cells})
+    this._row_cells.set(user, {key, cells})
     return cells
+  }
+
+  public release_cells(user: unknown): void {
+    const before = this._row_cells.get(user)
+    if(before == null) return
+    this._row_cells.delete(user)
+    if(![...this._row_cells.values()].some(c => c.key === before.key)) cells_of_table(this.source).release(this, before.key)
   }
 
   // the range of one axis, as the bins use it

@@ -486,6 +486,11 @@ export class HistoNdProfile extends ColumnarDataSource {
         }
   }
 
+  // PHASE_5_7, for the statistics box: the weights of a series, whether they are weights or a selection, whether it is no condition
+  series_of(weights: any): {weights: string | null, kind: string, refused: boolean} {
+    return this._series(Array.isArray(weights) ? weights[0] ?? null : weights)
+  }
+
   // PHASE_5_3 stage 2: the kind and the median rule of one weight series, and whether a selection of it is no condition
   private _series(current_weights: string | null): {weights: string | null, kind: string, rule: string, refused: boolean} {
     const weights = current_weights == null || current_weights === "None" ? null : current_weights

@@ -19,10 +19,12 @@ export type Control = {kind: "slider" | "menu", text: string, range: [number, nu
 // a state as it will be used, and what does not fit
 export type Checked = {text: string, notes: string[]}
 type Part = [any, string, number, number, string]                // model, what it is, group, curve, its Y column
+// for the mean and the median: the column of Y, and the columns of the ends of the two kinds of error bars
+type Choices = {[central: string]: {y: string, sem?: [string, string], std?: [string, string]}}
 export type Figure = {name: string, tab: number, grid: any, start: Style, used: string[], parts: Part[],
                       colors: {[label: string]: {value: any, drawn: string[][], groups: string[], curves: string[]}}, pairs: number | null,
                       markers: {[label: string]: {value: any, groups: [string, number][]}} | null, dashes: {[code: string]: any}, patterns: number[][],
-                      facets: number, counts: boolean, description: any, texts: any[], legends: any[], inside: any, groups: number,
+                      facets: number, counts: boolean, choices: Choices[] | null, statistics: any, boxes: any[], y_labels: {[central: string]: string}, description: any, texts: any[], legends: any[], inside: any, groups: number,
                       labels: {models: [any, string, string][], headings: {[key: string]: string}, legend: {[key: string]: string}, title: string, selection: string,
                                legend_keys: [string, string[]][], xlabel: string | null, ylabel: string | null}}
 // the texts that the control tab "Labels" changed (LabelsTab.ts); headings and names of the legend by their bin or curve (gridLabels)
@@ -61,9 +63,15 @@ export class StyleTabView extends DivView {
   model: StyleTab
   private _open = 0
 
+  // the tab "Statistics" shows other settings of the same figures (StatisticsTab.ts)
+  get tab(): StyleTab { return this.model }
+  get subtabs(): {[title: string]: string[]} { return this.model.subtabs }
+  // what Reset and "Apply to all tabs" act on: the look, not the statistics
+  get names(): string[] { return Object.keys(this.model.controls).filter((n) => !n.startsWith("statistics.")) }
+
   override connect_signals(): void {
     super.connect_signals()
-    this.connect(this.model.shown, () => this._draw())
+    this.connect(this.tab.shown, () => this._draw())
   }
 
   override render(): void {
@@ -83,7 +91,7 @@ export class StyleTabView extends DivView {
   }
 
   private _control(name: string): HTMLElement {
-    const c = this.model.controls[name] as Control, shown = this.model.look_up(name)
+    const c = this.tab.controls[name] as Control, shown = this.tab.look_up(name)
     const cell = document.createElement("label"), text = document.createElement("span"), title = document.createElement("span"), value = document.createElement("b")
     cell.className = "ri-control"
     cell.title = shown.zero ? `${name}; a size 0 in Python stays 0` : name
@@ -103,12 +111,12 @@ export class StyleTabView extends DivView {
       if (shown.used) write(Number(at))
       // while the slider moves, the page draws once per picture of the browser, always the last value: 100 plots need about a second
       let waiting = false
-      const now = () => { if (waiting) { waiting = false; this.model.choose(name, Number(input.value), shown) } }
+      const now = () => { if (waiting) { waiting = false; this.tab.choose(name, Number(input.value), shown) } }
       input.addEventListener("input", () => {
         write(Number(input.value))
         if (!waiting) { waiting = true; requestAnimationFrame(now) }
       })
-      input.addEventListener("change", () => { now(); this.model.finish() })
+      input.addEventListener("change", () => { now(); this.tab.finish() })
     } else {
       const options = c.options, at = options.findIndex(([, v]) => same(v, shown.value))
       title.textContent = c.text
@@ -119,7 +127,7 @@ export class StyleTabView extends DivView {
       }
       options.forEach(([label], i) => input.append(new Option(label, String(i))))
       input.value = shown.different || !shown.used ? "" : String(at)
-      input.addEventListener("change", () => { this.model.choose(name, options[Number(input.value)][1], shown); this.model.finish() })
+      input.addEventListener("change", () => { this.tab.choose(name, options[Number(input.value)][1], shown); this.tab.finish() })
     }
     if (!shown.used) cell.classList.add("ri-off")
     cell.append(input)
@@ -128,12 +136,12 @@ export class StyleTabView extends DivView {
 
   private _draw(): void {
     if (this.markup_el == null) return
-    const {model} = this, names = Object.keys(model.subtabs), root = this.markup_el.getRootNode() as any
+    const {tab: model, subtabs} = this, names = Object.keys(subtabs), root = this.markup_el.getRootNode() as any
     const was = root.activeElement as HTMLElement | null, focus = was?.closest?.("[data-name]")?.getAttribute("data-name") ?? null
     const all = document.createElement("div"), style = document.createElement("style"), left = document.createElement("div"), bar = document.createElement("div")
     const row = document.createElement("div"), right = document.createElement("div"), message = document.createElement("div")
     style.textContent = CSS
-    all.className = "ri-style"
+    all.className = `ri-style${this.model.type == "StyleTab" ? "" : " ri-statistics"}`
     left.className = "ri-left"
     bar.className = "ri-bar"
     bar.setAttribute("role", "tablist")
@@ -143,12 +151,12 @@ export class StyleTabView extends DivView {
       bar.append(b)
     })
     row.className = "ri-row"
-    row.append(...(model.subtabs[names[this._open]] as string[]).map((n) => this._control(n)))
-    left.append(bar, row)
+    row.append(...subtabs[names[this._open]].map((n) => this._control(n)))
+    left.append(...(names.length > 1 ? [bar] : []), row)
     right.className = "ri-right"
     const figures = model.open_figures().length > 0
-    const reset = this._button("Reset", "the open tab as Python made it", () => model.reset())
-    const apply = this._button("Apply to all tabs", "give the settings of the open tab to the figures of all tabs that use them", () => model.apply_to_all())
+    const reset = this._button("Reset", "the open tab as Python made it", () => model.reset(this.names))
+    const apply = this._button("Apply to all tabs", "give the settings of the open tab to the figures of all tabs that use them", () => model.apply_to_all(this.names))
     reset.disabled = apply.disabled = !figures
     right.append(reset, apply)
     message.className = "ri-message"
@@ -233,6 +241,8 @@ export class StyleTab extends Div {
   private _acts(f: Figure, name: string, style: Style = this._styles.get(f.name)!): boolean {
     if (!f.used.includes(name)) return false
     if (["legend.loc", "legend.frameon", "legend.ncol"].includes(name)) return style["legend.position"] == "inside"
+    if (name.startsWith("stats.") && name != "stats.show") return style["stats.show"] === true
+    if (name == "statistics.error" || name == "profile.capsize") return style["profile.error_bars"] !== false
     if (name.startsWith("legend.") && name != "legend.position") return style["legend.position"] != "none"
     if (name == "auto_title" || name == "auto_title.facet_fontsize") {
       return this._texts(f).length > 0 && (name == "auto_title" || style["auto_title"] !== false)
@@ -251,8 +261,14 @@ export class StyleTab extends Div {
     const f = (this.figures as Figure[]).find((f) => f.name == name)
     if (f == null || same(labels, this._labels.get(name) ?? {})) return
     this._labels.set(name, labels)
+    this._write_texts(f, labels)
+    this._apply(f)
+    this.shown.emit()
+  }
+  private _write_texts(f: Figure, labels: Labels, only?: string[]): void {
     const html = (text: string) => text.split("\n").map((l) => l.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")).join("<br>")
     for (const [model, what, own] of f.labels.models) {
+      if (only != null && !only.includes(what)) continue
       if (what == "heading") set(model, {text: (labels.headings?.[own] ?? f.labels.headings[own]).trim() == "" ? " " : labels.headings?.[own] ?? f.labels.headings[own]})
       else if (what == "row") {
         if (!this._rows.has(model)) this._rows.set(model, model.text)                 // Python's own lines
@@ -262,10 +278,20 @@ export class StyleTab extends Div {
         set(model, model.axis_label !== undefined ? {axis_label: text} : {text: html(text)})
       }
     }
-    this._apply(f)
-    this.shown.emit()
   }
   private _rows: Map<any, string> = new Map()
+
+  // the Y title of Python says "mean" or "median": <y>, median(y). A text of the tab "Labels" stays
+  private _central(f: Figure, s: Style): void {
+    const from = f.y_labels[f.start["statistics.central"]], to = f.y_labels[s["statistics.central"]]
+    if (f.choices == null || from == null || !(f.labels.ylabel ?? "").includes(this._median.get(f.name) ?? from)) return
+    const now = f.labels.ylabel!.replace(this._median.get(f.name) ?? from, () => to)
+    if (now == f.labels.ylabel) return
+    this._median.set(f.name, to)
+    f.labels.ylabel = now
+    this._write_texts(f, this._labels.get(f.name) ?? {}, ["ylabel"])
+  }
+  private _median: Map<string, string> = new Map()        // the part of the Y title that was put in place of Python's
 
   // what a control shows for the figures of the open tab that use the setting
   look_up(name: string, figures: Figure[] = this.open_figures()): Shown {
@@ -301,17 +327,17 @@ export class StyleTab extends Div {
     this.shown.emit()
   }
 
-  reset(): void {
-    for (const f of this.open_figures()) this._change(f, f.start)
+  reset(names: string[] = Object.keys(this.controls)): void {
+    for (const f of this.open_figures()) this._change(f, Object.fromEntries(Object.entries(f.start).filter(([n]) => names.includes(n))))
     this.message = ""
     this.write_now()
     this.shown.emit()
   }
 
   // only settings that the open tab and the other figure use; a common factor acts on the sizes of Python; "different" is not copied
-  apply_to_all(): void {
+  apply_to_all(names: string[] = Object.keys(this.controls)): void {
     const open = this.open_figures(), left: string[] = []
-    const shown = Object.keys(this.controls).map((n): [string, Shown] => [n, this.look_up(n, open)])
+    const shown = names.map((n): [string, Shown] => [n, this.look_up(n, open)])
     for (const f of this.figures as Figure[]) {
       if (open.includes(f)) continue
       const next: Style = {}
@@ -433,7 +459,11 @@ export class StyleTab extends Div {
     const step = s["hist.histtype"] == "step", none = (c: string) => c == "none", bars = s["profile.error_bars"] !== false
     const dash = (now: any) => uses("lines.linewidth") ? this._dash(f, now, s["lines.linewidth"]) : now
     const colour = (k: number, v: number) => colors.drawn[f.pairs == null ? k : Math.floor(k / f.pairs)][v]
-    for (const [model, what, k, v, y] of f.parts) {
+    const chosen = (v: number) => f.choices == null ? null : f.choices[v][s["statistics.central"]]
+    this._central(f, s)
+    for (const [model, what, k, v, of_python] of f.parts) {
+      const at = chosen(v), y = at?.y ?? of_python, ends_at = at?.[s["statistics.error"] as "sem" | "std"]
+      if (at != null && ["line", "markers", "points"].includes(what)) set(model.glyph, {y: {field: y}})
       const glyph = model.glyph ?? model, own = colour(k, v), paint = uses("colors.palette") ? {line_color: own} : {}
       const width = uses("lines.linewidth") ? {line_width: px(s["lines.linewidth"])} : {}
       if (what == "line") {
@@ -444,6 +474,7 @@ export class StyleTab extends Div {
         set(glyph, {...paint, ...(uses("colors.palette") ? {fill_color: own} : {}), ...(uses("profile.markersize") ? {size: px(s["profile.markersize"])} : {}),
                     ...(markers == null ? {} : {marker: markers[k][0], angle: markers[k][1]})})
       } else if (what == "bars") {
+        if (ends_at != null) set(model, {lower: {field: ends_at[0]}, upper: {field: ends_at[1]}})
         const thick = f.counts ? {} : width, cap = uses("profile.capsize") ? {size: 2 * px(s["profile.capsize"])} : {}, seen = {line_alpha: bars ? 1 : 0}
         let changed = false
         for (const head of [model.lower_head, model.upper_head]) {
@@ -453,7 +484,7 @@ export class StyleTab extends Div {
         if (!set(model, {...paint, ...thick, ...seen}) && changed) model.change.emit()
       } else if (what == "reach" && uses("profile.error_bars")) {
         // the ends of the error bars count for the range of Y only while they are shown
-        const ends: any = this._ends.get(model) ?? {y0: glyph.y0, y1: glyph.y1}
+        const ends: any = ends_at != null ? {y0: {field: ends_at[0]}, y1: {field: ends_at[1]}} : this._ends.get(model) ?? {y0: glyph.y0, y1: glyph.y1}
         this._ends.set(model, ends)
         const want = bars ? ends : {y0: {field: y}, y1: {field: y}}
         if (!same(glyph.y0, want.y0) || !same(glyph.y1, want.y1)) glyph.setv(want)
@@ -461,6 +492,10 @@ export class StyleTab extends Div {
         const edge = s["hist.edgecolor"]
         set(glyph, {line_color: step ? own : none(edge) ? null : edge, line_width: px(s["hist.linewidth"]), line_alpha: s["hist.alpha"]})
       } else if (what == "area") set(glyph, {fill_color: own, fill_alpha: step ? 0 : s["hist.alpha"]})
+    }
+    if (f.statistics != null) {
+      for (const box of f.boxes) set(box, {position: s["stats.position"], fontsize: s["stats.fontsize"], alpha: s["stats.alpha"], smallest: s["page.min_fontsize"]})
+      set(f.statistics, {fields: s["stats.fields"], show: s["stats.show"]})
     }
     const {look} = grid
     for (const cell of look.cells.flat()) {
@@ -481,11 +516,11 @@ export class StyleTab extends Div {
                   label: 1.2 * s["font.size"], own_label: s["axes.labelsize"], smallest: s["page.min_fontsize"],
                   background: s["figure.facecolor"]} as any
     const own = this._labels.get(f.name)
-    if (own != null) {                                              // the page measures the texts, so that none is wider than its plot
-      const name = (t: string) => own.headings?.[t] ?? f.labels.headings[t]
+    if (own != null || this._median.has(f.name)) {                  // the page measures the texts, so that none is wider than its plot
+      const name = (t: string) => own?.headings?.[t] ?? f.labels.headings[t]
       next.headings = f.labels.models.filter(([, what]) => what == "heading").map(([, , t]) => name(t))
-      if (look.xlabel != null) next.xlabel = own.xlabel ?? f.labels.xlabel
-      if (look.ylabel != null) next.ylabel = own.ylabel ?? f.labels.ylabel
+      if (look.xlabel != null) next.xlabel = own?.xlabel ?? f.labels.xlabel
+      if (look.ylabel != null) next.ylabel = own?.ylabel ?? f.labels.ylabel
       const rows = f.labels.models.filter(([, what]) => what == "row").map(([, , t]) => name(t).length)
       if (look.row_letters > 0) next.row_letters = Math.max(1, ...rows)
     }

@@ -21,6 +21,8 @@ from bokeh.models import CustomJS, ColumnDataSource, DataRange1d, InlineStyleShe
 from RootInteractive.InteractiveDrawing.bokeh.bokehVisJS3DGraph import BokehVisJSGraph3D
 from RootInteractive.InteractiveDrawing.bokeh.HistogramCDS import HistogramCDS
 from RootInteractive.InteractiveDrawing.bokeh.MarkerTeeHead import MarkerTeeHead
+from RootInteractive.InteractiveDrawing.bokeh.PlotStatistics import PlotStatistics
+from RootInteractive.InteractiveDrawing.bokeh.StatisticsBox import StatisticsBox
 from RootInteractive.InteractiveDrawing.bokeh.HistoNdCDS import HistoNdCDS
 from RootInteractive.Tools.compressArray import checkSafeIntegers, compressCDSPipe, removeInt64
 from RootInteractive.InteractiveDrawing.bokeh.CDSCompress import CDSCompress
@@ -303,7 +305,8 @@ def _tablesOfTab(plots):
             table = table.source
         if isinstance(table, DownsamplerCDS):
             out.append(table)
-    return out
+    # PHASE_5_7: and the numbers of the statistics boxes, one for a grid
+    return out + list({id(b.statistics): b.statistics for p in plots for b in p.center if isinstance(b, StatisticsBox)}.values())
 
 
 def processBokehLayoutArrayRenderers(widgetLayoutDesc, widgetArray: list, widgetDict: dict={}, isHorizontal: bool=False, options: dict=None):
@@ -2189,14 +2192,16 @@ def _checkSeveralCurves(variables, entry, cdsDict, paramDict):
     # the Y title (dfdraw's rule, curvesLabel): one Y by its own title; several Y by the names given, if nothing else differs,
     # else by the variables of one statistic; else by the titles of the Y
     titles = [c["y_label"] for c in curves]
+    y_labels = {c: curvesLabel([one["y_labels"][c] for one in curves]) for c in first["y_labels"]}
     if n_y > 1 and not vectors and entry.get("curve_labels") is not None:
-        titles = labels
+        titles, y_labels = labels, {}
     elif n_y > 1 and len({y for _, y in pairs}) == 1:
-        titles = y_names
+        titles, y_labels = y_names, {}
     heading = [w for w, use in zip(("variable", "selection", "weight"), differ) if use]
     return {**first, "series": labels, "shown_curves": shown, "curves": curves, "look": look, "two": two,
             "curves_title": ", ".join(heading).capitalize(),
-            "y_label": curvesLabel(titles)}
+            "y_label": curvesLabel(titles), "y_labels": y_labels,
+            "central": first["central"] if len({c["central"] for c in curves}) == 1 else None}
 
 
 def _histogramType(own, entry, counts, vtype, style):
@@ -2304,6 +2309,34 @@ def checkNumberOfLines(style, n):
                          f"page.max_lines)")
 
 
+def _yLabel(projection, column, name):
+    """The Y title of a column of a profile, as dfdraw's: <y>, median(y)."""
+    level = re.fullmatch(r"quantile_(\d+)", column)
+    levels = projection.get("quantiles") or []
+    if level is not None and int(level.group(1)) < len(levels) and levels[int(level.group(1))] == .5:
+        return f"median({name})"
+    return f"<{name}>" if column == "mean" else f"{column}({name})"
+
+
+def _medianColumn(cdsDict, paramDict, source):
+    """PHASE_5_7, the control tab "Statistics": the column of the median of a profile with dfdraw's statistics; the level 0.5 is added to
+    the profile when it is not there. It costs nothing: a page calculates a quantile when it is drawn. None: such a profile has no median
+    (negative weights)."""
+    projection = cdsDict[source]
+    levels = list(projection.get("quantiles") or [])
+    if .5 not in levels:
+        try:
+            checkProfileStatistics({**cdsDict[projection["source"]], "quantiles": [.5]}, paramDict, cdsDict)
+        except ValueError:
+            return None
+        levels.append(.5)
+        projection["quantiles"] = levels
+        if "cdsOrig" in projection:          # an earlier figure has made the profile
+            for profile in getattr(projection["cdsOrig"], "sources", None) or [projection["cdsOrig"]]:
+                profile.quantiles = levels
+    return f"quantile_{levels.index(.5)}"
+
+
 def checkFacetGridEntry(variables, entry, cdsDict, paramDict, several=False):
     """PHASE_5_3 stage 2 (proposal v0.9, section 4.9): a figure entry with facet_by / group_by, checked in Python
     before the page is written; each wrong description is refused with a ValueError that names the wrong key,
@@ -2360,7 +2393,7 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict, several=False):
         raise ValueError(f"facet_by / group_by: ['group_markers'] are used only with visualization_type "
                          f"'scatter+line', not {vtype!r}")
     used_keys = {"colors.palette", "page.many_groups", "page.max_lines", "page.no_data.text", "page.no_data.fontsize",
-                 "page.no_data.color"}
+                 "page.no_data.color", "stats.show", "stats.fields", "stats.position", "stats.fontsize", "stats.alpha"}     # PHASE_5_7
     # group C: the layout's keys; a font of single plots does nothing in facets, and the other way round
     in_facets = entry.get("facet_by") is not None
     used_keys |= {k for k in LAYOUT_KEYS if k not in (
@@ -2596,7 +2629,11 @@ def checkFacetGridEntry(variables, entry, cdsDict, paramDict, several=False):
             # PHASE_5_6 delivery 2
             "two": two, "counts": counts, "histtype": histtype,
             "x_bins": (nbins[x_axis] if isinstance(nbins, list) else nbins, list(ranges[x_axis])),
-            "y_label": "Count" if counts else f"<{hvars[y_axis]}>" if y_names[0] == "mean" else f"{y_names[0]}({hvars[y_axis]})",
+            "y_label": "Count" if counts else _yLabel(projection, y_names[0], hvars[y_axis]),
+            # PHASE_5_7: what the tab "Statistics" can draw in place of Y, and the Y title then
+            "central": None if counts or not dfdraw else {"mean": "mean", f"median({hvars[y_axis]})": "median"}.get(
+                "mean" if y_names[0] == "mean" else _yLabel(projection, y_names[0], hvars[y_axis])),
+            "y_labels": {"mean": f"<{hvars[y_axis]}>", "median": f"median({hvars[y_axis]})"},
             # PHASE_5_6 group B
             "style": style, "used_style": used_keys, "own_style": own_style, "error": error, "markers": markers, "min_entries": min_entries,
             "count_column": "count" if dfdraw or counts else "entries"}
@@ -2667,6 +2704,8 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
     error = desc["error"]
 
     profiles = []                            # v0.2: those whose selections are checked in the browser
+    # PHASE_5_7: with the page's tabs "Style" and "Statistics"
+    styled = bool(entry.get("style_controls")) and bool(structure)
 
     def checkInBrowser(of):
         """The columns that must hold a condition, and the menus' chosen entries, are given to the profile."""
@@ -2696,6 +2735,7 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
         error bars, or None), "facets", "groups"}; `one` is the description of a grid with one Y."""
         nonlocal memoized_columns
         source = one["source"]
+        median = _medianColumn(cdsDict, paramDict, source) if styled and desc["central"] else None
         columns = [one["x"], one["y"]] + ([f"bin_{end}_{one['x_axis']}" for end in ("bottom", "top")] if histtype else [])
         columns += [f"bin_index_{a['axis']}" for a in one["facets"] + one["groups"]]
         if with_weights or one.get("weight") is not None:
@@ -2728,7 +2768,17 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
             sources.update(used)
             filter_name = filter_columns[0]["name"]
         # PHASE_5_6 group B: the ends of the error bars, y -/+ the error column, computed once on the profile's rows
-        ends = None
+        ends = choices = None
+        if median is not None:               # PHASE_5_7: for the mean and the median the columns of Y and of the ends of both error bars
+            choices = {}
+            for central, y in (("mean", "mean"), ("median", median)):
+                choices[central] = {"y": y}
+                for kind in ("sem", "std") if error != "none" else ():
+                    size_of = f"({kind} if {one['count_column']} > 1 else 0 / 0)"
+                    made, _, memoized_columns, used = getOrMakeColumns([y, f"{y} - {size_of}", f"{y} + {size_of}"], [source] * 3, cdsDict, paramDict,
+                                                                       jsFunctionDict, memoized_columns, aliasDict, cdsFullGetter=getOrMakeCdsFull)
+                    sources.update(used)
+                    choices[central][kind] = [made[1]["name"], made[2]["name"]]
         if error != "none":
             # group B v0.2 (review summary 3.3): one row has no spread, so no bar, as in dfdraw (the profile's std and
             # sem are 0 there; 0 / 0 is NaN in the browser, and a Whisker leaves out a NaN end). The classic statistics
@@ -2742,7 +2792,7 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
             ends = (made[0]["name"], made[1]["name"])
         # the profile's rows that pass the entry's filter
         return {"rows": makeCdsSel(cdsDict, paramDict, source, filter_name), "x": one["x"], "y": one["y"], "ends": ends,
-                "facets": one["facets"], "groups": one["groups"], "x_axis": one["x_axis"]}
+                "facets": one["facets"], "groups": one["groups"], "x_axis": one["x_axis"], "choices": choices}
 
     if several:
         rows_of = {}
@@ -2838,8 +2888,8 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
     # what tells the curves apart: several Y, selections and weights by _curveLook, a profile's own list as before
     curve_markers = look["markers"] or [("circle", 0.0)] * len(series) if several else [(m, 0.0) for m in CURVE_MARKERS]
     curve_dashes = look["dashes"] or ["solid"] * len(series) if several else CURVE_DASHES
-    # PHASE_5_7: with the page's tab "Style": what is drawn, [model, what, group, curve, its Y column]
-    styled, parts = bool(entry.get("style_controls")) and bool(structure), []
+    parts = []                               # PHASE_5_7: what is drawn, [model, what, group, curve, its Y column]
+    first_of = {}                            # (group, curve): what is drawn of them in the first cell
     for (r, c) in cells:
         fig = figure(width=width, height=height, tools=entry["tools"], x_axis_type=entry["x_axis_type"],
                      y_axis_type=entry["y_axis_type"], sizing_mode="stretch_width", name=f"{name}[{r},{c}]")
@@ -2923,6 +2973,7 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
                 if styled:
                     parts += [[m, {"markers": "markers", "errors": "bars", "reach": "reach", "area": "area"}.get(
                         m.name[len(line_name):].strip("/"), "points" if scatter else "outline" if histtype else "line"), k, v, y_name] for m in drawn]
+                first_of.setdefault((k, v), drawn[0])
                 for renderer in drawn:
                     renderer.tags = [{"group": str(k), "curve": w}]
                     renderers.append(renderer)
@@ -2942,6 +2993,20 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
             if counted:
                 _countedText(fig, cell_sources, cell_columns, list(counted.values()))
         figures[(r, c)] = fig
+    # PHASE_5_7: the statistics box of each plot; with the page's tab "Style" it can be shown later
+    statistics = boxes = None
+    drawn_profiles = [getOrMakeCdsOrig(cdsDict, paramDict, one["source"]) for one in several or [desc]]
+    if (styled or styleValue("stats.show", NOT_GIVEN, style)) and all(isinstance(p, HistoNdProfile) for p in drawn_profiles):
+        statistics = PlotStatistics(
+            facets=[a["axis"] for a in facet_axes], groups=[a["axis"] for a in group_axes], show=bool(styleValue("stats.show", NOT_GIVEN, style)),
+            fields=list(styleValue("stats.fields", NOT_GIVEN, style)), name=f"{name}/statistics",
+            curves=[{"profile": drawn_profiles[v if several else 0], "x": desc["x_axis"], "weight": w if with_weights else (several[v] if several else {}).get("weight"),
+                     "name": str(labels.get(w, w)), "renderers": [first_of[(k, v)] for k in range(len(group_bins))]} for v, w in enumerate(series)])
+        boxes = [StatisticsBox(statistics=statistics, cell=n, position=styleValue("stats.position", NOT_GIVEN, style),
+                               fontsize=styleValue("stats.fontsize", NOT_GIVEN, style), alpha=styleValue("stats.alpha", NOT_GIVEN, style),
+                               smallest=styleValue("page.min_fontsize", NOT_GIVEN, style), name=f"{name}/statistics/{n}") for n in range(len(cells))]
+        for box, cell in zip(boxes, cells):
+            figures[cell].add_layout(box)
     # the grid's legend: group k by a stand-in line of its colour, then curve v by one of its dash (section 4.4);
     # drawn by renderers without rows, so that it stays the same whatever is shown or selected
     first = figures[cells[0]]
@@ -3190,6 +3255,9 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
         start = startStyle(style, structure["legend"], structure["all_texts"])
         if histtype:
             start["hist.histtype"] = histtype                      # the parameter of the figure wins over the style
+        choices = [d["choices"] for d in drawn_from] if all(d["choices"] for d in drawn_from) else None
+        # the kind of the error bars in Python, and mean or median (the tab "Statistics")
+        start.update({"statistics.central": desc["central"] or "mean", "statistics.error": error if error in ("sem", "std") else "sem"})
         own_size = marked and "size" in (variables[-1] if isinstance(variables[-1], dict) else {})
         used = {"page.max_plot_height", "figure.facecolor", "font.size", "axes.titlesize", "xtick.labelsize", "ytick.labelsize",
                 "page.min_fontsize", "axes.grid", "grid.alpha", "grid.linestyle"}
@@ -3205,6 +3273,9 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
             {"profile.markersize"} if (marked or scatter) and not own_size and size_name is None else set()
         used |= {"lines.linewidth"} if marked or error_ends else set()
         used |= {"profile.error_bars", "profile.capsize"} if error_ends and not counts else set()
+        used |= {"statistics.central"} if choices else set()
+        used |= {"statistics.error"} if choices and error_ends else set()
+        used |= {"stats.show", "stats.fields", "stats.position", "stats.fontsize", "stats.alpha"} if boxes else set()
         used |= {"colors.palette"} if not entry.get("group_colors") else set()
         by_group = marked and not (look and look["markers"]) and not two and desc["markers"] is None
         used |= {"markers.cycle"} if by_group else set()
@@ -3226,7 +3297,8 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
             "patterns": [list(p) for p in MPL_DASH_PATTERNS.values()],
             "facets": len(facet_axes), "counts": bool(counts), "description": description, "texts": structure["all_texts"],
             "labels": gridLabels(grid, grid_desc, figures, structure["all_texts"], inside["above"] if inside else [], keys),
-            "legends": inside["above"] if inside else [], "inside": inside,
+            "legends": inside["above"] if inside else [], "inside": inside, "choices": choices, "statistics": statistics, "boxes": boxes or [],
+            "y_labels": desc["y_labels"] if desc["central"] else {},
             "groups": len(group_entries) if use_entries else len(group_labels) if group_axes else 0})
     if structure and look_of["background"] not in (None, "white", "#ffffff"):
         grid.styles = {"background-color": look_of["background"]}

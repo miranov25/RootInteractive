@@ -155,7 +155,7 @@ def test_y1_two_statistics_of_one_y(node_session, tmp_path):
     F.node_open(node_session, F.write_json(page, tmp_path / "page.json"))
     n = _check_all(node_session, df, GRID, (Y1, Y1), "mean and median", stats=("mean", "quantile_0"))
     assert n == 2 * _finite(df, Y1, GRID)
-    assert [e[0] for e in _texts(page)[0][1][1]] == [f"<{Y1}>", f"quantile_0({Y1})"]
+    assert [e[0] for e in _texts(page)[0][1][1]] == [f"<{Y1}>", f"median({Y1})"]
 
 
 @_node()

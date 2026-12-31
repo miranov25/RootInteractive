@@ -151,7 +151,8 @@ OTHER = {
     "ytick.labelsize": 16, "page.min_fontsize": 5, "axes.grid": False, "grid.alpha": .9, "grid.linestyle": "-", "colors.palette": "Dark2",
     "profile.markersize": 12, "lines.linewidth": 4, "markers.cycle": ["D", "v", "s", "^", "o"], "profile.error_bars": False,
     "profile.capsize": 9, "hist.histtype": "step", "hist.alpha": .9, "hist.edgecolor": "gray", "hist.linewidth": 3,
-    "figure.facecolor": "#fffbe6", "page.max_plot_height": 150,
+    "figure.facecolor": "#fffbe6", "page.max_plot_height": 150, "stats.show": True, "stats.fields": ["n", "median", "mad"], "stats.position": "lower left",
+    "stats.fontsize": 14, "stats.alpha": .3,
 }
 assert set(OTHER) == set(CONTROLS)
 WINDOW = {"max_plot_height": 800}            # the figures then use the whole room of the window, on every page the same
@@ -168,7 +169,7 @@ SETS = [{k: v for k, v in OTHER.items() if k not in ("auto_title", "legend.posit
                                                      "hist.histtype", "page.max_plot_height")},
         {"legend.position": "inside", "legend.loc": "lower left", "legend.ncol": 2, "legend.frameon": False, "legend.facet_fontsize": 7, "legend.title_fontsize": 9, "profile.error_bars": False,
          "axes.grid": False, "hist.histtype": "step", "hist.linewidth": 2.5, "colors.palette": "viridis", "lines.linewidth": .75,
-         "markers.cycle": ["o"], "page.min_fontsize": 12}]
+         "markers.cycle": ["o"], "page.min_fontsize": 12, "stats.show": True, "stats.fields": ["n"], "stats.position": "upper left", "stats.fontsize": 7}]
 
 
 @pytest.fixture(scope="module")
@@ -203,7 +204,7 @@ def _back(p):
 def test_g1_each_setting_is_the_same_as_in_python(pages, kind):
     """One page has the figure once; the other one has a tab for each setting, given in Python."""
     p = pages(f"one {kind}", {"0": [_figure(kind, "a")]}, page_layout=WINDOW, snapshots=None)
-    used = [n for n in p.js("() => Y.tab.figures[0].used.filter(n => Y.tab.look_up(n).used)") if n not in ("auto_title", "page.max_plot_height")]
+    used = [n for n in p.js("() => Y.tab.figures[0].used.filter(n => Y.tab.look_up(n).used)") if n in OTHER and n not in ("auto_title", "page.max_plot_height")]
     assert len(used) > 15
     q = pages(f"settings {kind}", {str(i): [_figure(kind, f"b{i}", _python_style(n, OTHER[n]))] for i, n in enumerate(used)}, page_layout=WINDOW,
               snapshots=None)
@@ -407,8 +408,8 @@ def test_g3_settings_that_are_not_used_are_grey(demo):
                                 (0, "Histogram", set(SUBTABS["Histogram"]))):
             demo.open(i)
             page.locator(".ri-bar button", has_text=subtab).click()
-            assert set(page.locator(".ri-style:not(.ri-labels) .ri-control.ri-off").evaluate_all("x => x.map(e => e.dataset.name)")) == grey, (i, subtab)
-            assert page.locator(".ri-style:not(.ri-labels) input:enabled, .ri-style:not(.ri-labels) select:enabled").count() == len(SUBTABS[subtab]) - len(grey)
+            assert set(page.locator(".ri-style:not(.ri-labels):not(.ri-statistics) .ri-control.ri-off").evaluate_all("x => x.map(e => e.dataset.name)")) == grey, (i, subtab)
+            assert page.locator(".ri-style:not(.ri-labels):not(.ri-statistics) input:enabled, .ri-style:not(.ri-labels):not(.ri-statistics) select:enabled").count() == len(SUBTABS[subtab]) - len(grey)
     finally:
         page.locator(".ri-bar button", has_text="Main").click()
         page.locator(".bk-tab", has_text="Ranges").first.click()
@@ -563,9 +564,9 @@ def test_g6_a_slider_a_menu_and_the_keyboard(demo):
     demo.settle()
     assert demo.state() == {"one": {"profile.markersize": 10, "colors.palette": "Dark2", "legend.position": "none"}}
     assert demo.js("() => Y.figure('one').description.legends") == []
-    page.locator(".ri-right button", has_text="Apply").click()
+    page.locator(".ri-style:not(.ri-statistics) .ri-right button", has_text="Apply").click()
     assert set(demo.state()) == {"one", "left", "right", "hist"}
-    page.locator('[data-key="Reset"]').click()
+    page.locator('.ri-style:not(.ri-statistics) [data-key="Reset"]').click()
     assert set(demo.state()) == {"left", "right", "hist"}
     page.locator(".ri-bar button", has_text="Main").click()
     page.locator(".bk-tab", has_text="Ranges").first.click()
@@ -579,7 +580,7 @@ def test_g6_a_small_window(demo):
     try:
         for subtab in SUBTABS:
             page.locator(".ri-bar button", has_text=subtab).first.click()
-            boxes = page.locator(".ri-style:not(.ri-labels) input, .ri-style:not(.ri-labels) select, .ri-style:not(.ri-labels) .ri-right button").evaluate_all(
+            boxes = page.locator(".ri-style:not(.ri-labels):not(.ri-statistics) input, .ri-style:not(.ri-labels):not(.ri-statistics) select, .ri-style:not(.ri-labels):not(.ri-statistics) .ri-right button").evaluate_all(
                 "x => x.map(e => { const b = e.getBoundingClientRect(); return [b.left, b.right, b.top, b.bottom] })")
             assert all(0 <= b[0] and b[1] <= 800 and b[3] <= 600 for b in boxes), (subtab, boxes)
             row = sorted(b[:2] for b in boxes[:-2])
@@ -662,7 +663,7 @@ def test_g8_a_snapshot_directly_after_a_change(demo):
     """The widgets of the tab, without a pause: a menu, a slider with a key, a slider that still moves, and a text that is still written."""
     page = demo.page
     page.locator(".bk-tab", has_text="Style").first.click()
-    cell = lambda n: page.locator(f'.ri-style:not(.ri-labels) .ri-control[data-name="{n}"]').first
+    cell = lambda n: page.locator(f'.ri-style:not(.ri-labels):not(.ri-statistics) .ri-control[data-name="{n}"]').first
     cell("legend.position").locator("select").select_option(label="inside")
     assert _file(demo)["one"]["legend.position"] == "inside"
     cell("profile.markersize").locator("input").focus()

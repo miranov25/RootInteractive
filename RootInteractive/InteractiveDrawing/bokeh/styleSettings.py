@@ -183,6 +183,7 @@ def _isSteps(v):
 LEGEND_LOCS = ("best", "upper right", "upper left", "lower left", "lower right", "right", "center left", "center right", "lower center",
                "upper center", "center")
 LOOKS = choice(None, "color", "marker", "linestyle")
+STATS_FIELDS = ("n", "mean", "std", "median", "mad", "min", "max", "mean_x", "mean_y", "std_x", "std_y", "corr", "median_y", "mad_y")
 CORNERS = choice("upper right", "upper left", "lower right", "lower left")
 FIT_PLACES = choice("upper left", "upper center", "upper right", "center left", "center", "center right", "lower left", "lower center",
                     "lower right", "above")
@@ -287,12 +288,13 @@ DFDRAW = [
     ("colors.shades_lightest", .5, number(0, .8), USED, "shades: part of white in the lightest one"),
     ("colors.categorical_palette", "tab20", ANY, NOWHERE, "colours; dfdraw uses colors.palette"),
     ("markers.cycle", ["o", "s", "^", "D", "P", "X", "v", "<", ">", "h"], listOf(_isMarker, "marker codes"), USED, "markers of the groups"),
-    ("stats.show", False, SWITCH, LATER, "statistics box"),
-    ("stats.position", "upper right", CORNERS, LATER, "statistics box: place"),
-    ("stats.fields", ["n", "mean", "std"], listOf(lambda v: isinstance(v, str), "names"), LATER, "statistics box: numbers"),
-    ("stats.fontsize", 10, number(0, above=True), LATER, "statistics box: font"),
-    ("stats.alpha", .8, PART, LATER, "statistics box: opacity (0 is not visible)"),
-    ("stats.boxstyle", "round", TEXT, LATER, "statistics box: form"),
+    ("stats.show", False, SWITCH, USED, "statistics box"),
+    ("stats.position", "upper right", CORNERS, USED, "statistics box: place"),
+    ("stats.fields", ["n", "mean", "std"], listOf(lambda v: v in STATS_FIELDS, "names of " + ", ".join(STATS_FIELDS)), USED,
+     "statistics box: numbers; of a profile, mean, std, median, mad, min and max are those of Y"),
+    ("stats.fontsize", 10, number(0, above=True), USED, "statistics box: font"),
+    ("stats.alpha", .8, PART, USED, "statistics box: opacity (0 is not visible)"),
+    ("stats.boxstyle", "round", TEXT, LATER, "statistics box: form; it has round corners"),
     ("stats.robust", False, ANY, NOWHERE, "statistics box; " + _OLD),
     ("fit.linewidth", 1.5, number(0), NOT_DRAWN, "fit; " + _FIT),
     ("fit.linestyle_cycle", ["-", "--", "-.", ":"], listOf(LINE[1], "line styles"), NOT_DRAWN, "fit; " + _FIT),

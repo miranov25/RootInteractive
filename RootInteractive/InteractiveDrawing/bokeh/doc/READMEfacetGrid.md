@@ -75,7 +75,7 @@ bokehDrawSA.fromArray(df, None, figures, widgets, layout=layout, widgetLayout=wi
 ```
 
 `style_controls=True` (with `page_layout="window"`) adds the tab **Style** to the controls, with the subtabs Main, Title, Legend, Axes, Grid lines,
-Curves, Histogram and Layout. Nothing is calculated again.
+Curves, Histogram, Statistics box and Layout. Nothing is calculated again.
 
 - **Each figure has its own style.** It begins with the one from Python (`style`); a control changes the figures of the open tab. A setting that they do
   not use is grey.
@@ -104,6 +104,27 @@ title, second line, X and Y title, the heading of a plot, a name in the legend.
 - **The same in Python:** the options `title`, `selection`, `xlabel`, `ylabel`, `group_labels`, `curve_labels`, `legend={"title": ...}` and
   `facetGrid={"columnHeadings": [...]}` of the figure.
 
-## 6. Save the state of such a page
+## 6. Mean or median, and the statistics box: the control tab Statistics
+
+It comes with `style_controls=True`. It acts on the figures of the open tab, with **Reset** and **Apply to all tabs** as in the tab Style.
+
+- **points at:** mean or median. **error bars show:** the error of the mean, or the spread. Both need a profile with `"statistics": "dfdraw"`; in other
+  figures they are grey. No histogram is calculated again. The median need not be asked for in Python (`quantiles`).
+- **error bars, statistics box:** shown or hidden. The same two controls are in the tab Style; place, font and opacity of the box only there.
+- **box: numbers:** N, mean and spread; N, median and MAD (the median of the distances to the median); minimum and maximum; X and Y with their correlation.
+
+**What the numbers of the box are** (the rules of dfdraw):
+
+- They come from the rows, not from the bins: the rows after the cuts, in the bin of the plot and in the groups that are shown, with a valid X and Y. Rows
+  outside the drawn range count too. The spread is divided by N.
+- Weights are not used, and the box says "without weights". A row with weight 0 does not count. The minimum of entries has no effect.
+- Several Y, selections or weights: each has its own numbers under its own name. A row in two selections counts in both.
+- In a profile, `mean`, `std`, `median`, `mad`, `min` and `max` are those of Y, written `mean_y` and so on.
+- In low plots the font becomes smaller, as that of the axes; what does not fit is replaced by "...". A legend in the same corner keeps its place.
+
+The settings are saved in the snapshots with the style (control `styles`). **The same in Python:** the Y column (`"mean"`, or the quantile column of the
+level 0.5) and `error="sem"` or `"std"` of the figure, and `style={"stats.show": True, "stats.fields": ["n", "median", "mad"]}`; the box needs no control tab.
+
+## 7. Save the state of such a page
 
 See [READMEsnapshots](READMEsnapshots.md).

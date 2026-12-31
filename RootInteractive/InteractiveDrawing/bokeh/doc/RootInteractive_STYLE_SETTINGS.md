@@ -33,7 +33,7 @@ bokehDrawSA.fromArray(df, None, figures, widgets, layout=layout, histogramArray=
 **Of:** a setting of a *figure* can be given for one figure; in the style of the page it is for all figures. A setting of the *page* is given in the style of
 the page only. On the page, the tab **Style** changes the largest plot height for each tab of figures.
 
-### Used: changes the grid of facets and groups (71)
+### Used: changes the grid of facets and groups (76)
 
 | Name | Of | Default | Allowed values | Meaning |
 |---|---|---|---|---|
@@ -79,6 +79,11 @@ the page only. On the page, the tab **Style** changes the largest plot height fo
 | `colors.shades_max` | figure | `4` | a whole number >= 2 | shades: with more curves there are none |
 | `colors.shades_lightest` | figure | `0.5` | a number from 0 to 0.8 | shades: part of white in the lightest one |
 | `markers.cycle` | figure | `['o', 's', '^', 'D', 'P', 'X', 'v', '<', '>', 'h']` | a non-empty list of marker codes | markers of the groups |
+| `stats.show` | figure | `False` | True or False | statistics box |
+| `stats.position` | figure | `'upper right'` | one of 'upper right', 'upper left', 'lower right', 'lower left' | statistics box: place |
+| `stats.fields` | figure | `['n', 'mean', 'std']` | a non-empty list of names of n, mean, std, median, mad, min, max, mean_x, mean_y, std_x, std_y, corr, median_y, mad_y | statistics box: numbers; of a profile, mean, std, median, mad, min and max are those of Y |
+| `stats.fontsize` | figure | `10` | a number > 0 | statistics box: font |
+| `stats.alpha` | figure | `0.8` | a number from 0 to 1 | statistics box: opacity (0 is not visible) |
 | `legend.loc` | figure | `'best'` | a place such as 'upper right', a number from 0 to 10, or a pair of numbers | legend inside a plot: place |
 | `legend.ncol` | figure | `1` | a whole number >= 1 | legend inside a plot: smallest number of columns |
 | `legend.frameon` | figure | `True` | True or False | legend inside a plot: frame |
@@ -109,7 +114,7 @@ the page only. On the page, the tab **Style** changes the largest plot height fo
 | `page.no_data.fontsize` (own name of RootInteractive) | figure | `11` | a number > 0 | text in an empty plot: font |
 | `page.no_data.color` (own name of RootInteractive) | figure | `'gray'` | a colour | text in an empty plot: colour |
 
-### Later: accepted; it works with a later step of PHASE_5_7 (24)
+### Later: accepted; it works with a later step of PHASE_5_7 (19)
 
 | Name | Of | Default | Allowed values | Meaning |
 |---|---|---|---|---|
@@ -129,12 +134,7 @@ the page only. On the page, the tab **Style** changes the largest plot height fo
 | `text_fit.max_lines` | figure | `3` | a whole number >= 1 | long texts of the plots: largest number of lines |
 | `text_fit.break_chars` | figure | `'/*+-, '` | a text, not empty | long texts of the plots: where a line may break |
 | `text_fit.min_fragment_chars` | figure | `3` | a whole number >= 1 | long texts of the plots: smallest piece |
-| `stats.show` | figure | `False` | True or False | statistics box |
-| `stats.position` | figure | `'upper right'` | one of 'upper right', 'upper left', 'lower right', 'lower left' | statistics box: place |
-| `stats.fields` | figure | `['n', 'mean', 'std']` | a non-empty list of names | statistics box: numbers |
-| `stats.fontsize` | figure | `10` | a number > 0 | statistics box: font |
-| `stats.alpha` | figure | `0.8` | a number from 0 to 1 | statistics box: opacity (0 is not visible) |
-| `stats.boxstyle` | figure | `'round'` | a text, not empty | statistics box: form |
+| `stats.boxstyle` | figure | `'round'` | a text, not empty | statistics box: form; it has round corners |
 | `channels.default.quantiles` | figure | `None` | one of None, 'color', 'marker', 'linestyle' | what tells quantile lines apart |
 | `channels.label.delta_separator` | figure | `' \| '` | a text, not empty | text between the names of Y, selection and weight |
 
