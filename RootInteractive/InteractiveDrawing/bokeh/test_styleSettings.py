@@ -85,8 +85,10 @@ def _dfdraw():
 
 def test_the_names_defaults_and_ready_styles_are_dfdraws():
     D = _dfdraw()
-    assert set(S.DFDRAW_NAMES) == set(D.DEFAULT_STYLE), sorted(set(S.DFDRAW_NAMES) ^ set(D.DEFAULT_STYLE))
-    assert not [k for k, v in D.DEFAULT_STYLE.items() if not S.isDefault(k, v)]
+    theirs = {k: v for k, v in D.DEFAULT_STYLE.items() if not k.startswith(S.ND_TABLE)}
+    assert set(S.DFDRAW_NAMES) == set(theirs), sorted(set(S.DFDRAW_NAMES) ^ set(theirs))
+    assert not [k for k, v in theirs.items() if not S.isDefault(k, v)]
+    assert S.isComplete(S.checkStyle(D.DEFAULT_STYLE)), "a complete style of the installed dfdraw is accepted"
     assert S._plain(S.READY_STYLES["publication"]) == S._plain(D.PREDEFINED_STYLES["publication"])
     assert {n: {k: S._plain(v) for k, v in s.items()} for n, s in S.READY_STYLES.items()} == \
         {n: {k: S._plain(v) for k, v in s.items()} for n, s in D.PREDEFINED_STYLES.items()}
@@ -99,7 +101,7 @@ def test_the_allowed_values_are_dfdraws():
     D = _dfdraw()
     checked = set(D._SELECTED_CHECKS) | set(D.COMMON_RULE_CHECKS) | set(D._RC_MAP) | {k for k in D.DEFAULT_STYLE if k.startswith("text_fit.")}
     differ = []
-    for name in sorted(checked):
+    for name in sorted(k for k in checked if not k.startswith(S.ND_TABLE)):
         for value in WEAK:
             if name == "grid.linestyle" and not isinstance(value, str) or name == "axes.grid" and value in (0, 1) or value in ("12", "0.5"):
                 continue
@@ -133,6 +135,22 @@ def test_old_names():
         assert S.checkStyle({names[0]: 9, names[1]: 7}) == S.checkStyle({names[0]: 7, names[1]: 9}) == {"legend.facet_fontsize": 7}
     with pytest.raises(ValueError, match="have two values"):
         S.checkStyle({"legend.facet_figure_fontsize": 7, "legend.facet_fontsize": 8})
+
+
+def test_the_names_of_the_nd_table_are_left_out(caplog, tmp_path):
+    """dfdraw's settings of its ND table change no plot: a page takes a file that has them, also names that come later; only where the user wrote them by hand
+    a line says that they do nothing. Other unknown names are refused as before."""
+    table = {"nd.bins": 20, "nd.stats": ["count", "mean"], "nd.comes_later": 1}
+    path = tmp_path / "complete.json"
+    path.write_text(json.dumps({**COMPLETE, **table, SIZE: 9}))
+    style = S.readStyle(path)
+    assert S.isComplete(style) and style[SIZE] == 9 and not [k for k in style if k.startswith("nd.")] and caplog.text == ""
+    given = {SIZE: 9, **table}
+    assert S.checkStyle(given) == {SIZE: 9} and set(table) < set(given), "the style of the user was changed"
+    assert "nd.bins, nd.comes_later, nd.stats" in caplog.text
+    for wrong in ("nd", "ndbins", "ND.bins"):
+        with pytest.raises(ValueError, match="unknown keys"):
+            S.checkStyle({wrong: 1})
 
 
 def test_files_and_ready_styles(tmp_path):

@@ -24,6 +24,7 @@ bokehDrawSA.fromArray(df, None, figures, widgets, layout=layout, histogramArray=
 
 - **The order,** a later one wins: the defaults, the style of the page, the style of the figure, the parameters of the figure (`histtype`, `legend`, ...).
 - **A complete style file of dfdraw is accepted.** A name that does not exist and a wrong value are refused, for every kind of figure.
+- **The names `nd.`...** of dfdraw belong to the calculation of its ND table. They are accepted and left out, because they change no plot.
 - **A name without an effect** on this page is told in one line, if its value was changed. Today only the grids of facets and groups use a style.
 - The style changes the look only, never the rows, the bins or the numbers.
 - **On the page:** the page option `style_controls=True` adds the control tab **Style**, see [the facet grid](READMEfacetGrid.md), chapter 4.

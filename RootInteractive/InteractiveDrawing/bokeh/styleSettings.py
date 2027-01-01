@@ -403,6 +403,9 @@ SETTINGS = {name: {"default": default, "allowed": allowed[0], "test": allowed[1]
             for own, rows in ((False, DFDRAW), (True, OWN)) for name, default, allowed, state, meaning in rows}
 DFDRAW_NAMES = tuple(n for n, s in SETTINGS.items() if not s["own"]) + tuple(
     o for o, n in OLD_NAMES.items() if not SETTINGS[n]["own"])
+# dfdraw's names for the calculation of the table of an ND source (its PHASE_13_82, 2027-01-01). They change no plot, so a page accepts
+# and leaves out every name that begins so: a complete style file stays valid while dfdraw adds more of them
+ND_TABLE = "nd."
 # dfdraw's ready styles (PREDEFINED_STYLES of its style.py); each one starts from the defaults
 READY_STYLES = {
     "default": {},
@@ -450,11 +453,17 @@ def checkValue(name, value):
 
 def checkStyle(style):
     """A style as a dictionary or None, checked: returns a copy with the new names. An unknown name, a wrong value, and two values of
-    one setting under its old and its new name are refused by name; of the two the one that is not the default counts, as in dfdraw."""
+    one setting under its old and its new name are refused by name; of the two the one that is not the default counts, as in dfdraw.
+    The names of dfdraw's ND table (ND_TABLE) are left out; outside of a complete style one line says it."""
     if style is None:
         return {}
     if not isinstance(style, dict):
         raise TypeError(f"style: a dictionary of style keys, not {type(style).__name__}")
+    table = [k for k in style if isinstance(k, str) and k.startswith(ND_TABLE)]
+    if table:
+        style = {k: v for k, v in style.items() if k not in table}
+        if not isComplete(style):
+            logging.warning(f"style: without an effect are {', '.join(sorted(table))}: they belong to the ND table of dfdraw, not to a page")
     unknown = sorted(str(k) for k in style if not isinstance(k, str) or newName(k) not in SETTINGS)
     if unknown:
         near = [difflib.get_close_matches(u, [*SETTINGS, *OLD_NAMES], 1) for u in unknown[:5]]
@@ -605,6 +614,7 @@ bokehDrawSA.fromArray(df, None, figures, widgets, layout=layout, histogramArray=
 
 - **The order,** a later one wins: the defaults, the style of the page, the style of the figure, the parameters of the figure (`histtype`, `legend`, ...).
 - **A complete style file of dfdraw is accepted.** A name that does not exist and a wrong value are refused, for every kind of figure.
+- **The names `nd.`...** of dfdraw belong to the calculation of its ND table. They are accepted and left out, because they change no plot.
 - **A name without an effect** on this page is told in one line, if its value was changed. Today only the grids of facets and groups use a style.
 - The style changes the look only, never the rows, the bins or the numbers.
 - **On the page:** the page option `style_controls=True` adds the control tab **Style**, see [the facet grid](READMEfacetGrid.md), chapter 4.
