@@ -40,6 +40,7 @@ export namespace HistoNdProfile {
     chosen: p.Property<any[]>
     quantile_algorithm: p.Property<string>
     quantile_steps: p.Property<number>
+    one_row_std: p.Property<string>
   }
 }
 
@@ -86,7 +87,9 @@ export class HistoNdProfile extends ColumnarDataSource {
       // PHASE_5_6, the memory work: how the quantiles of dfdraw's statistics are found (CellStatistics.cell_quantiles):
       // "automatic" (always exact), "exact", or "counted" in quantile_steps steps of the range of Y
       quantile_algorithm: [String, "automatic"],
-      quantile_steps: [Int, 1000]
+      quantile_steps: [Int, 1000],
+      // std and sem of a cell with one row in dfdraw's statistics: "missing" (NaN, as dfdraw) or "zero"
+      one_row_std: [String, "missing"]
     }))
   }
 
@@ -535,7 +538,7 @@ export class HistoNdProfile extends ColumnarDataSource {
     }
     for(const current_weights of weights_array){
       const {weights, kind, refused} = this._series(current_weights)
-      const m = cell_moments(this._rows(refused ? null : weights, refused), kind === "weighted")
+      const m = cell_moments(this._rows(refused ? null : weights, refused), kind === "weighted", this.one_row_std === "zero")
       for(const [name, values] of [["mean", m.mean], ["std", m.std], ["sem", m.sem], ["entries", m.entries],
                                    ["count", m.count], ["sum_w2", m.sum_w2], ["isOK", m.ok]] as [string, ArrayLike<any>][]){
         // a count of a selection that is no condition is not 0 rows: nothing is drawn

@@ -67,6 +67,9 @@ The first group variable is the colour, several Y are the line style, several se
 The median is exact by default. With `"quantile_algorithm": "counted"` in the histogram it needs less memory; it is then less than one step away from
 the exact one (`"quantile_steps"`, 1000 steps of the range of Y).
 
+A cell with one row has no standard deviation and no error of the mean: the columns `std` and `sem` hold a missing value, as in dfdraw. With
+`"one_row_std": "zero"` in the histogram they are 0. Formulas, joins and tooltips read these columns; the drawing is the same, without an error bar.
+
 ## 4. Change the look on the page: the control tab Style
 
 ```python

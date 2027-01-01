@@ -464,7 +464,7 @@ def dfdraw_weighted_median(x, w, method="inverted_cdf"):
 
 
 def dfdraw_profile(df: pd.DataFrame, grid: dict, mask=None, weights=None, kind="unweighted", median=None,
-                   x_bins: int = None) -> dict:
+                   x_bins: int = None, one_row: float = np.nan) -> dict:
     """The oracle of a curve with dfdraw's statistics (plots/profile.py; proposal v0.8, section 3.3), one value per
     bin of X, the facet and the group axes, X fastest. weights: the curve's weight per row (None: every row 1).
     - Rows of the curve: finite y in its range, finite weight, weight not 0 (decision F2: a row of weight 0 is not in
@@ -474,12 +474,12 @@ def dfdraw_profile(df: pd.DataFrame, grid: dict, mask=None, weights=None, kind="
     - kind "weighted": W = sum w; mean = sum w y / W, std = sqrt(sum w (y - mean)^2 / W), sem = std / sqrt(n_eff),
       n_eff = W^2 / sum w^2, as dfdraw, signed weights accepted (decision F5). The order of the rules (review C7):
       1. W <= 0: mean, std, sem NaN, as dfdraw, even for one row (a negative single weight gives NaN, not 0);
-      2. one row (W > 0): std 0 and sem 0 (decision A1; dfdraw has NaN there);
+      2. one row (W > 0): std and sem are `one_row`: NaN as in dfdraw (the Architect, 2027-01-01), 0 with one_row_std "zero";
       3. two or more rows: the formulas, even when n_eff rounds to 1 (review F7); a negative sum w (y - mean)^2
          (possible with signed weights) gives std and sem NaN, not clipped to 0.
       Median by dfdraw's weighted rule (`median`, default "inverted_cdf"); NaN in a bin with a negative weight
       (decision F5: a weighted median needs weights >= 0).
-    - kind "unweighted", one row: std 0 and sem 0 (decision A1).
+    - kind "unweighted", one row: the same.
     Columns: entries (n, or W), count, mean, std, sem, sum_w2, quantile_0."""
     flat, nbin = _flat_bins(df, grid, x_bins)
     y = df[Y_AXIS[0]].to_numpy().astype(np.float64)
@@ -507,9 +507,9 @@ def dfdraw_profile(df: pd.DataFrame, grid: dict, mask=None, weights=None, kind="
         if kind == "unweighted":
             out["entries"][b] = n
             out["mean"][b] = float(np.mean(yb))
-            sd = float(np.std(yb, ddof=1)) if n > 1 else 0.0
+            sd = float(np.std(yb, ddof=1)) if n > 1 else one_row
             out["std"][b] = sd
-            out["sem"][b] = sd / np.sqrt(n) if n > 1 else 0.0
+            out["sem"][b] = sd / np.sqrt(n) if n > 1 else one_row
             out["quantile_0"][b] = float(np.quantile(yb, 0.5, method="linear"))
             continue
         sw = float(np.sum(wb))
@@ -523,7 +523,7 @@ def dfdraw_profile(df: pd.DataFrame, grid: dict, mask=None, weights=None, kind="
                 out["std"][b] = sd
                 out["sem"][b] = sd / np.sqrt(sw * sw / out["sum_w2"][b])
             else:
-                out["std"][b] = out["sem"][b] = 0.0
+                out["std"][b] = out["sem"][b] = one_row
         if not (wb < 0).any():
             out["quantile_0"][b] = dfdraw_weighted_median(yb, wb, median or "inverted_cdf")
     return out

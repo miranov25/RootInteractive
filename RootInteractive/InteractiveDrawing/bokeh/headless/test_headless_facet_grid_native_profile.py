@@ -13,7 +13,7 @@ What they check, for every bin of X, the facet and the group axes:
 - P3  three curves (a weights vector [None, w, w*w2]) and a selection vector (side == 0, side == 1);
 - P4  signed weights (decision F5 a): every kind of bin, each compared on its own;
 - P5  weights computed in the browser: negative in some rows (median NaN there), NaN and +-inf (rows dropped);
-- P6  one row in a bin gives std 0 and sem 0 (decision A1); two rows of weights 1 and 1e-18 use the formulas;
+- P6  one row in a bin gives no std and no sem, as in dfdraw (the Architect, 2027-01-01); two rows of weights 1 and 1e-18 use the formulas;
 - P7  a selection change and its reset with three curves;
 - P8  the same page in Chromium: the browser's columns equal the reference too.
 - P0  (runs today and always) the checks refuse wrong numbers: std with n, sem with entries, the other median
@@ -192,7 +192,7 @@ def test_p3_curves(node_session, tmp_path, curves):
 def test_p4_signed_weights(node_session, tmp_path):
     """P4 (decision F5 a, reviews C1, C7): a signed weight column without a median: mean, std and sem by dfdraw's
     signed formulas; every kind of bin present (checked first) and compared on its own: a sum <= 0 gives NaN (also
-    for one row), one row of positive weight gives 0, a negative variance gives NaN."""
+    for one row), one row of positive weight and a negative variance give no std."""
     df, g = _signed_table(), F.GRIDS["16x5"]
     _check_signed_fixtures(df, g)
     ref = F.dfdraw_profile(df, g, weights=df["wSigned"].to_numpy(), kind="weighted")
@@ -219,7 +219,7 @@ def test_p5_weights_computed_in_the_browser(node_session, tmp_path):
 
 @_node()
 def test_p6_one_row_and_two_unequal_rows(node_session, tmp_path):
-    """P6 (decision A1, review F7, C4): a small table where many bins hold one row: std 0 and sem 0 there, for an
+    """P6 (review F7, C4): a small table where many bins hold one row: no std and no sem there, for an
     unweighted and a weighted curve; and a table of two rows of weights 1 and 1e-18 in one bin: n_eff is exactly 1,
     but std and sem follow the formulas, not 0."""
     df, g = _table(ROWS_SMALL).iloc[:300].reset_index(drop=True), F.GRIDS["16x5"]
@@ -231,7 +231,7 @@ def test_p6_one_row_and_two_unequal_rows(node_session, tmp_path):
     for c in curves:
         got = _read(node_session, g, series=c)
         one = refs[c]["count"] == 1
-        assert (got["std"][one] == 0).all() and (got["sem"][one] == 0).all(), c
+        assert np.isnan(got["std"][one]).all() and np.isnan(got["sem"][one]).all(), c
     two = _table(ROWS_SMALL).iloc[:2].copy()                  # as W11: two rows in one bin
     two["qMaxExpR0"] = np.array([1.0, 1.1], np.float32)
     for col in ("fFt0Occ", "fHadronicRate", "aTgl", "mdEdxExp"):

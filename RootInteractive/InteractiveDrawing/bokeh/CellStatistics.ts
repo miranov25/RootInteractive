@@ -15,13 +15,14 @@ export type CellMoments = {entries: Float64Array, count: Float64Array, sum_w2: F
 
 // dfdraw's statistics (PHASE_5_3, proposal v0.9, sections 2 and 3.3):
 // - The rows of the series: finite value, finite weight, weight not 0 (decision F2 a); count = their number.
-// - Unweighted: entries = count; mean = sum v / n; std with n - 1; sem = std / sqrt(n); one row: std 0 and sem 0 (A1).
+// - Unweighted: entries = count; mean = sum v / n; std with n - 1; sem = std / sqrt(n).
 // - Weighted: entries = W = sum w; mean = sum w v / W; std = sqrt(sum w (v - mean)^2 / W); sem = std / sqrt(n_eff),
 //   n_eff = W^2 / sum w^2; signed weights accepted (F5 a). In this order (review C7): W <= 0 gives NaN mean, std and sem,
-//   even for one row; one row with W > 0 gives 0; a negative variance gives NaN, not 0.
+//   even for one row; a negative variance gives NaN, not 0.
+// - One row (with W > 0) has no spread: std and sem are missing, as in dfdraw; 0 with zero_for_one_row (the Architect, 2027-01-01).
 // Without y (a histogram's counts) the mean, std and sem are missing values.
 // Two passes (the mean, then the squares), as numpy and dfdraw compute them. "w - w === 0" is isFinite(w).
-export function cell_moments(rows: CellRows, weighted: boolean): CellMoments {
+export function cell_moments(rows: CellRows, weighted: boolean, zero_for_one_row: boolean = false): CellMoments {
   const {y, range_min, range_max, cells, none, n_cells, n_rows, view, weights} = rows
   const count = new Float64Array(n_cells)
   const W = new Float64Array(n_cells)
@@ -77,8 +78,7 @@ export function cell_moments(rows: CellRows, weighted: boolean): CellMoments {
     ok.push(n > 0 && norm[c] > 0)
     if (!ok[c]) continue
     if (n === 1) {
-      std[c] = 0
-      sem[c] = 0
+      if (zero_for_one_row) std[c] = sem[c] = 0
     } else if (weighted) {
       const variance = squares[c] / W[c]
       std[c] = variance >= 0 ? Math.sqrt(variance) : NaN

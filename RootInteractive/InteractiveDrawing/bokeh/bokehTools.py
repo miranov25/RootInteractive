@@ -2805,7 +2805,8 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
                     choices[central][kind] = [made[1]["name"], made[2]["name"]]
         if error != "none":
             # group B v0.2 (review summary 3.3): one row has no spread, so no bar, as in dfdraw (the profile's std and
-            # sem are 0 there; 0 / 0 is NaN in the browser, and a Whisker leaves out a NaN end). The classic statistics
+            # sem are missing there, or 0 with one_row_std; 0 / 0 is NaN in the browser, and a Whisker leaves out a NaN end).
+            # The classic statistics
             # have no count of rows (entries is the sum of the weights), so their bars stay as before
             # (a count of one row has its error)
             size_of = f"({error} if {one['count_column']} > {0 if counts else 1} else 0 / 0)" if one["count_column"] == "count" else error
@@ -6031,7 +6032,7 @@ def makeCDSDict(sourceArray, paramDict, options={}):
                     statistics, series_kind, method = profile_options
                     cdsDict[f"{cds_name}_{str(j)}"].update({"statistics": statistics, "series_kind": series_kind,
                                                             "quantile_method": method,
-                                                            **checkQuantileAlgorithm(iSource, paramDict)})
+                                                            **checkQuantileAlgorithm(iSource, paramDict), **checkOneRow(iSource)})
 
     for cds_name, iSource in cdsDict.items():
         if iSource["type"] == "source":
@@ -6081,7 +6082,8 @@ def getOrMakeCdsOrig(cdsDict: dict, paramDict: dict, key: str):
             algorithm = iCds.get("quantile_algorithm", "automatic")
             profile_statistics = {"statistics": iCds.get("statistics", "classic"), "series_kind": iCds.get("series_kind", None),
                                   "quantile_algorithm": paramDict[algorithm]["value"] if algorithm in paramDict else algorithm,
-                                  "quantile_steps": iCds.get("quantile_steps", 1000)}
+                                  "quantile_steps": iCds.get("quantile_steps", 1000),
+                                  "one_row_std": iCds.get("one_row_std", "missing")}
             quantiles = iCds.get("quantiles", [])
             sum_range = iCds.get("sum_range", [])
             axis_idx = iCds.get("axis", iCds.get("axis_idx", 0))
@@ -6543,6 +6545,25 @@ def checkQuantileMethod(histogram):
             raise ValueError(f"histogram {name!r}: quantile_method {m!r} reads the rows of a cell, so it needs "
                              f"\"unbinned_projections\": True")
     return dict(method) if isinstance(method, dict) else method
+
+
+ONE_ROW = ("missing", "zero")
+
+
+def checkOneRow(histogram):
+    """PHASE_5_7 (the Architect, 2027-01-01): "one_row_std", the standard deviation and the error of the mean of a cell with one row:
+    - "missing" (the default): no value, as in dfdraw, so that no formula divides by 0;
+    - "zero": 0.
+    Only the numbers differ that formulas, joins and tooltips read: an error bar is drawn for two rows or more in both cases."""
+    given = histogram.get("one_row_std")
+    if given is None:
+        return {"one_row_std": "missing"}
+    name = histogram.get("name", "?")
+    if given not in ONE_ROW:
+        raise ValueError(f"histogram {name!r}: unknown one_row_std {given!r}; the accepted values are " + ", ".join(repr(x) for x in ONE_ROW))
+    if histogram.get("statistics", "classic") != "dfdraw":
+        raise ValueError(f"histogram {name!r}: one_row_std belongs to the statistics 'dfdraw'; in the classic statistics one row has std 0")
+    return {"one_row_std": given}
 
 
 QUANTILE_ALGORITHMS = ("automatic", "exact", "counted")

@@ -1008,3 +1008,11 @@ def test_r6_the_numbers_of_the_box_from_another_page(demo):
         demo.restore({"a": {"stats.show": True, "stats.fields": wrong}})
         assert demo.state() == {"a": {"stats.show": True}} and "stats.fields" in demo.message(), wrong
     demo.page.get_by_role("tab", name="Main").click()
+
+
+def test_r7_one_row_std_is_checked_in_python(tmp_path, monkeypatch):
+    import sys
+    for given, words in (({"one_row_std": "nan"}, "'missing', 'zero'"), ({"one_row_std": "zero", "statistics": "classic"}, "belongs to the statistics 'dfdraw'")):
+        monkeypatch.setattr(sys.modules[__name__], "HISTOGRAMS", [_histogram("hy", "y", X, SIDE, Q) | given])
+        with pytest.raises(ValueError, match=words):
+            _write(tmp_path / "x.html", {"0": [_figure("a", style=None, error="std")]})
