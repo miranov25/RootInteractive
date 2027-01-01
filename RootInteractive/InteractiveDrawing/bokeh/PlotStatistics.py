@@ -8,7 +8,7 @@ In plain words. The box is a small frame in a plot with the number of rows, the 
 - the minimum of entries has no effect.
 On the page the numbers follow the cuts and the groups that are shown.
 Nothing is calculated while the box is hidden, or while the tab of the plot is closed: the numbers are made when the plot is painted."""
-from bokeh.core.properties import Any, Bool, Int, List, String
+from bokeh.core.properties import Any, Bool, List, String
 from bokeh.model import Model
 
 
@@ -16,9 +16,8 @@ class PlotStatistics(Model):
     """The numbers of all plots of one grid."""
     __implementation__ = "PlotStatistics.ts"
 
-    curves = List(Any, help="{profile, x: the axis of X, weight: its column, or None for that of the profile, name, renderers: one per group}")
-    facets = List(Int, help="the axes of the facets: the rows, then the columns")
-    groups = List(Int, help="the axes of the groups")
+    curves = List(Any, help="{profile, x: the axis of X in its histogram, facets: the axes of the facets (the rows, then the columns), "
+                           "groups: those of the groups, weight: its column, or None for that of the profile, name, renderers: one per group}")
     fields = List(String, default=["n", "mean", "std"], help="which numbers: dfdraw's names (styleSettings.STATS_FIELDS); mean of a profile is that of Y")
     show = Bool(default=False)
     watched = Bool(default=True, help="whether the tab of the plots is open; the tabs set it (LazyTabs)")

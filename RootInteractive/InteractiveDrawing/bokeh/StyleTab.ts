@@ -10,12 +10,12 @@
 import {Div, DivView} from "models/widgets/div"
 import {Signal0} from "core/signaling"
 import * as p from "core/properties"
-import {quantileEntries, quantileLayout} from "./GridQuantiles"
+import {distinct, quantileEntries, quantileLayout} from "./GridQuantiles"
 
 const PT = 4 / 3
 export type Style = {[name: string]: any}
 export type State = {[figure: string]: Style}
-export type Control = {kind: "slider" | "menu" | "number" | "numbers", most: number, examples: string[], text: string, range: [number, number, number], size: boolean, options: [string, any][],
+export type Control = {kind: "slider" | "menu" | "number" | "numbers", most: number, examples: string[], text: string, range: [number, number, number], size: boolean, options: [string, any][], names: string[] | null,
                        limits: [number | null, number | null, boolean, boolean] | null, allowed: string}
 // a state as it will be used, and what does not fit
 export type Checked = {text: string, notes: string[]}
@@ -34,6 +34,7 @@ export type Labels = {title?: string, selection?: string, xlabel?: string, ylabe
                       legend?: {[text: string]: string}}
 export type Shown = {used: boolean, value: any, factor: number | null, different: boolean, zero?: boolean}
 
+const ALGORITHM = "statistics.algorithm"
 export const same = (a: any, b: any): boolean => JSON.stringify(a) === JSON.stringify(b)
 const round = (x: number): number => Number(x.toPrecision(6))
 const px = (pt: number): number => Math.round(1000 * pt * PT) / 1000
@@ -141,7 +142,10 @@ export class StyleTabView extends DivView {
         else { this.tab.choose(name, value, shown); this.tab.finish() }
       })
     } else {
-      const options = c.options, at = options.findIndex(([, v]) => same(v, shown.value))
+      // a list from another page, which this menu does not have, is an entry of its own
+      const new_list = shown.used && !shown.different && Array.isArray(shown.value) && !c.options.some(([, v]) => same(v, shown.value))
+      const options: [string, any][] = new_list ? [[shown.value.join(" "), shown.value], ...c.options] : c.options
+      const at = options.findIndex(([, v]) => same(v, shown.value))
       title.textContent = c.text
       if (shown.different || !shown.used) {
         const none = new Option(shown.different ? "different" : hint, "")
@@ -262,7 +266,7 @@ export class StyleTab extends Div {
   read_text(name: string, text: string): any {
     const c = this.controls[name] as Control, words = text.split(/[\s,;]+/).filter((w) => w != "")
     const value = c.kind == "number" ? Number(words.length == 1 ? words[0] : words.length == 0 ? 0 : NaN)
-      : [...new Set(words.map(Number))].sort((a, b) => a - b)
+      : distinct(words.map(Number))
     return this._wrong(name, value) == null ? value : `"${text}": ${c.text} must be ${this._allowed(c)}`
   }
 
@@ -277,10 +281,11 @@ export class StyleTab extends Div {
     for (const f of this.open_figures()) {
       const s = this._styles.get(f.name)!
       if (!f.used.includes("statistics.quantiles") || s["statistics.quantiles"].length == 0) continue
-      const {form, fits} = quantileLayout(s["statistics.quantiles"], s["quantile.mode"], f.quantiles.grouped)
+      const {form, fits, left_out} = quantileLayout(s["statistics.quantiles"], s["quantile.mode"], f.quantiles.grouped)
       const drawn: {[form: string]: string} = {discrete: "lines", band: "areas", error_bars: "error bars"}
       const text = !fits ? `quantiles ${s["statistics.quantiles"].join(", ")}: no levels that belong together, drawn as ${drawn[form]}`
-        : s["quantile.mode"] == "error_bars" && form == "band" ? "with groups the quantiles are areas, not error bars" : ""
+        : s["quantile.mode"] == "error_bars" && form == "band" ? "with groups the quantiles are areas, not error bars"
+        : left_out.length > 0 ? `only the three outer areas are drawn, not ${left_out.map((pair) => pair.join(" to ")).join(", ")}` : ""
       if (text != "" && !out.includes(text)) out.push(text)
     }
     return out.join("; ")
@@ -365,6 +370,7 @@ export class StyleTab extends Div {
   // the user moves a control. `before`: what it showed when it was drawn, so that a factor always acts on the same sizes
   private _from: Map<string, number> | null = null
   choose(name: string, value: any, before: Shown): void {
+    value = this._one(name, value)
     const users = this.open_figures().filter((f) => this._acts(f, name))
     if (before.factor != null) {
       if (this._from == null) this._from = new Map(users.map((f) => [f.name, before.different ? this._styles.get(f.name)![name] : f.start[name]]))
@@ -459,7 +465,13 @@ export class StyleTab extends Div {
       const good = Array.isArray(v) && v.length <= c.most && v.every((x, i) => typeof x == "number" && x > 0 && x < 1 && (i == 0 || x > v[i - 1]))
       return good ? null : `${name} must be ${this._allowed(c)}, not ${JSON.stringify(v)}`
     }
+    if (c.names != null && Array.isArray(v) && v.length > 0 && v.every((x) => c.names!.includes(x))) return null
     return c.options.some(([, o]) => same(o, v)) ? null : `${name} ${JSON.stringify(v)} is not among the choices of this page`
+  }
+
+  // quantiles that are almost equal are one
+  private _one(name: string, v: any): any {
+    return (this.controls[name] as Control).kind == "numbers" ? distinct(v) : v
   }
 
   private _allowed(c: Control): string {
@@ -469,6 +481,7 @@ export class StyleTab extends Div {
   // reads a state and changes nothing
   check(content: any): Checked {
     const {given, notes} = parse(content, "figures with their settings"), figures = this.figures as Figure[], out: State = {}
+    const asked = new Map<Figure, string>()                 // exact or counted, where the state gives it
     const unknown = Object.keys(given).filter((name) => !figures.some((f) => f.name == name))
     if (unknown.length > 0) notes.push(`not on this page: ${list(unknown)}`)
     for (const f of figures) {
@@ -477,18 +490,27 @@ export class StyleTab extends Div {
         const why = this._wrong(name, v)
         if (why != null) notes.push(`${f.name}: ${why}; as in Python`)
         else if (!f.used.includes(name)) idle.push(name)
-        else if (!same(v, f.start[name])) own[name] = v
+        else {
+          const value = this._one(name, v)
+          if (name == ALGORITHM) asked.set(f, value)
+          else if (!same(value, f.start[name])) own[name] = value
+        }
       }
       if (idle.length > 0) notes.push(`${f.name}: this figure does not use ${list(idle)}`)
-      // one profile is calculated in one way: a figure that reads the profile of an earlier one follows it
-      const first = this._with_same_profile(f)[0], n = "statistics.algorithm"
-      if (first !== f && !same(out[first.name]?.[n], own[n])) {
-        if (own[n] != null) notes.push(`${f.name}: calculated as in ${first.name}, which has the same histogram`)
-        delete own[n]
-        if (out[first.name]?.[n] != null) own[n] = out[first.name][n]
-      }
-      if (Object.keys(own).length > 0) out[f.name] = own
+      out[f.name] = own
     }
+    // a histogram is calculated in one way: all figures that are connected by histograms follow the first of them that the state names
+    const done = new Set<Figure>()
+    for (const f of figures) {
+      if (done.has(f) || !f.used.includes(ALGORITHM)) continue
+      const connected = this._connected(f), first = connected.find((g) => asked.has(g))
+      for (const g of connected) done.add(g)
+      if (first == null) continue
+      const value = asked.get(first), other = connected.filter((g) => !same(asked.get(g) ?? g.start[ALGORITHM], value))
+      for (const g of connected) if (!same(value, g.start[ALGORITHM])) out[g.name][ALGORITHM] = value
+      if (other.length > 0) notes.push(`${list(other.map((g) => g.name))}: ${value}, as ${first.name}, because they have common histograms`)
+    }
+    for (const f of figures) if (Object.keys(out[f.name]).length == 0) delete out[f.name]
     this._checked = {text: JSON.stringify(this._ordered(out)), notes}
     return this._checked
   }
@@ -519,13 +541,19 @@ export class StyleTab extends Div {
     if (Object.entries(values).every(([n, v]) => same(v, now[n]))) return
     this._styles.set(f.name, {...now, ...values})
     this._apply(f)
-    const n = "statistics.algorithm"
-    if (f.used.includes(n)) for (const g of this._with_same_profile(f)) if (g !== f) this._change(g, {[n]: this._styles.get(f.name)![n]})
+    if (f.used.includes(ALGORITHM)) for (const g of this._with_same_profile(f)) if (g !== f) this._change(g, {[ALGORITHM]: this._styles.get(f.name)![ALGORITHM]})
+  }
+
+  // the figures that are connected with this one by common profiles, also through other figures, in the order of the page
+  private _connected(f: Figure): Figure[] {
+    const found = new Set([f])
+    for (const g of found) for (const h of this._with_same_profile(g)) found.add(h)          // the set grows while it is read
+    return (this.figures as Figure[]).filter((g) => found.has(g))
   }
 
   // the figures whose quantiles are calculated by the same profile, in the order of the page
   private _with_same_profile(f: Figure): Figure[] {
-    const uses = (g: Figure) => g.used.includes("statistics.algorithm")
+    const uses = (g: Figure) => g.used.includes(ALGORITHM)
     return !uses(f) ? [f] : (this.figures as Figure[]).filter((g) => g === f || (uses(g) && g.quantiles.profiles.some((p: any) => f.quantiles.profiles.includes(p))))
   }
 

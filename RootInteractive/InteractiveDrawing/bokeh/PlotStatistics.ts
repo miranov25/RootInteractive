@@ -6,7 +6,7 @@ import {cell_quantiles} from "./CellStatistics"
 // PHASE_5_7: the numbers of the statistics boxes of one grid, from the rows of the table (PlotStatistics.py says the rules).
 // They are calculated when a box is painted for the first time after a change, once for all plots of the grid. So a hidden box and
 // a closed tab cost nothing.
-type Curve = {profile: any, x: number, weight: string | null, name: string, renderers: any[]}
+type Curve = {profile: any, x: number, facets: number[], groups: number[], weight: string | null, name: string, renderers: any[]}
 type Numbers = {[field: string]: number}
 
 // Python's format ".4g"
@@ -27,8 +27,6 @@ export namespace PlotStatistics {
   export type Attrs = p.AttrsOf<Props>
   export type Props = Model.Props & {
     curves: p.Property<any[]>
-    facets: p.Property<number[]>
-    groups: p.Property<number[]>
     fields: p.Property<string[]>
     show: p.Property<boolean>
     watched: p.Property<boolean>
@@ -91,19 +89,19 @@ export class PlotStatistics extends Model {
   }
 
   private _of_curve(curve: Curve): {numbers: Numbers[], weighted: boolean, two: boolean} | null {
-    const {profile} = curve, histogram = profile.source, table = histogram.source
+    const {profile, facets, groups} = curve, histogram = profile.source, table = histogram.source
     const {weights, kind, refused} = profile.series_of(curve.weight ?? profile.weights)
     if (refused) return null
-    const axes = [...this.facets, ...this.groups].sort((a, b) => a - b), {cells, none, n_cells} = histogram.cells_over(axes, this)
+    const axes = [...facets, ...groups].sort((a, b) => a - b), {cells, none, n_cells} = histogram.cells_over(axes, this)
     // each cell of facet and group -> its plot, where the group is shown
-    const bins: number[] = histogram.nbins, size = (of: number[]) => of.reduce((n, a) => n * bins[a], 1), n_plots = size(this.facets)
+    const bins: number[] = histogram.nbins, size = (of: number[]) => of.reduce((n, a) => n * bins[a], 1), n_plots = size(facets)
     const plot_of = new Int32Array(n_cells)
     for (let c = 0; c < n_cells; c++) {
       const at: {[axis: number]: number} = {}
       let rest = c
       for (const a of axes) { at[a] = rest % bins[a]; rest = Math.floor(rest / bins[a]) }
       const number = (of: number[]) => of.reduce((n, a) => n * bins[a] + at[a], 0)
-      plot_of[c] = curve.renderers[number(this.groups)].visible ? number(this.facets) : -1
+      plot_of[c] = curve.renderers[number(groups)].visible ? number(facets) : -1
     }
     const column = (name: string): ArrayLike<number> => {
       const values = table.get_column(name)
@@ -166,10 +164,8 @@ export class PlotStatistics extends Model {
   static __name__ = "PlotStatistics"
 
   static {
-    this.define<PlotStatistics.Props>(({Any, Array, Boolean, Int, String}) => ({
+    this.define<PlotStatistics.Props>(({Any, Array, Boolean, String}) => ({
       curves: [Array(Any), []],
-      facets: [Array(Int), []],
-      groups: [Array(Int), []],
       fields: [Array(String), ["n", "mean", "std"]],
       show: [Boolean, false],
       watched: [Boolean, true],

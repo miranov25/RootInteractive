@@ -9,8 +9,10 @@ In plain words.
 - s4: a hidden box and a closed tab calculate nothing;
 - s5: the tab: its controls, Reset, "Apply to all tabs", snapshots and log;
 - q1 to q9: the quantiles (form, picture, numbers, legend, range of Y, nothing calculated without a level), the minimum of entries, exact or
-  counted, typed texts and wrong values.
-Author: Claude10.RI, 2026-12-31.
+  counted, typed texts and wrong values;
+- r1 to r6: the corrections after the review of 2027-01-01 and the tests that GPT43.RI, GPT44.RI and Claude3.RI asked for. Claude3's own
+  tests are in test_headless_demo59_claude3.py.
+Author: Claude10.RI, 2026-12-31 and 2027-01-01.
 """
 from __future__ import annotations
 
@@ -543,11 +545,13 @@ def test_s5_the_time_of_a_million_rows(pages, monkeypatch):
 
 LEVELS = {1: [.5], 2: [.16, .84], 3: [.16, .5, .84], 4: [.025, .16, .84, .975]}
 UNEVEN = [.1, .5, .7, .8]
+FOUR_PAIRS = [.05, .15, .25, .35, .5, .65, .75, .85, .95]
+NEAR = [.3, .3000000001, .6999999999, .7]                     # two levels that are not one, with texts of their own
 
 
 @pytest.mark.parametrize("grouped", [True, False])
 @pytest.mark.parametrize("mode", ["auto", "band", "nested_band", "discrete", "error_bars"])
-@pytest.mark.parametrize("levels", [*LEVELS.values(), UNEVEN, [.1, .8], [.2]])
+@pytest.mark.parametrize("levels", [*LEVELS.values(), UNEVEN, [.1, .8], [.2], FOUR_PAIRS, NEAR])
 def test_q1_the_form_of_the_quantiles(kinds, levels, mode, grouped):
     """Python and the page decide the same; "auto" is dfdraw's rule; a form that does not fit is drawn as "auto"."""
     from RootInteractive.InteractiveDrawing.bokeh.GridQuantiles import quantileEntries, quantileLayout
@@ -559,6 +563,9 @@ def test_q1_the_form_of_the_quantiles(kinds, levels, mode, grouped):
     out, auto = python[0], quantileLayout(levels, "auto", grouped)
     assert out["fits"] or {**out, "fits": True} == auto
     assert bool(out["lines"]) != bool(out["pairs"]), "something is always drawn"
+    shown = [*out["lines"], *(q for pair in out["pairs"] + out["left_out"] for q in pair)]
+    assert set(shown) == set(levels) - ({.5} if out["pairs"] else set()), "every level is drawn or named as left out"
+    assert len({e["label"] for e in python[1]}) == len(python[1]), "two levels, two names"
     if mode == "auto":
         dfdraw = pytest.importorskip("dfextensions.dfdraw.plots.profile")
         want = dfdraw._detect_quantile_mode(levels)
@@ -745,7 +752,7 @@ def test_q6_exact_or_counted(pages):
     assert 0 < max(away) <= .04
     assert p.state() == {n: {"statistics.algorithm": "counted"} for n in "ab"}, "b reads the same profile, c another one"
     p.restore({"a": {"statistics.algorithm": "exact"}, "b": {"statistics.algorithm": "counted"}})
-    assert p.state() == {n: {"statistics.algorithm": "exact"} for n in "ab"} and "b: calculated as in a" in p.message()
+    assert p.state() == {n: {"statistics.algorithm": "exact"} for n in "ab"} and "b: exact, as a, because they have common histograms" in p.message()
     assert _quantiles(p, "a") == exact and p.js(text) == ""
     p.open(1)
     assert p.js("() => Y.tab.look_up('statistics.algorithm').used") is False, "no quantile is drawn"
@@ -811,3 +818,193 @@ def test_q9_without_the_tab(pages):
     from PIL import Image, ImageChops
     x, y = (Image.open(io.BytesIO(crop(p))).convert("RGB") for p in (a, b))
     assert x.size == y.size and ImageChops.difference(x, y).getbbox() is None and a.errors == []
+
+
+# ------------------------------------------------------------------ r: the corrections after the review
+
+def test_r1_the_box_with_facets_and_groups_exchanged(pages, monkeypatch):
+    """Each curve is counted with the axes of its own histogram: all numbers, also those of X and the correlation; after a cut and with a hidden group.
+    Another axis as X of the second histogram is refused in Python."""
+    import sys
+    side = ("side", 4, [-.5, 3.5])
+    monkeypatch.setattr(sys.modules[__name__], "HISTOGRAMS", [_histogram("hy", "y", X, side, Q), _histogram("hp", "z", X, Q, side), _histogram("hx", "z", side, X, Q)])
+    p = pages("exchanged", {"0": [_figure("a", ["hy_0", "hp_0"])]}, 300)
+    want = lambda d: [["y:", *_expected(e, "y"), "z:", *_expected(e, "z")] for e in _plots(d)]
+    assert _lines(p, "a") == want(TABLE)
+    _cut(p, .8), _groups(p, [0, 2])
+    assert _lines(p, "a") == want(TABLE[(TABLE["cut"] <= .8) & ((TABLE.q < -1) | (TABLE.q >= 1))]) and p.errors == []
+    with pytest.raises(ValueError, match="X axis|one X"):
+        pages("another X", {"0": [_figure("a", ["hy_0", "hx_0"])]})
+
+
+EXACT = "statistics.algorithm"
+USED = "() => Object.fromEntries(Y.tab.figures.map(f => [f.name, [Y.tab.style_of(f.name)['statistics.algorithm'], ...f.quantiles.profiles.map(p => p.quantile_algorithm)]]))"
+SAVE = "() => JSON.parse(JSON.stringify(T.M().find(m => m.type == 'PageStates').capture()))"
+BACK = "async c => { const r = await T.M().find(m => m.type == 'PageStates').restore({name: 'x', controls: c.controls ?? c}); return {failed: r.failed, problems: r.problems} }"
+
+
+@pytest.mark.parametrize("order", ["acb", "bca", "cab"])
+def test_r2_figures_connected_by_histograms(pages, order):
+    """a reads y, c reads z, b reads both: always one way of calculation for all three. For every state: what is stored is what is used; whoever gets
+    another value than the state says is named; the same state again changes nothing; a snapshot gives it back without a word. d is alone."""
+    figures = {"a": _figure("a", quantiles=[.2, .8], style=None), "b": _figure("b", ["hy_0", "hz_0"], quantiles=[.2, .8], style=None), "c": _figure("c", "hz_0", quantiles=[.2, .8], style=None),
+               "d": _figure("d", "hs_0", quantiles=[.2, .8], style=None)}
+    p = pages(f"connected {order}", {k: [figures[k]] for k in order + "d"})
+    for given in ({"a": "counted"}, {"b": "counted"}, {"c": "counted"}, {"a": "counted", "b": "exact", "c": "exact"}, {"c": "exact", "a": "automatic"}, {k: "counted" for k in "abc"},
+                  {k: "exact" for k in "abcd"}, {"d": "counted"}, {}):
+        p.restore({k: {EXACT: v} for k, v in given.items()})
+        value = next((given[k] for k in order if k in given), "automatic")
+        used = {**{k: value for k in "abc"}, "d": given.get("d", "automatic")}
+        assert p.js(USED) == {k: [v] * (3 if k == "b" else 2) for k, v in used.items()}, given
+        assert p.state() == {k: {EXACT: v} for k, v in used.items() if v != "automatic"}
+        told = {k for k in "abc" if given.get(k, "automatic") != value}
+        message = p.message()
+        assert (message == "") == (not told) and all(k in message.split(":")[1] for k in told), (given, message)
+        saved = p.js(SAVE)
+        for _ in range(2):
+            p.restore({})
+            assert p.js(BACK, saved) == {"failed": False, "problems": []}
+            p.settle()
+            assert p.js(USED) == {k: [v] * (3 if k == "b" else 2) for k, v in used.items()} and p.js(SAVE)["controls"]["styles"] == saved["controls"]["styles"]
+    assert p.errors == []
+
+
+def _near(got, want):
+    return np.allclose([[np.nan if x is None else x for x in row] for row in got], want, equal_nan=True, rtol=1e-12, atol=1e-12)
+
+
+def _numpy(d, levels, side=1):
+    """[level][group][bin of X] of one plot."""
+    d, edges = d[(d.side == side) & (d.y >= 0) & (d.y <= 2)], np.linspace(-1, 1, 9)
+    return [[[d.y[(d.q >= -3 + 2 * k) & (d.q < -1 + 2 * k) & (d.x >= a) & (d.x < b)].quantile(q) for a, b in zip(edges, edges[1:])] for k in range(3)] for q in levels]
+
+
+def test_r3_two_figures_with_other_levels_on_one_profile(pages):
+    """Each figure draws its own levels after every action: changes while the other tab is closed, a cut, Reset, "Apply to all tabs", a snapshot, the replay
+    of the log. The numbers are those of pandas."""
+    p = pages("two with other levels", {k: [_figure(k, style=None)] for k in "ab"})
+    levels, high = {"a": [], "b": []}, 1
+
+    def check(what):
+        for i, k in enumerate("ab"):
+            p.open(i)
+            assert p.js("n => Y.figure(n).quantiles.levels", k) == levels[k], (what, k)
+            assert all(_near(g, w) for g, w in zip(_quantiles(p, k, 1), _numpy(TABLE[TABLE["cut"] <= high], levels[k]))), (what, k)
+
+    def act(what, tab, given):
+        p.open(tab)
+        p.choose("statistics.quantiles", given)
+        levels["ab"[tab]] = given
+        check(what)
+    act("a", 0, [.2, .8]), act("b, a is closed", 1, [.1, .5])
+    _cut(p, .5)
+    high = .5
+    check("a cut")
+    act("a again", 0, [.3])
+    saved = p.js(SAVE)
+    p.open(1), p.js("() => Y.tab.reset()"), p.settle()
+    levels["b"] = []
+    check("Reset of b")
+    p.open(0), p.js("() => Y.tab.apply_to_all()"), p.settle()
+    levels["b"] = [.3]
+    check("Apply to all tabs")
+    assert p.js(BACK, saved) == {"failed": False, "problems": []}
+    p.settle()
+    levels["b"] = [.1, .5]
+    check("the snapshot")
+    p.page.wait_for_timeout(450)
+    log = p.js("() => JSON.stringify(T.M().find(m => m.type == 'PagePerformance').log.file())")
+    act("later", 1, [.9])
+    out = p.js("async t => { const L = T.M().find(m => m.type == 'PagePerformance').log; L.load(t); const o = await L.replay(0); return o.differs }", log)
+    p.settle()
+    levels["b"] = [.1, .5]
+    assert out == []
+    check("the replay")
+    assert p.errors == []
+
+
+def _weighted(v, w, q):
+    """The smallest value with at least the part q of the weights at or below it, counted by hand."""
+    order = np.argsort(v, kind="stable")
+    v, w = np.asarray(v)[order], np.asarray(w)[order]
+    return next(float(x) for x, below in zip(v, np.cumsum(w)) if below >= q * w.sum() - 1e-12)
+
+
+def test_r4_weights_and_the_minimum_of_entries(pages, monkeypatch):
+    """One X bin with one row of weight 100, one with two rows of unequal weights, one with rows of weight 0, missing and infinite: only the last have no rows.
+    The minimum counts rows, not weights: point and quantiles go together and come back; the box stays. A weighted histogram has a box too."""
+    import sys
+    rows = [(-.9, 1., 100.), (-.6, .5, 1.), (-.6, 1.5, 3.), (-.4, .2, 0.), (-.4, .4, np.nan), (-.4, .6, np.inf), (.1, .3, 2.), (.1, .9, 1.), (.1, 1.2, 2.), (.1, 1.9, np.nan)]
+    d = pd.DataFrame(rows, columns=["x", "y", "w"]).assign(q=0., side=0., cut=.5, z=1.)
+    here = sys.modules[__name__]
+    monkeypatch.setattr(here, "TABLE", d)
+    monkeypatch.setattr(here, "HISTOGRAMS", [_histogram("hw", "y", X, SIDE, Q, weights="w"), _histogram("hcw", None, X, SIDE, Q, weights="w")])
+    levels, grid = [.16, .5, .84], {k: v for k, v in GRID.items() if k not in ("visualization_type", "error")}
+    p = pages("unequal weights", {"0": [_figure("a", "hw_0", quantiles=levels)],
+                                  "1": [[["bin_center_0"], ["bin_count"], {**grid, "source": "hcw", "name": "h", "style": BOX}]]}, 300)
+    good = d[np.isfinite(d.w) & (d.w != 0)]
+    box = [*_expected(good, "y"), "without weights"]
+    edges = np.linspace(-1, 1, 9)
+    bins = [good[(good.x >= a) & (good.x < b)] for a, b in zip(edges, edges[1:])]
+    drawn = """() => { const m = T.M().find(m => m.type == 'QuantileCurves' && m.quantiles === Y.figure('a').quantiles && m.name.endsWith('/0')), c = m.curves[1], get = n => Array.from(c.source.get_column(n))
+      const at = get(c.x), q = [0.16, 0.5, 0.84].map(l => get('quantile_' + m.quantiles.profiles[0].quantiles.indexOf(l)))
+      return at.map((x, i) => [x, get('mean')[i], ...q.map(v => v[i])]).filter(l => l.every(Number.isFinite)) }"""
+
+    def want(least):
+        return [[(a + b) / 2, np.average(e.y, weights=e.w), *(_weighted(e.y, e.w, q) for q in levels)] for e, a, b in zip(bins, edges, edges[1:]) if len(e) >= max(least, 1)]
+    assert [len(want(n)) for n in (0, 1, 2, 3, 4)] == [3, 3, 2, 1, 0]
+    pictures = []
+    for least in (0, 1, 2, 3, 4, 1):
+        p.choose("statistics.min_entries", least)
+        assert np.allclose(np.reshape(p.js(drawn), (-1, 5)), np.reshape(want(least), (-1, 5)), rtol=1e-12), least
+        assert _lines(p, "a")[0] == box, least
+        pictures.append(p.picture())
+    assert _differ(pictures[1], pictures[5]) == 0 and min(_differ(a, b) for a, b in zip(pictures[1:], pictures[2:5])) > 20, "all comes back"
+    p.choose("statistics.algorithm", "counted")
+    step, counted = p.js("() => Y.figure('a').quantiles.profiles[0].quantile_step"), p.js(drawn)
+    assert np.abs(np.array(counted)[:, 2:] - np.array(want(1))[:, 2:]).max() <= step * (1 + 1e-9) or step == 0
+    p.open(1)
+    assert _lines(p, "h")[0] == [*_expected(good, "x", "x"), "without weights"] and p.errors == []
+
+
+def test_r5_what_is_left_out_is_told(demo):
+    """Four pairs as areas: three are drawn, and the tab names the fourth; as lines all are drawn. Levels that are almost equal are one."""
+    _tab(demo, "Statistics")
+    told = lambda: " ".join(demo.page.locator(".ri-statistics .ri-message:visible").all_inner_texts())
+    demo.choose("statistics.quantiles", FOUR_PAIRS), demo.choose("quantile.mode", "band")
+    assert "only the three outer areas are drawn, not 0.35 to 0.65" in told()
+    demo.choose("quantile.mode", "discrete")
+    assert "only the three" not in told() and len(demo.js("() => Y.figure('a').description.legends").pop()["entries"]) == 9
+    near = [.3, .3 + 5e-13, .5, .5 + 5e-13]
+    demo.restore({"a": {"statistics.quantiles": near}})
+    assert demo.state() == {"a": {"statistics.quantiles": [.3, .5]}} and demo.message() == ""
+    demo.restore({})
+    demo.choose("statistics.quantiles", near)
+    assert demo.state() == {"a": {"statistics.quantiles": [.3, .5]}}
+    from RootInteractive.InteractiveDrawing.bokeh.GridQuantiles import checkLevels
+    assert checkLevels(near) == [.3, .5] and checkLevels(NEAR) == NEAR and demo.errors == []
+
+
+def test_r5_python_tells_it_too(tmp_path, caplog):
+    for levels, mode, told in ((FOUR_PAIRS, "band", True), (FOUR_PAIRS, "discrete", False), (LEVELS[4], "band", False)):
+        caplog.clear()
+        _write(tmp_path / "x.html", {"0": [_figure("a", style=None, quantiles=levels, quantile_mode=mode)]})
+        assert ("only the three outer areas" in caplog.text) == told, (levels, mode)
+
+
+def test_r6_the_numbers_of_the_box_from_another_page(demo):
+    """Every list of known numbers is accepted and is an entry of the menu; a list with an unknown name is refused and named."""
+    _tab(demo, "Statistics")
+    demo.page.get_by_role("tab", name="Statistics box").click()
+    own = ["n", "max", "min"]
+    demo.restore({"a": {"stats.show": True, "stats.fields": own}})
+    assert demo.message() == "" and [line.split(" = ")[0] for line in _lines(demo, "a")[0]] == ["N", "max_y", "min_y"]
+    select = demo.page.locator("[data-name='stats.fields']:visible select")
+    assert select.evaluate("e => [e.selectedOptions[0].text, e.options.length]") == ["n max min", 6]
+    select.select_option(label="N")
+    demo.settle()
+    assert demo.state()["a"]["stats.fields"] == ["n"] and select.evaluate("e => e.options.length") == 5
+    for wrong in (["n", "mode"], [], "n"):
+        demo.restore({"a": {"stats.show": True, "stats.fields": wrong}})
+        assert demo.state() == {"a": {"stats.show": True}} and "stats.fields" in demo.message(), wrong
+    demo.page.get_by_role("tab", name="Main").click()

@@ -16,7 +16,7 @@ from bokeh.models import Column, Div, TabPanel
 
 from RootInteractive.InteractiveDrawing.bokeh.LabelsTab import addLabelsTab
 from RootInteractive.InteractiveDrawing.bokeh.StatisticsTab import STATISTICS, addStatisticsTab, checkStatistic
-from RootInteractive.InteractiveDrawing.bokeh.styleSettings import SETTINGS, checkValue, limitsOf, mixWithWhite
+from RootInteractive.InteractiveDrawing.bokeh.styleSettings import SETTINGS, STATS_FIELDS, checkValue, limitsOf, mixWithWhite
 from RootInteractive.InteractiveDrawing.bokeh.styleTable import (NOT_GIVEN, bokehMarker, fontPoints, groupColors, lineDash, paletteColors,
                                                                   styleValue)
 
@@ -67,7 +67,7 @@ CONTROLS = {
     "stats.show": _menu("statistics box", YES_NO),
     "stats.fields": _menu("box: numbers", [["N, mean, spread", ["n", "mean", "std"]], ["N", ["n"]], ["N, median, MAD", ["n", "median", "mad"]],
                                            ["N, mean, spread, min, max", ["n", "mean", "std", "min", "max"]],
-                                           ["X and Y, correlation", ["n", "mean_x", "mean_y", "std_x", "std_y", "corr"]]]),
+                                           ["X and Y, correlation", ["n", "mean_x", "mean_y", "std_x", "std_y", "corr"]]]) | {"names": list(STATS_FIELDS)},
     "stats.position": _menu("box: place", [[p, p] for p in ("upper right", "upper left", "lower right", "lower left")]),
     "stats.fontsize": _slider("box: font, pt", 5, 20, 1, True),
     "stats.alpha": _slider("box: opacity", 0, 1, .05),

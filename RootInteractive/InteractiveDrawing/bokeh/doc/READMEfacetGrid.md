@@ -112,10 +112,11 @@ It comes with `style_controls=True`. It acts on the figures of the open tab, wit
   figures they are grey. No histogram is calculated again. The median need not be asked for in Python.
 - **quantiles:** the levels, typed or chosen from examples: `0.16, 0.5, 0.84`; empty: none. **quantiles as** lines (one dash pattern for each level), areas
   between levels that belong together (several pairs lie in each other), error bars (without groups), or automatic: dfdraw's choice from the levels. A form
-  that does not fit the levels is drawn as "automatic", and the tab says it. The levels have a legend above the plots. The range of Y contains them.
+  that does not fit the levels is drawn as "automatic", and the tab says it. Of more than three pairs only the three outer areas are drawn, as in dfdraw, and
+  the tab names the others; lines show all levels. The levels have a legend above the plots. The range of Y contains them.
 - **minimum of entries:** a point with fewer rows is not drawn, nor its quantiles. Where a parameter of the page gives this number, the field names it.
 - **calculated** (subtab Quantiles): exact, or counted in steps, which needs less memory with many rows; the first plot then says how exact it is. Figures
-  that read the same histogram change together.
+  that read the same histogram change together, also when they are connected through a third figure.
 - **error bars, statistics box:** shown or hidden. These controls and the form of the quantiles are in the tab Style too; opacity, and place and font of the
   box only there.
 - **box: numbers:** N, mean and spread; N, median and MAD (the median of the distances to the median); minimum and maximum; X and Y with their correlation.

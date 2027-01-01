@@ -23,7 +23,7 @@ from RootInteractive.InteractiveDrawing.bokeh.HistogramCDS import HistogramCDS
 from RootInteractive.InteractiveDrawing.bokeh.MarkerTeeHead import MarkerTeeHead
 from RootInteractive.InteractiveDrawing.bokeh.PlotStatistics import PlotStatistics
 from RootInteractive.InteractiveDrawing.bokeh.StatisticsBox import StatisticsBox
-from RootInteractive.InteractiveDrawing.bokeh.GridQuantiles import FORMS, GridQuantiles, checkLevels, quantileEntries
+from RootInteractive.InteractiveDrawing.bokeh.GridQuantiles import FORMS, GridQuantiles, checkLevels, quantileEntries, quantileLayout
 from RootInteractive.InteractiveDrawing.bokeh.QuantileCurves import QuantileCurves
 from RootInteractive.InteractiveDrawing.bokeh.HistoNdCDS import HistoNdCDS
 from RootInteractive.Tools.compressArray import checkSafeIntegers, compressCDSPipe, removeInt64
@@ -3027,6 +3027,8 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
                 _countedText(fig, cell_sources, cell_columns, list(counted.values()))
         figures[(r, c)] = fig
     # PHASE_5_7: the quantiles under the curves of each plot
+    if with_quantiles and quantileLayout(levels, quantile_mode, bool(group_axes))["left_out"]:
+        logging.warning(f"{name}: quantiles {levels}: only the three outer areas are drawn, as in dfdraw; the form 'discrete' draws all levels")
     quantiles = None
     if with_quantiles:
         cycle = [c for c in styleValue("channels.cycles.linestyle", NOT_GIVEN, style) if c not in ("-", "solid")] or ["--"]
@@ -3043,10 +3045,12 @@ def drawFacetGridEntry(variables, entry, options, cdsDict, paramDict, jsFunction
     drawn_profiles = [getOrMakeCdsOrig(cdsDict, paramDict, one["source"]) for one in several or [desc]]
     if (styled or styleValue("stats.show", NOT_GIVEN, style)) and all(isinstance(p, HistoNdProfile) for p in drawn_profiles):
         statistics = PlotStatistics(
-            facets=[a["axis"] for a in facet_axes], groups=[a["axis"] for a in group_axes], show=bool(styleValue("stats.show", NOT_GIVEN, style)),
-            fields=list(styleValue("stats.fields", NOT_GIVEN, style)), name=f"{name}/statistics",
-            curves=[{"profile": drawn_profiles[v if several else 0], "x": desc["x_axis"], "weight": w if with_weights else (several[v] if several else {}).get("weight"),
-                     "name": str(labels.get(w, w)), "renderers": [first_of[(k, v)] for k in range(len(group_bins))]} for v, w in enumerate(series)])
+            show=bool(styleValue("stats.show", NOT_GIVEN, style)), fields=list(styleValue("stats.fields", NOT_GIVEN, style)), name=f"{name}/statistics",
+            # every curve with the axes of its own histogram: the histograms of several Y can have them in another order
+            curves=[{"profile": drawn_profiles[v if several else 0], "weight": w if with_weights else (several[v] if several else {}).get("weight"),
+                     "name": str(labels.get(w, w)), "renderers": [first_of[(k, v)] for k in range(len(group_bins))], "x": one["x_axis"],
+                     "facets": [a["axis"] for a in one["facets"]], "groups": [a["axis"] for a in one["groups"]]}
+                    for v, w in enumerate(series) for one in [several[v] if several else desc]])
         boxes = [StatisticsBox(statistics=statistics, cell=n, position=styleValue("stats.position", NOT_GIVEN, style),
                                fontsize=styleValue("stats.fontsize", NOT_GIVEN, style), alpha=styleValue("stats.alpha", NOT_GIVEN, style),
                                smallest=styleValue("page.min_fontsize", NOT_GIVEN, style), name=f"{name}/statistics/{n}") for n in range(len(cells))]
