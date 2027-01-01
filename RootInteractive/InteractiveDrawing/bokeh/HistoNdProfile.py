@@ -53,3 +53,5 @@ class HistoNdProfile(ColumnarDataSource):
     # PHASE_5_6, the memory work: how the quantiles of dfdraw's statistics are found; see checkQuantileAlgorithm
     quantile_algorithm = Enum("automatic", "exact", "counted", default="automatic")
     quantile_steps = Int(default=1000, help="the number of steps of the range of Y for \"counted\"")
+    # std and sem of a cell with one row in dfdraw's statistics: a missing value, as in dfdraw, or 0 (the Architect, 2027-01-01)
+    one_row_std = Enum("missing", "zero", default="missing")

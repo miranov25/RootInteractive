@@ -47,6 +47,9 @@ bokehDrawSA.fromArray(df, None, figureArray, widgetParams, layout=figureLayoutDe
 * [widgetLayout](RootInteractive/InteractiveDrawing/bokeh/doc/READMElayoutWidget.md)
 * [parameterArray](RootInteractive/InteractiveDrawing/bokeh/doc/READMEparameters.md)
 * [arrayCompression](RootInteractive/InteractiveDrawing/bokeh/doc/READMEcompression.md)
+* [facet and group grid](RootInteractive/InteractiveDrawing/bokeh/doc/READMEfacetGrid.md): one plot for each bin of a variable, drawn as dfdraw
+* [snapshots](RootInteractive/InteractiveDrawing/bokeh/doc/READMEsnapshots.md): save the state of a page, continue later, replay what you did
+* [style](RootInteractive/InteractiveDrawing/bokeh/doc/RootInteractive_STYLE_SETTINGS.md): the look of a figure or a page, with the names and the style files of dfdraw
 
 
 #### _figureArrray_ - figure parameterization 

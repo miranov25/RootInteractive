@@ -134,7 +134,7 @@ def _oracle(texts, legends, width, plot, rest, char, bold, min_plot):
         f = step / 20
         out, warn, height = [], [], 5 * PT
         for i, t in enumerate(texts):
-            c = bold if t["role"] == "title" else char
+            c = char                                                   # PHASE_5_7: a normal title as in dfdraw; bold must not be asked for
             for s in _sizes(t["fontsize"], t["min_fontsize"], f):
                 lines, wide = _wrap(_cut(t["text"], t["max_chars"]), s, width, c)
                 fits = not wide and (t["max_rows"] is None or len(lines) <= t["max_rows"])
@@ -357,7 +357,7 @@ def test_t5_legends_inside_the_cells():
 @LAYOUT
 @_known
 @pytest.mark.parametrize("height,options,font,ncols", [
-    (200, {}, 7, 1),                    # half of the plot area 66.5 px; 5 rows: 75 px at 9 pt, 66.7 at 8, 58.3 at 7
+    (200, {}, 6, 1),                    # half of the plot area 66.5 px; heading and 5 rows (PHASE_5_7): 90 px at 9 pt, 70 at 7, 60 at 6
     (400, {}, 9, 1), (400, {"max_rows": 2}, 9, 3), (400, {"ncol": 5}, 9, 5),
     (200, {"max_height_fraction": None}, 9, 1), (100, {}, 6, 1)])
 def test_t5_font_and_rows_of_a_legend_inside(height, options, font, ncols):
@@ -390,10 +390,6 @@ REFUSED = {
     "title twice": ({"title": "a", "facetGrid": {"title": "b"}}, GRID, "title and facetGrid title"),
     "legend twice": ({"legend": "shared", "facetGrid": {"legend": "none"}}, GRID, "legend and facetGrid legend"),
     "legend without groups": ({"legend": "shared"}, ONE_SIDE.GRIDS["4 facets only"], "legend is used with group_by"),
-    "a font of single plots in facets": ({"title": "t", "style": {"legend.fontsize": 12}}, GRID,
-                                         "the style key(s) ['legend.fontsize'] are not used"),
-    "the font of facets without facets": ({"title": "t", "style": {"legend.facet_fontsize": 12}}, SINGLE,
-                                          "the style key(s) ['legend.facet_fontsize'] are not used"),
 }
 
 
@@ -416,7 +412,7 @@ def test_t6_at_most_max_cells():
     """grid.max_cells (the Architect: at most 100 cells in one grid), a style value: 12 cells with a limit of 10."""
     err = F.build_error(_table(ROWS_SMALL), _arrays(F.GRIDS["12cells"], extra={"ncols": 4, "style": {"grid.max_cells": 10}}))
     _absent(err)
-    assert err is not None and "12 cells" in err[1] and "grid.max_cells" in err[1] and "10" in err[1], err
+    assert err is not None and "12 cells" in err[1] and "page.max_cells" in err[1] and "10" in err[1], err
 
 
 # ========================================================================= t7: the page in Chromium

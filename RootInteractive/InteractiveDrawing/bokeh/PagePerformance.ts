@@ -190,12 +190,12 @@ export class PagePerformance extends Model {
   }
 
   // restores one state and takes the time (for "Measure" and for the monitor)
-  async play(state: any): Promise<{changed: number, problems: string[], texts: [string, string][], calculated_ms: number, shown_ms: number}> {
+  async play(state: any): Promise<{changed: number, problems: string[], missing: string[], texts: [string, string][], calculated_ms: number, shown_ms: number}> {
     const was = this.measuring
     if (was == "") this.measuring = state.name ?? "a state"
     try {
       const since = performance.now(), result = await this.page_states.restore(state), time = await this.until_shown(since)
-      return {changed: result.changed, problems: result.problems, texts: result.texts, ...time}
+      return {changed: result.changed, problems: result.problems, missing: result.missing, texts: result.texts, ...time}
     } finally {
       this.measuring = was
     }

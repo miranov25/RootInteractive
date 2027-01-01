@@ -6,7 +6,7 @@ In plain words.
   adds the native way: one histogram over Y, X, the facet and the group variables, and one figure entry with the keys
   facet_by and group_by (proposal v0.6, section 4). The grid draws dfdraw's statistics (v0.6, section 3.3): std
   with n - 1, the error bar sem, the median by numpy's "linear" (with weights dfdraw's "inverted_cdf" or "linear"),
-  and one value in a bin gives std 0 and sem 0 (the Architect's decision A1, 2026-12-05).
+  and one value in a bin gives no std and no sem, or 0 with one_row_std="zero" (the Architect, 2027-01-01; before: 0).
 - Weights in all three forms (none, one column, a vector) and selection vectors: each curve is one weight series of
   the same histogram, an alias computed in the browser, with its kind ("unweighted" or "weighted").
 - Every test of the native way fails today with exactly one named reason: the page builds, the keys facet_by and
@@ -1095,7 +1095,7 @@ def _signed_kinds(ref):
 def _check_signed_fixtures(df, g):
     """Review C1, C2: the W3 fixtures hold what the tests need, checked before any page is built.
     - wSigned: every kind of SIGNED_KINDS occurs, and decision F5's rules hold in the oracle: a sum <= 0 gives NaN
-      mean, std and sem (also for one row); one row of positive weight gives std 0 and sem 0; a negative variance
+      mean, std and sem (also for one row); one row of positive weight gives no std and no sem; a negative variance
       gives NaN, not 0.
     - cWNegSome: in the same curve, bins with a negative weight have a NaN median and all other non-empty bins a
       finite one; both occur.
@@ -1107,7 +1107,7 @@ def _check_signed_fixtures(df, g):
     bad = kinds["sum exactly 0"] | kinds["negative sum"] | kinds["one row, negative"]
     assert all(np.isnan(ref[k][bad]).all() for k in ("mean", "std", "sem"))
     one = kinds["one row, positive"]
-    assert (ref["std"][one] == 0).all() and (ref["sem"][one] == 0).all()
+    assert np.isnan(ref["std"][one]).all() and np.isnan(ref["sem"][one]).all()
     neg_var = kinds["positive sum, negative variance"]
     assert np.isfinite(ref["mean"][neg_var]).all() and np.isnan(ref["sem"][neg_var]).all()
     w = F.curve_weights(df, "cWNegSome")
@@ -1166,7 +1166,7 @@ def test_w3_a_negative_weight_column_with_a_weighted_median_is_refused_by_name()
 def test_w3_signed_weights_for_mean_and_std(node_session, tmp_path):
     """W3 (decision F5, review C1, C7): the same signed weight column without a median (quantiles empty) builds: mean,
     std and sem follow dfdraw's signed formulas. Every kind of bin is present (checked before the page is built): a
-    sum <= 0 gives NaN (also for one row), one row of positive weight gives 0, a negative variance gives NaN."""
+    sum <= 0 gives NaN (also for one row), one row of positive weight and a negative variance give no std."""
     df, g = _signed_table(), F.GRIDS["16x5"]
     _check_signed_fixtures(df, g)
     ref = F.dfdraw_profile(df, g, weights=df["wSigned"].to_numpy(), kind="weighted")
@@ -1382,27 +1382,28 @@ def test_w10_today_a_0_1_weight_gives_numpy_linear_median(node_session, tmp_path
 
 
 @_node()
-def test_w11_one_value_in_a_bin_gives_a_zero_error_bar(node_session, tmp_path):
-    """W11 (the Architect's decision A1): a small table where many bins hold one row and some two. One row (or one
-    row of positive weight): std 0 and sem 0 (dfdraw would give NaN); two rows: dfdraw's numbers. Unweighted and
-    weighted curves."""
+@pytest.mark.parametrize("given", [None, "missing", "zero"])
+def test_w11_one_value_in_a_bin(node_session, tmp_path, given):
+    """W11 (the Architect, 2027-01-01): a small table where many bins hold one row and some two. One row (or one row of positive
+    weight) has no std and no sem, as in dfdraw, or 0 with one_row_std="zero"; two rows: dfdraw's numbers. What is drawn is the
+    same. Unweighted and weighted curves."""
     df, g = _table(ROWS_SMALL).iloc[:300].reset_index(drop=True), F.GRIDS["16x5"]
     curves = ["cOne", "cW"]
-    refs = _curve_refs(df, g, curves)
+    refs = {c: F.dfdraw_profile(df, g, weights=F.curve_weights(df, c), kind=F.CURVES[c]["kind"], one_row=0. if given == "zero" else np.nan) for c in curves}
     assert (refs["cOne"]["count"] == 1).sum() > 20 and (refs["cOne"]["count"] == 2).sum() > 5, "not vacuous"
-    F.node_open(node_session, _native(tmp_path, df, g, curves=curves))
-    _assert_curves(node_session, df, g, curves, what="one value")
+    F.node_open(node_session, _native(tmp_path, df, g, curves=curves, hist_extra={} if given is None else {"one_row_std": given}))
     for c in curves:
         got = _read_projection(node_session, g, series=c)
+        _assert_projection(got, refs[c], f"one value, {c}", weighted=F.CURVES[c]["kind"] == "weighted")
         one = refs[c]["count"] == 1
-        assert (got["std"][one] == 0).all() and (got["sem"][one] == 0).all(), c
+        assert ((got["std"][one] == 0) & (got["sem"][one] == 0) if given == "zero" else np.isnan(got["std"][one]) & np.isnan(got["sem"][one])).all(), c
+    _assert_lines(_lines(node_session), F.curve_lines(refs, g), "one value")
 
 
 @_node()
 def test_w11_two_rows_with_very_unequal_weights(node_session, tmp_path):
     """W11 (review F7, C4): two rows in one bin with weights 1 and 1e-18: n_eff is exactly 1.0 in float64, but there
-    are two rows, so std and sem follow dfdraw's formulas (small, not 0); the zero applies only to one row of
-    non-zero weight. Checked before the page is built: count 2, n_eff == 1.0, std > 0, sem > 0."""
+    are two rows, so std and sem follow dfdraw's formulas (small, not 0); only one row of non-zero weight has no spread. Checked before the page is built: count 2, n_eff == 1.0, std > 0, sem > 0."""
     base = _table(ROWS_SMALL).iloc[:2].copy()
     base["qMaxExpR0"] = np.array([1.0, 1.1], np.float32)
     for col in ("fFt0Occ", "fHadronicRate", "aTgl", "mdEdxExp"):

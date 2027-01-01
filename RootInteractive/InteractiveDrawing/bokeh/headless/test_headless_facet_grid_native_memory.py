@@ -126,8 +126,8 @@ def _want(df, y, mask=None, weight=None, select=None):
             continue
         mean = (u * v).sum() / u.sum()
         out["mean"][c] = mean
-        out["std"][c] = 0 if n == 1 else v.std(ddof=1) if w is None else np.sqrt((u * (v - mean) ** 2).sum() / u.sum())
-        out["sem"][c] = 0 if n == 1 else out["std"][c] / np.sqrt(u.sum() ** 2 / (u * u).sum())
+        out["std"][c] = np.nan if n == 1 else v.std(ddof=1) if w is None else np.sqrt((u * (v - mean) ** 2).sum() / u.sum())
+        out["sem"][c] = np.nan if n == 1 else out["std"][c] / np.sqrt(u.sum() ** 2 / (u * u).sum())
         for i, q in enumerate(LEVELS):
             out[f"quantile_{i}"][c] = np.quantile(v, q) if w is None else _weighted_quantile(v, u, q)
     return out

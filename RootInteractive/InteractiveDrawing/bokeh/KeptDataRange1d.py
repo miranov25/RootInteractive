@@ -1,4 +1,4 @@
-from bokeh.core.properties import Bool
+from bokeh.core.properties import Any, Bool, List
 from bokeh.models import DataRange1d
 
 
@@ -12,3 +12,4 @@ class KeptDataRange1d(DataRange1d):
     counts = Bool(default=False, help="a histogram: a bin without rows is no point")
     keep = Bool(default=True, help="False (ordinary figures): as Bokeh's range after the first drawing")
     from_zero = Bool(default=False, help="the axis begins at 0 if nothing is below it")
+    also = List(Any, help="other models whose numbers the range must contain: each has extent()")

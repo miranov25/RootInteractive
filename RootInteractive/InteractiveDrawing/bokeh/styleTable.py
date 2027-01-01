@@ -29,79 +29,21 @@ import copy
 import math
 import numbers
 
-from bokeh.palettes import all_palettes
+from RootInteractive.InteractiveDrawing.bokeh.styleSettings import (OLD_NAMES, SETTINGS, USED, checkStyle, cssColor,  # noqa: F401
+                                                                      fontPoints, newName, paletteOf)
 
-# dfdraw's keys used by the ND grid, with dfdraw's default values (dfdraw style.py, DEFAULT_STYLE, snapshot of
-# 2026-12-23). A key is added here when a step of PHASE_5_6 first needs it.
-DFDRAW_DEFAULTS = {
-    "colors.palette": "tab10",
-    "markers.cycle": ["o", "s", "^", "D", "P", "X", "v", "<", ">", "h"],
-    "channels.cycles.marker": ["o", "s", "^", "D", "v", "<", ">", "p"],
-    "channels.cycles.linestyle": ["-", "--", "-.", ":"],
-    "channels.cycles.color_count": 10,
-    "channels.default.vector": None,        # what tells several Y apart; None: the rule (PHASE_5_6 delivery 2)
-    "channels.overflow": "error",
-    "profile.marker": "o",
-    "profile.markersize": 6,
-    "profile.capsize": 3,
-    "legend.fontsize": 10,
-    "legend.facet_figure_fontsize": 9,
-    "hist.bins": 50,
-    # PHASE_5_6 delivery 2: a histogram's counts on the grid
-    "hist.histtype": "stepfilled",
-    "hist.alpha": 0.7,
-    "hist.edgecolor": "black",
-    "hist.linewidth": 1.0,
-    "hist.error_capsize": 2,
-    "hist.error_elinewidth": 1.0,
-}
-
-# the new names of dfdraw's common rule for titles, legends and facets, with the values of its specification v0.8
-# (approved by the Architect on 2026-12-24, section 3). dfdraw's code gets them later; test_styleTable.py compares each
-# one as soon as dfdraw has it (PHASE_5_6 group C)
-DFDRAW_RULE_DEFAULTS = {
-    "auto_title.fontsize": 10, "auto_title.min_fontsize": 6, "auto_title.max_rows": 2, "auto_title.max_chars": 300,
-    "auto_title.sel_fontsize": 8, "auto_title.sel_min_fontsize": 6, "auto_title.sel_max_rows": 2,
-    "auto_title.sel_max_chars": 300,
-    "auto_title.facet_fontsize": None,      # None: axes.titlesize (14 pt)
-    "legend.position": "above", "legend.loc": "best",
-    "legend.facet_fontsize": 9,             # its old name: legend.facet_figure_fontsize
-    "legend.title_fontsize": None,          # None: as the entries
-    "legend.min_fontsize": 6, "legend.max_rows": 3, "legend.inside_max_rows": 10, "legend.max_height_fraction": 0.5,
-    "legend.min_plot_fraction": 0.55,
-    "facet.sharex": True, "facet.sharey": True, "facet.shared_xlabel": True, "facet.shared_ylabel": True,
-    "facet.label_format": "auto",           # as few digits as tell the edges apart; None: long numbers; or a format, ".1f"
-}
-AXES_TITLESIZE = 14                         # dfdraw's axes.titlesize in pt, the normal font of a title over facets
-
-# RootInteractive's own keys (not in dfdraw). Their names are agreed with the dfdraw team, which adds the same keys.
-RI_DEFAULTS = {
-    "grid.max_cells": 100,      # the Architect's safeguard: at most 100 cells (e.g. 10 x 10) in one grid
-    "grid.max_lines": None,     # lines in one page; None = no limit until the PHASE_5_6 measurement
-    # the colours of more than 10 groups with the default palette tab10 (the Architect's decision D2 of 2026-12-24:
-    # both rules as options): "tab20", the 20 colours of tab20 from 11 groups on; "repeat", tab10's 10 colours
-    # repeated. None, the default: "tab20" for the grids with the new drawing (markers joined by lines, or error
-    # bars), "repeat" for the older line and marker grids, which so keep their look (decision AD7)
-    "colors.many_groups": None,
-    # the page layout (the Architect's decisions of 2026-12-24). The two facet keys are values of dfdraw's parameters
-    # subplot_spacing and figure_margins, which have no style name there yet; None: only the room that the texts need
-    "facet.subplot_spacing": None,      # [between columns, between rows] as parts of a plot's width and height
-    "facet.figure_margins": None,       # [left, right, top, bottom] of the plots as parts of the grid's size
-    "page.scroll": "auto",              # "auto": a tab of figures scrolls as the last resort; "never"
-    "page.min_plot_height": 40,         # px; lower plots only where a tab must not scroll
-    "page.max_plot_height": 333,        # px; the plot of a grid cell of 400 px, RootInteractive's usual height
-}
+# PHASE_5_7: all names, their defaults and their allowed values are in one table, styleSettings.py. STYLE_DEFAULTS holds the
+# defaults; an old name has the default of its new name
+STYLE_DEFAULTS = {n: copy.deepcopy(s["default"]) for n, s in SETTINGS.items()}
+STYLE_DEFAULTS.update({old: copy.deepcopy(STYLE_DEFAULTS[new]) for old, new in OLD_NAMES.items()})
+AXES_TITLESIZE = STYLE_DEFAULTS["axes.titlesize"]       # dfdraw's normal font of a title over facets in pt
 MANY_GROUPS = ("tab20", "repeat")
 
-# matplotlib's defaults that dfdraw draws with because it sets no value of its own (rcParamsDefault, same names)
-MATPLOTLIB_DEFAULTS = {
-    "lines.linewidth": 1.5,     # a profile's line and its error bars (matplotlib's errorbar uses the line width)
-}
-
-STYLE_DEFAULTS = {**DFDRAW_DEFAULTS, **DFDRAW_RULE_DEFAULTS, **RI_DEFAULTS, **MATPLOTLIB_DEFAULTS}
-
 # the keys of the layout around the cells; giving one asks for the grid's layout by dfdraw's common rule
-LAYOUT_KEYS = tuple(k for k in STYLE_DEFAULTS if k.split(".")[0] in ("auto_title", "legend", "facet")) + ("grid.max_cells",)
+LOOK_KEYS = ("figure.facecolor", "font.size", "axes.titlesize", "axes.labelsize", "xtick.labelsize", "ytick.labelsize", "axes.grid", "grid.alpha",
+             "grid.linestyle", "text_fit.min_fontsize", "page.min_fontsize")
+LAYOUT_KEYS = LOOK_KEYS + tuple(k for k, s in SETTINGS.items() if k.split(".")[0] in ("auto_title", "legend", "facet") and s["state"] == USED) + (
+    "page.max_cells",)
 
 PT_TO_PX = 4.0 / 3.0           # 1 pt = 1/72 inch, 1 CSS px = 1/96 inch
 
@@ -114,19 +56,6 @@ class _NotGiven:
 
 
 NOT_GIVEN = _NotGiven()
-
-
-def checkStyle(style):
-    """A style given by the user: None or a dictionary of known keys. Returns a copy; an unknown key, or a style that
-    is not a dictionary, is refused by name."""
-    if style is None:
-        return {}
-    if not isinstance(style, dict):
-        raise TypeError(f"style: a dictionary of style keys, not {type(style).__name__}")
-    unknown = sorted(str(k) for k in style if k not in STYLE_DEFAULTS)
-    if unknown:
-        raise ValueError(f"style: unknown keys {unknown}; the known keys are {sorted(STYLE_DEFAULTS)}")
-    return copy.deepcopy(style)
 
 
 def checkLayoutValue(name, option, value):
@@ -176,13 +105,41 @@ def styleValue(key, given=NOT_GIVEN, *styles):
     The value returned is a copy, a given value too, so changing it changes neither the caller's value, nor a style,
     nor the defaults."""
     if key not in STYLE_DEFAULTS:
-        raise ValueError(f"unknown style key {key!r}; the known keys are {sorted(STYLE_DEFAULTS)}")
+        raise ValueError(f"unknown style key {key!r}; all names are in doc/RootInteractive_STYLE_SETTINGS.md")
     if given is not NOT_GIVEN:
         return copy.deepcopy(given)
+    names = [key, newName(key), *(old for old, new in OLD_NAMES.items() if new == key)]          # a style may have the old name
     for style in styles:
-        if style and key in style:
-            return copy.deepcopy(style[key])
+        for name in names:
+            if style and name in style:
+                return copy.deepcopy(style[name])
     return copy.deepcopy(STYLE_DEFAULTS[key])
+
+
+# ---------------------------------------------------------------- the look of the grid (PHASE_5_7, delivery 2)
+LOW_PLOT = 200                 # px: in lower plots the texts become smaller, in proportion to the height
+GRID_LINE_COLOR = "#b0b0b0"    # matplotlib's grid.color; its lines, frames and ticks are 0.8 pt wide
+
+
+def textSize(points, smallest, plot):
+    """The size in points of a text beside a plot of this height in px (the Architect's decision of 2026-12-30): dfdraw's size, smaller
+    in plots lower than LOW_PLOT, not smaller than `smallest`; a size given below that stays. FitGrid.ts has the same rule."""
+    return max(min(points, smallest), points * min(1., plot / LOW_PLOT))
+
+
+def gridLook(style, facets):
+    """What the frames, axes and texts of a grid look like, from its style: dfdraw's defaults as its figures have them (sizes in pt).
+    With two facet variables dfdraw's headings are 10 pt, 10/14 of axes.titlesize; the common names of the axes are 1.2 of font.size."""
+    def value(key):
+        return styleValue(key, NOT_GIVEN, style)
+    base = value("font.size")
+    code = value("grid.linestyle")
+    return {"x": fontPoints(value("xtick.labelsize"), base), "y": fontPoints(value("ytick.labelsize"), base),
+            "heading": fontPoints(value("axes.titlesize"), base) * (10 / 14 if facets == 2 else 1), "label": 1.2 * base,
+            "own_label": fontPoints(value("axes.labelsize"), base), "smallest": value("page.min_fontsize"),
+            "fit_smallest": value("text_fit.min_fontsize"), "background": cssColor(value("figure.facecolor")),
+            "lines": value("axes.grid") and code not in ("none", "None", "", " "), "alpha": value("grid.alpha"),
+            "dash": lineDash(code, .8) if code in LINE_STYLES else "solid"}
 
 
 def entryValue(entry, option, key, *styles):
@@ -215,21 +172,17 @@ def scatterSize(area_pt2):
 
 # ---------------------------------------------------------------- colours
 
-# dfdraw's palette names and the Bokeh palette of the same colours
-PALETTES = {"tab10": ("Category10", 10), "tab20": ("Category20", 20)}
-
-
-def paletteColors(value):
-    """The colours of colors.palette: a palette name of PALETTES, or a non-empty list of colour strings."""
+def paletteColors(value, n=10):
+    """The colours of colors.palette: the name of one of matplotlib's palettes (of a colour scale such as "viridis" n colours), or a
+    non-empty list of colour strings."""
     if isinstance(value, str):
-        if value not in PALETTES:
-            raise ValueError(f"colors.palette {value!r}: one of {sorted(PALETTES)}, or a list of colours")
-        name, n = PALETTES[value]
-        return list(all_palettes[name][n])
+        colors = paletteOf(value, n)
+        if colors is None:
+            raise ValueError(f"colors.palette {value!r}: the name of a palette, such as 'tab10' or 'Dark2', or a list of colours")
+        return colors
     if isinstance(value, (list, tuple)) and len(value) > 0 and all(isinstance(c, str) for c in value):
-        return list(value)
-    raise ValueError(f"colors.palette: a palette name ({sorted(PALETTES)}) or a non-empty list of colour strings, "
-                     f"not {value!r}")
+        return [cssColor(c) or "transparent" for c in value]
+    raise ValueError(f"colors.palette: a palette name or a non-empty list of colour strings, not {value!r}")
 
 
 def groupColors(value, n_groups, many="tab20"):
@@ -241,7 +194,7 @@ def groupColors(value, n_groups, many="tab20"):
         raise ValueError(f"colors.many_groups {many!r}: one of {list(MANY_GROUPS)}")
     if value == "tab10" and n_groups > len(paletteColors("tab10")) and many == "tab20":
         value = "tab20"
-    return paletteColors(value)
+    return paletteColors(value, n_groups)
 
 
 # ---------------------------------------------------------------- markers and line styles

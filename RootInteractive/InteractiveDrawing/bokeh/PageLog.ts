@@ -3,24 +3,31 @@
 // - A step holds only what is another one than before, so the whole state after each step is known: `first`, then the steps.
 // - Replayed: controls, their small buttons, restored states, opened tabs, zoom, curves hidden with the legend. Written down only:
 //   points selected with the mouse, errors on the page.
-// - Each step holds how many rows are selected and a check number of all drawn values: the replay compares both.
+// - Each step holds which rows are selected (how many, and a check number of their places) and check numbers of everything that is
+//   drawn, for each figure and each axis: the replay compares them. One number for all would hide a wrong Y beside a time in ms as X.
+// - What cannot be compared, because a step has no numbers, is told as "not checked", never as "the same".
 import {same} from "./PageStates"
 import type {Controls} from "./PageStates"
 
 export type Zoom = {[figure: string]: "reset" | {x?: [number, number], y?: [number, number]}}
 export type Place = {controls: Controls, parameters?: any, tabs: {[bar: string]: string}, zoom: Zoom, curves: {[curve: string]: boolean}}
 export type Step = {at_s: number, action: string, state?: string, changed?: Controls, opened?: {[bar: string]: string}, zoom?: Zoom,
-                    curves?: {[curve: string]: boolean}, points?: any, error?: string, tab?: string, rows?: (number | null)[],
-                    drawn?: [number, number, number], calculated_ms?: number, shown_ms?: number, data_MB?: number}
+                    curves?: {[curve: string]: boolean}, points?: any, error?: string, tab?: string, rows?: Rows,
+                    drawn?: Drawn, calculated_ms?: number, shown_ms?: number, data_MB?: number}
 export type Log = {format: string, version: number, page: string, data: any, first: Place, steps: Step[], [k: string]: any}
-type Played = {calculated_ms: number, shown_ms: number, differs: string[], problems: string[], texts: [string, string][]}
+// for each table with filters: how many rows are selected and a check number of their places; null: not counted yet
+export type Rows = ([number, number] | null)[]
+// how many values are drawn; for each figure of the open tabs its number on the page and the check numbers of X, of Y and of the rest
+export type Drawn = {n: number, figures: [number, number, number, number][]}
+type Played = {calculated_ms: number, shown_ms: number, differs: string[], problems: string[], texts: [string, string][], unchecked: boolean}
 
-const FORMAT = "RootInteractive interaction log", VERSION = 1
+const FORMAT = "RootInteractive interaction log", VERSION = 2
 const KEEP = 1000                        // steps
 const QUIET_MS = 300                     // a zoom with the wheel is many events, one step
 const round = (x: number, digits: number): number => Number(x.toFixed(digits))
 const isObject = (x: any): boolean => x != null && typeof x == "object" && !Array.isArray(x)
 const controls = (x: any): boolean => isObject(x) && Object.values(x).every(isObject)
+const count = (x: any): boolean => Number.isInteger(x) && x >= 0
 const pair = (r: any): [number, number] => [r.start, r.end]
 
 // a log as it comes from a file; a text says why it is refused
@@ -28,17 +35,24 @@ export function checkLog(content: string): Log | string {
   let f: any
   try { f = JSON.parse(content) } catch (e) { return "it is no JSON file" }
   if (!isObject(f) || f.format !== FORMAT) return "it is no log of RootInteractive"
+  if (f.version === 1) return "it was made with an older RootInteractive (version 1), which wrote down less: record it again"
   if (f.version !== VERSION) return `its version is ${JSON.stringify(f.version ?? null)}, this page reads version ${VERSION}`
   const texts = (x: any, what: string) => x === undefined || (isObject(x) && Object.values(x).every((v) => typeof v == what))
   const zoom = (x: any) => x === undefined || (isObject(x) && Object.values(x).every((v: any) => v === "reset" || (isObject(v) &&
     [v.x, v.y].every((r) => r === undefined || (Array.isArray(r) && r.length == 2 && r.every(Number.isFinite))))))
+  const number = (x: any) => x === undefined || (typeof x == "number" && Number.isFinite(x)), word = (x: any) => x === undefined || typeof x == "string"
+  const rows = (x: any) => x === undefined || (Array.isArray(x) && x.every((r) => r === null || (Array.isArray(r) && r.length == 2 && r.every(count))))
+  const drawn = (x: any) => x === undefined || (isObject(x) && count(x.n) && Array.isArray(x.figures) &&
+    x.figures.every((r: any) => Array.isArray(r) && r.length == 4 && count(r[0]) && r.every(Number.isFinite)))
   const {first, steps} = f
   if (!isObject(first) || !Array.isArray(steps)) return "its steps are missing"
-  if (!controls(first.controls) || !texts(first.tabs, "string") || !zoom(first.zoom) || !texts(first.curves, "boolean")) return "its first state is damaged"
+  if (!controls(first.controls) || !texts(first.tabs, "string") || !zoom(first.zoom) || !texts(first.curves, "boolean") ||
+      !(first.parameters === undefined || isObject(first.parameters))) return "its first state is damaged"
   for (let i = 0; i < steps.length; i++) {
     const s = steps[i]
     if (!isObject(s) || typeof s.action != "string" || (s.changed !== undefined && !controls(s.changed)) || !texts(s.opened, "string") || !zoom(s.zoom) ||
-        !texts(s.curves, "boolean")) return `its step ${i + 1} is damaged`
+        !texts(s.curves, "boolean") || !rows(s.rows) || !drawn(s.drawn) || ![s.calculated_ms, s.shown_ms, s.data_MB, s.at_s].every(number) ||
+        ![s.state, s.error, s.tab].every(word) || !(s.points === undefined || isObject(s.points))) return `its step ${i + 1} is damaged`
   }
   return {...f, first: {tabs: {}, zoom: {}, curves: {}, ...first}}
 }
@@ -60,6 +74,7 @@ export class PageLog {
   private _touch = 0
   private _stop = false
   private _script: Log | null = null
+  private _script_foreign = false            // the log that is replayed has program text that is not allowed
   private _place: Place
   private _before: Place                     // where this page's own log was when the replay began
 
@@ -217,45 +232,62 @@ export class PageLog {
 
   // ---------------------------------------------------------------- the numbers of a step
 
-  // the selected rows of each table with filters; null: not counted yet. Nothing is calculated for it
-  rows(): (number | null)[] {
-    const out: (number | null)[] = []
+  // the selected rows of each table with filters. Nothing is calculated for it
+  rows(): Rows {
+    const out: Rows = []
     for (const m of this.performance.document._all_models.values()) {
       if (m.type != "LazyIntersectionFilter") continue
       const n = m.row_count()
       if (m.changed.size > 0 || m.pending_filters > 0 || n == null) { out.push(null); continue }
-      if (m.counts == null) { out.push(n); continue }
-      const c: Uint8Array | Int32Array = m._vectorize ? new Uint8Array(m.counts.buffer, m.counts.byteOffset, m.counts.length * 4) : m.counts, end = Math.min(n, c.length)
-      let selected = n - end
-      for (let i = 0; i < end; i++) if (c[i] === 0) selected++
-      out.push(selected)
+      const c: Uint8Array | Int32Array | null = m.counts == null ? null : m._vectorize ? new Uint8Array(m.counts.buffer, m.counts.byteOffset, m.counts.length * 4) : m.counts
+      const end = c != null ? Math.min(n, c.length) : 0
+      let selected = 0, check = 2166136261
+      for (let i = 0; i < n; i++) {
+        if (i < end && c![i] !== 0) continue
+        selected++
+        check = Math.imul(check ^ i, 16777619)
+      }
+      out.push([selected, check >>> 0])
     }
     return out
   }
 
-  // all numbers drawn in the open tabs: how many, a check number (each number times its place) and its scale
-  drawn(): [number, number, number] {
-    let n = 0, check = 0, scale = 0, place = 0
-    for (const {model, tabs} of this._figures) {
-      if (!tabs.every(([m, i]) => m.active == i)) continue
+  // all values drawn in the open tabs. The check number of an axis is the sum of all values, each times a factor of its place;
+  // `scale`: the same sums of the absolute values, for the comparison
+  drawn(scale: number[][] = []): Drawn {
+    const out: Drawn = {n: 0, figures: []}
+    this._figures.forEach(({model, tabs}, number) => {
+      if (!tabs.every(([m, i]) => m.active == i)) return
+      const check = [0, 0, 0], size = [0, 0, 0]
+      let place = 0
       for (const r of model.renderers) {
         if (r.type != "GlyphRenderer" || !r.visible) continue
-        for (const v of Object.values(r.glyph.attributes) as any[]) {
+        for (const [name, v] of Object.entries(r.glyph.attributes) as [string, any][]) {
           const column = typeof v?.field == "string" ? r.data_source.get_column(v.field) : null
           if (column == null) continue
-          place++
-          for (let i = 0; i < column.length; i++) {
-            const x = column[i]
-            if (typeof x != "number" || !Number.isFinite(x)) continue
-            const w = 1 + (31 * place + i) % 97, y = w * x
-            n++
-            check += y
-            scale += Math.abs(y)
+          const axis = X_NAMES.has(name) ? 0 : Y_NAMES.has(name) ? 1 : 2
+          let k = Math.imul(++place, 40503)
+          const add = (column: ArrayLike<any>): void => {
+            for (let i = 0; i < column.length; i++) {
+              let x = column[i]
+              k++
+              if (typeof x == "string") x = share(x)
+              else if (x != null && typeof x == "object" && x.length != null) { add(x); continue }
+              if (typeof x != "number" || !Number.isFinite(x)) continue
+              const y = (1 + factor(k)) * x
+              out.n++
+              check[axis] += y
+              size[axis] += Math.abs(y)
+            }
           }
+          add(column)
         }
       }
-    }
-    return [n, Number(check.toPrecision(15)), Number(scale.toPrecision(3))]
+      if (place == 0) return
+      out.figures.push([number, ...check.map((x) => Number(x.toPrecision(14)))] as [number, number, number, number])
+      scale.push(size)
+    })
+    return out
   }
 
   // ---------------------------------------------------------------- the file
@@ -270,6 +302,7 @@ export class PageLog {
 
   // a text says why the file is refused
   load(content: string): string | null {
+    if (this.playing != null) return "a replay is running: stop it first"
     const f = checkLog(content)
     if (typeof f == "string") return f
     this.loaded = f
@@ -284,7 +317,8 @@ export class PageLog {
     const look = (controls?: Controls) => { for (const [k, v] of Object.entries(controls ?? {})) {
       if (code.has(k) && !same(v.value, this.states.start[k]?.value) && !out.some(([a, b]) => a == k && b === String(v.value))) out.push([k, String(v.value)])
     } }
-    if (this.loaded != null) for (const c of [this.loaded.first.controls, ...this.loaded.steps.map((x) => x.changed)]) look(c)
+    const given = Object.fromEntries(Object.entries(this.loaded?.first.parameters ?? {}).map(([k, value]) => [k, {value}]))
+    if (this.loaded != null) for (const c of [this.loaded.first.controls, given, ...this.loaded.steps.map((x) => x.changed)]) look(c)
     return out
   }
 
@@ -329,6 +363,7 @@ export class PageLog {
   async begin(log: Log | null = null): Promise<Played & {of: number}> {
     this._flush()
     this._script = JSON.parse(JSON.stringify(log ?? this.loaded ?? this.file())) as Log
+    this._script_foreign = this.loaded != null && this.foreign           // of the log that is replayed, whatever is loaded later
     const {first, steps} = this._script, problems: string[] = []
     this._before = this.steps.reduce(PageLog._after, this.first)
     this._place = first
@@ -340,18 +375,20 @@ export class PageLog {
     this._open(first.tabs, problems)
     const played = await this._set(first.controls, first.parameters)
     this._look(first, problems)
-    return {...played, problems: [...problems, ...played.problems], differs: [], of: steps.length}
+    return {...played, problems: [...problems, ...played.problems], differs: [], unchecked: false, of: steps.length}
   }
 
   private async _set(controls: Controls, parameters: any): Promise<Played> {
-    const {calculated_ms, shown_ms, problems, texts} = await this.performance.play({name: "log", controls, parameters, ...(this.loaded != null && this.foreign ? {foreign: true} : {})})
-    return {calculated_ms, shown_ms, problems, texts: texts ?? [], differs: []}
+    const {calculated_ms, shown_ms, problems, texts, missing} = await this.performance.play({name: "log", controls, parameters, as_typed: true,
+                                                                                            ...(this._script_foreign ? {foreign: true} : {})})
+    if (missing?.length > 0) problems.push(`not in the log, the value of the code is used: ${missing.join(", ")}`)
+    return {calculated_ms, shown_ms, problems, texts: texts ?? [], differs: [], unchecked: false}
   }
 
   // one step, and how it differs from what was written down
   async play(i: number): Promise<Played> {
     const s = this._script!.steps[i], problems: string[] = [], since = performance.now()
-    let played: Played = {calculated_ms: 0, shown_ms: 0, problems: [], texts: [], differs: []}
+    let played: Played = {calculated_ms: 0, shown_ms: 0, problems: [], texts: [], differs: [], unchecked: false}
     this.playing = {step: i + 1, of: this._script!.steps.length, text: stepText(s)}
     this.performance.updated.emit()
     this._place = PageLog._after(this._place, s)
@@ -361,21 +398,37 @@ export class PageLog {
     else if (opened) played = {...played, ...await this.performance.until_shown(since)}
     if (s.action == "points") problems.push("points selected with the mouse are not replayed")
     const differs: string[] = []
+    let compared = 0
     if (s.rows != null) {
-      const rows = this.rows()
-      if (rows.length != s.rows.length || rows.some((n, k) => n != null && s.rows![k] != null && n != s.rows![k])) differs.push(`${rows.join(", ")} rows selected, ${s.rows.join(", ")} in the log`)
+      const rows = this.rows(), n = (list: Rows) => list.map((r) => r?.[0] ?? "?").join(", ")
+      if (rows.length != s.rows.length) differs.push(`${rows.length} tables with filters, ${s.rows.length} in the log`)
+      else {
+        const pairs = rows.map((r, k) => [r, s.rows![k]]), known = pairs.filter(([a, b]) => a != null && b != null) as [number, number][][]
+        if (known.length == pairs.length) compared++
+        if (known.some(([a, b]) => a[0] != b[0])) differs.push(`${n(rows)} rows selected, ${n(s.rows)} in the log`)
+        else if (known.some(([a, b]) => a[1] != b[1])) differs.push(`other rows are selected than in the log, as many: ${n(rows)}`)
+      }
     }
     if (s.drawn != null) {
-      const [n, check, scale] = this.drawn(), [n0, check0, scale0] = s.drawn
-      if (n != n0) differs.push(`${n} numbers drawn, ${n0} in the log`)
-      else if (Math.abs(check - check0) > 1e-9 * Math.max(scale, scale0)) differs.push("other numbers are drawn than in the log")
+      const scale: number[][] = [], now = this.drawn(scale), before = s.drawn
+      if (now.figures.length > 0 && before.figures.length > 0) compared++
+      if (now.n != before.n) differs.push(`${now.n} numbers drawn, ${before.n} in the log`)
+      else if (!same(now.figures.map((f) => f[0]), before.figures.map((f) => f[0]))) differs.push("other figures are open than in the log")
+      else {
+        const wrong = now.figures.flatMap((f, k) => ["X", "Y", "colors, sizes or texts"].filter((_, a) => Math.abs(f[a + 1] - before.figures[k][a + 1]) > 1e-9 * scale[k][a])
+          .map((axis) => `${axis} of ${this._figures[f[0]].name}`))
+        if (wrong.length > 0) differs.push(`other numbers are drawn than in the log: ${wrong.slice(0, 3).join("; ")}${wrong.length > 3 ? `; and ${wrong.length - 3} more` : ""}`)
+      }
     }
-    return {...played, problems: [...problems, ...played.problems], differs}
+    // a step that calculated has both; without them nothing was compared
+    const unchecked = (s.changed != null || s.opened != null || s.action == "restore") && compared < 2
+    return {...played, problems: [...problems, ...played.problems], differs, unchecked}
   }
 
   end(): void {
     this.playing = null
     this._script = null
+    this._script_foreign = false
     // the page is in another state now; this page's own log gets it as one step, so that it stays complete
     const {zoom, curves} = this._place, was = this._before, other: {zoom: Zoom, curves: {[curve: string]: boolean}} = {zoom: {}, curves: {}}
     for (const k of new Set([...Object.keys(was.zoom), ...Object.keys(zoom)])) if (!same(zoom[k] ?? "reset", was.zoom[k] ?? "reset")) other.zoom[k] = zoom[k] ?? "reset"
@@ -390,13 +443,13 @@ export class PageLog {
   }
 
   // the whole log; `pause_ms`: after each step, so that the user sees it. The page stays in the last state
-  result: {steps: number, of: number, differs: string[], problems: string[], calculated_ms: number, recorded_ms: number} | null = null
+  result: {steps: number, of: number, unchecked: number, differs: string[], problems: string[], calculated_ms: number, recorded_ms: number} | null = null
 
   async replay(pause_ms: number = 400): Promise<any> {
     if (this._silent) return null
     this._stop = false
     this.result = null
-    const differs: string[] = [], problems: string[] = [], result = {steps: 0, of: 0, differs, problems, calculated_ms: 0, recorded_ms: 0}
+    const differs: string[] = [], problems: string[] = [], result = {steps: 0, of: 0, unchecked: 0, differs, problems, calculated_ms: 0, recorded_ms: 0}
     const note = (where: string, p: Played) => {
       for (const x of p.differs) differs.push(`${where}: ${x}`)
       for (const x of [...p.problems, ...p.texts.map(([k]) => `${k}: program text of a file, not used`)]) if (!problems.some((y) => y.endsWith(x))) problems.push(`${where}: ${x}`)
@@ -409,6 +462,7 @@ export class PageLog {
         const played = await this.play(i)
         note(`step ${i + 1} (${stepText(steps[i])})`, played)
         result.steps++
+        if (played.unchecked) result.unchecked++
         if (steps[i].calculated_ms != null) {
           result.calculated_ms += played.calculated_ms
           result.recorded_ms += steps[i].calculated_ms!
@@ -421,6 +475,23 @@ export class PageLog {
       this.end()
     }
   }
+}
+
+// the axis of a column, by the name that it has in the mark
+const X_NAMES = new Set(["x", "x0", "x1", "xs", "left", "right", "width"]), Y_NAMES = new Set(["y", "y0", "y1", "ys", "top", "bottom", "upper", "lower", "height"])
+
+// a factor between 0 and 1 for a place: two exchanged values change the sum, whatever their distance
+function factor(k: number): number {
+  let h = Math.imul(k ^ (k >>> 15), 2654435761)
+  h = Math.imul(h ^ (h >>> 13), 1597334677)
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296
+}
+
+// a number between 0 and 1 for a text
+function share(t: string): number {
+  let h = 2166136261
+  for (let i = 0; i < t.length; i++) h = Math.imul(h ^ t.charCodeAt(i), 16777619)
+  return (h >>> 0) / 4294967296
 }
 
 const number = (x: any): string => typeof x == "number" ? String(Number(x.toPrecision(4))) : String(x)

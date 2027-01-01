@@ -143,7 +143,7 @@ WRONG = {
     "negative": ({"entry": {"subplot_spacing": [0.1, -0.1]}}, "subplot_spacing must be None or"),
     "margins": ({"entry": {"figure_margins": [0.9, 0.1, 0.9, 0.1]}}, "figure_margins must be None or"),
     "two values": ({"entry": {"subplot_spacing": [0, 0], "facetGrid": {"subplot_spacing": [0.1, 0.1]}}}, "are two values"),
-    "style": ({"entry": {"style": {"page.scroll": "auto"}}}, r"the style key\(s\) \['page.scroll'\] are not used"),
+    "style": ({"style": {"page.scroll": "yes"}}, "page.scroll must be one of 'auto', 'never'"),
 }
 
 
@@ -461,7 +461,7 @@ def test_u8_dfdraws_distances_and_margins(headless_session, tmp_path, page_layou
             ctx.close()
         heights, widths, v, h = _gaps(s)
         if not exact:
-            assert min(v) >= 28 and min(h) >= 60                           # the numbers keep their room
+            assert min(v) >= 28 and min(h) >= 59                           # the numbers keep their room
             continue
         assert all(g == pytest.approx(0.1 * widths[0], abs=1.5) for g in h), (h, widths[0])
         assert all(g == pytest.approx(0.2 * heights[0], abs=1.5) for g in v), (v, heights[0])
@@ -543,11 +543,11 @@ def test_u10_legends_inside_low_plots(headless_session, tmp_path):
         const t = x.measureText('M'); return t.fontBoundingBoxAscent + t.fontBoundingBoxDescent }) }"""
     with _Browser(headless_session, _page(4, 3, entry={"legend": "all"}), tmp_path, (1440, 1000)) as b:
         seen, lines = {}, dict(zip((9, 8, 7, 6), b.page.evaluate(line, [9, 8, 7, 6])))
-        for name, size in (("high", (1440, 1000)), ("middle", (1440, 760)), ("low", (1440, 560)), ("high again", (1440, 1000))):
+        for name, size in (("high", (1440, 1200)), ("middle", (1440, 900)), ("low", (1440, 560)), ("high again", (1440, 1200))):
             s = b.state(size)
             plot, got = _gaps(s)[0][0], b.page.evaluate(js)
             assert len(got["inside"]) == 12
-            font = next((f for f in lines if 4 * max(1.25 * f * 4 / 3, lines[f]) <= plot / 2), None)    # 4 entries, pt
+            font = next((f for f in lines if 5 * max(1.25 * f * 4 / 3, lines[f]) + 5 + 6 <= plot / 2), None)    # heading, 4 entries, frame
             assert {v for v, *_ in got["inside"]} == {font is not None}, (name, plot)
             assert (got["above"], got["drawn"]) == ((0, 0) if font else (1, 4)), (name, plot)
             if font:

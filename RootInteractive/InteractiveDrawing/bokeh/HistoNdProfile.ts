@@ -40,6 +40,7 @@ export namespace HistoNdProfile {
     chosen: p.Property<any[]>
     quantile_algorithm: p.Property<string>
     quantile_steps: p.Property<number>
+    one_row_std: p.Property<string>
   }
 }
 
@@ -86,7 +87,9 @@ export class HistoNdProfile extends ColumnarDataSource {
       // PHASE_5_6, the memory work: how the quantiles of dfdraw's statistics are found (CellStatistics.cell_quantiles):
       // "automatic" (always exact), "exact", or "counted" in quantile_steps steps of the range of Y
       quantile_algorithm: [String, "automatic"],
-      quantile_steps: [Int, 1000]
+      quantile_steps: [Int, 1000],
+      // std and sem of a cell with one row in dfdraw's statistics: "missing" (NaN, as dfdraw) or "zero"
+      one_row_std: [String, "missing"]
     }))
   }
 
@@ -107,6 +110,13 @@ export class HistoNdProfile extends ColumnarDataSource {
     })
     this.connect(this.properties.weights.change, () => {
       this._stale = true
+      this.change.emit()
+    })
+    // PHASE_5_7: the page's tab "Statistics" asks for other levels
+    this.connect(this.properties.quantiles.change, () => {
+      if(this.statistics !== "dfdraw") this._stale = true
+      for(const name of Object.keys(this.data)) if(name.startsWith("quantile_")) delete this.data[name]
+      this.quantile_step = 0
       this.change.emit()
     })
     for(const property of [this.properties.quantile_algorithm, this.properties.quantile_steps]){
@@ -486,6 +496,11 @@ export class HistoNdProfile extends ColumnarDataSource {
         }
   }
 
+  // PHASE_5_7, for the statistics box: the weights of a series, whether they are weights or a selection, whether it is no condition
+  series_of(weights: any): {weights: string | null, kind: string, refused: boolean} {
+    return this._series(Array.isArray(weights) ? weights[0] ?? null : weights)
+  }
+
   // PHASE_5_3 stage 2: the kind and the median rule of one weight series, and whether a selection of it is no condition
   private _series(current_weights: string | null): {weights: string | null, kind: string, rule: string, refused: boolean} {
     const weights = current_weights == null || current_weights === "None" ? null : current_weights
@@ -523,7 +538,7 @@ export class HistoNdProfile extends ColumnarDataSource {
     }
     for(const current_weights of weights_array){
       const {weights, kind, refused} = this._series(current_weights)
-      const m = cell_moments(this._rows(refused ? null : weights, refused), kind === "weighted")
+      const m = cell_moments(this._rows(refused ? null : weights, refused), kind === "weighted", this.one_row_std === "zero")
       for(const [name, values] of [["mean", m.mean], ["std", m.std], ["sem", m.sem], ["entries", m.entries],
                                    ["count", m.count], ["sum_w2", m.sum_w2], ["isOK", m.ok]] as [string, ArrayLike<any>][]){
         // a count of a selection that is no condition is not 0 rows: nothing is drawn

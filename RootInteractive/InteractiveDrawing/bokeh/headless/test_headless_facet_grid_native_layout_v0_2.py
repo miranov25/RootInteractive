@@ -344,8 +344,8 @@ FITS_JS = r"""([labels, title]) => { const ms = [...Bokeh.documents[0]._all_mode
     x.font = `${l.label_text_font_style} ${px}px ${l.label_text_font}`;
     const entries = labels.map(t => x.measureText(t)), wide = Math.round(2 * px) + Math.round(px / 2) + Math.max(...entries.map(t => t.width));
     x.font = `${l.title_text_font_style} ${px}px ${l.title_text_font}`;
-    const head = x.measureText(title), high = 4 * Math.max(1.25 * px, line(entries[0])) + Math.max(1.25 * px, line(head)) + 5;
-    if (Math.max(wide, head.width) <= f.width - 10 && high <= f.height / 2) return pt }
+    const head = x.measureText(title), high = 4 * Math.max(1.25 * px, line(entries[0])) + Math.max(1.25 * px, line(head)) + 5 + 6;
+    if (Math.max(wide, head.width) <= f.width - 10 - 6 && high <= f.height / 2) return pt }
   return null }"""
 
 
@@ -399,8 +399,9 @@ LINES_JS = r"""([labels, title, ncol, sizes]) => { const ms = [...Bokeh.document
     const names = labels.map(t => t.split('\n')), wide = Math.max(...names.flat().map(t => x.measureText(t).width));
     for (let r = 0; r < rows; r++) { const n = Math.max(...names.filter((_, i) => i % rows === r).map(t => t.length));
       high += Math.max(1.25 * px, n * one + (n - 1) * gap) }
-    if (title != null) high += Math.max(1.25 * px, line('title')) + 5;
-    if (ncol * (Math.round(2 * px) + Math.round(px / 2) + Math.max(20, wide)) <= f.width - 10 && high <= f.height / 2) return pt }
+    if (title != null || l.title != null) high += Math.max(1.25 * px, line('title')) + 5;    // PHASE_5_7: a heading without asking
+    high += 6;                                             // PHASE_5_7: the frame, 3 px on each side
+    if (ncol * (Math.round(2 * px) + Math.round(px / 2) + Math.max(20, wide)) <= f.width - 16 && high <= f.height / 2) return pt }
   return null }"""
 L3 = ["low q/pT\n-1 to 0\nall", "B\nb\nb", "C\nc\nc", "D\nd\nd"]
 
@@ -453,7 +454,7 @@ def test_w9_names_of_several_lines_on_a_page_of_fixed_height():
 @_known
 def test_w3_the_font_on_a_page_of_fixed_height():
     """A page that is not fitted: plot area 200 - 67 px, 5 entries. Without a heading 7 pt (test t5). With one: at 7 pt
-    58.3 + 11.7 + 5 = 75 px, at 6 pt 65 px, half of the plot is 66.5: 6 pt."""
+    58.3 + 11.7 + 5 = 75 px, at 6 pt 65 px, half of the plot is 66.5: 6 pt. (PHASE_5_7: and 6 px for the frame.)"""
     def fonts(title):
         page = _grid_page({"legend": {"mode": "all", "title": title}, "facetGrid": {"plot_height": 200}})
         return {lg.label_text_font_size for lg in _of(page, "Legend") if lg.visible}

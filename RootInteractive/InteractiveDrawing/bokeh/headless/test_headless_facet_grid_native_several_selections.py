@@ -372,11 +372,20 @@ def _looks(df, arrays, n, groups=5):
     return out
 
 
+def _curve_names(df, arrays):
+    """The names of the curves, as the second legend has them."""
+    return [e[0] for e in _texts(F.from_array(df, arrays))[0][-1][1]]
+
+
 @_python
 @FEATURE
 @_known
 def test_s4_the_marker_shows_the_selection_and_the_line_style_the_y():
-    df, colours = _data(500), F.CATEGORY10[:5]
+    df = _data(500)
+
+    def shaded(half):
+        """The groups' colours; half: dfdraw's shade of the second selection (or weight), half of it white (PHASE_5_7)."""
+        return ["#" + "".join(f"{round((int(c[i:i + 2], 16) + 255) / 2):02x}" for i in (1, 3, 5)) if half else c for c in F.CATEGORY10[:5]]
     two, both = [SIDE0, SIDE1], {"selection_vector": [SIDE0, SIDE1], "weights_vector": [None, "w"], "vector_compose": "outer"}
     for what, ys, extra, dash, mark in (
             ("selections", (Y1,), {"selection_vector": two}, [0, 0], [0, 1]),
@@ -389,7 +398,9 @@ def test_s4_the_marker_shows_the_selection_and_the_line_style_the_y():
         arrays = _vectors(GRID, ys, extra)
         _missing(df, arrays)
         for v, (c, d, m) in enumerate(_looks(df, arrays, len(dash))):
-            assert c == colours and d == [DASHES[dash[v]]] * 5, (what, v, c, d)
+            names = [str(t) for t in _curve_names(df, arrays)]
+            second = SIDE1 in names[v] if any(SIDE1 in t for t in names) else "w" in names[v].split(", ")
+            assert c == shaded(second) and d == [DASHES[dash[v]]] * 5, (what, v, c, d)
             assert m == [[CIRCLE, SQUARE, UP, DIAMOND][mark[v]]] * 5, (what, v, m)
     # one selection for the two Y: the marker stays with the groups
     for v, (_, d, m) in enumerate(_looks(df, _vectors(GRID, (Y1, Y2), {"selection_vector": [SIDE1]}), 2)):
@@ -401,7 +412,7 @@ def test_s4_the_marker_shows_the_selection_and_the_line_style_the_y():
                               ({"visualization_type": "line", "error": "none"}, True, None),
                               ({"visualization_type": "scatter", "error": "none"}, None, True)):
         for v, (c, d, m) in enumerate(_looks(df, _vectors(extra={**both, **extra}), 4)):
-            assert c == colours, (extra, v, c)
+            assert c == shaded(SIDE1 in _curve_names(df, _vectors(extra={**both, **extra}))[v]), (extra, v, c)
             assert dash is None or d == [DASHES[v if dash else 0]] * 5, (extra, v, d)
             assert mark is None or m == ([[CIRCLE, SQUARE, UP, DIAMOND][v]] * 5 if mark else GROUP_MARKS), (extra, v, m)
 
@@ -442,7 +453,7 @@ def test_s5_names_legends_and_the_y_title():
     c = F.CATEGORY10
     assert [t for t, _ in above] == ["Colors: mdEdxExp (5 global bins)", "Selection"] and inside == {}
     assert above[0][1][0][1:] == (c[0], True, None)                    # the marker is not the groups'
-    assert above[1][1] == [(SIDE0, "black", True, "circle"), ("all rows", "black", True, "square")]
+    assert above[1][1] == [(SIDE0, "black", True, "circle"), ("all rows", "#808080", True, "square")]      # its shade, as in the plots
     both = {"selection_vector": [SIDE0, SIDE1], "weights_vector": [None, "w"]}
     for extra, title, names in (
             ({"weights_vector": ["w", None]}, "Weight", ["w", "no weight"]),
@@ -563,15 +574,21 @@ def test_s7_the_points_are_dfdraws(node_session, tmp_path, which):
     page = _open(node_session, take, arrays, tmp_path)
     models = {m.name: m for m in page.pAll.references() if getattr(m, "name", None)}
     drawn, compared = _drawn(node_session), 0
+    from dfextensions.dfdraw import style as dfdraw_style
+    shades = "colors.shades" in dfdraw_style.DEFAULT_STYLE                 # dfdraw since 2026-12-28; before, the marker alone
+    print(f"DFDRAW_SHADES {shades}")
     for v, mark in enumerate(("o", "s")):
         for k in range(n):
             got = drawn[f"0,0:{k}:{v}"]
-            x, y = theirs[(F.CATEGORY10[k], mark)]
+            glyph = models[f"{F.ENTRY}[0,0]:{k}:{v}/markers"].glyph
+            colour = glyph.fill_color if shades else F.CATEGORY10[k]
+            key = min((c for c in theirs if c[1] == mark), key=lambda c: max(abs(int(c[0][i:i + 2], 16) - int(colour[i:i + 2], 16)) for i in (1, 3, 5)))
+            assert max(abs(int(key[0][i:i + 2], 16) - int(colour[i:i + 2], 16)) for i in (1, 3, 5)) <= 1, (key, colour)
+            x, y = theirs[key]
             ok = np.isfinite(got["y"])
             order = np.argsort(got["x"][ok])
             assert np.allclose(got["x"][ok][order], x) and np.allclose(got["y"][ok][order], y, rtol=1e-6), (v, k)
-            glyph = models[f"{F.ENTRY}[0,0]:{k}:{v}/markers"].glyph
-            assert (glyph.fill_color, glyph.marker) == (F.CATEGORY10[k], ["circle", "square"][v])
+            assert glyph.marker == ["circle", "square"][v] and (v or glyph.fill_color == F.CATEGORY10[k])
             compared += len(x)
     print(f"DFDRAW_POINTS_COMPARED {compared}")
     assert compared > 50

@@ -18,5 +18,8 @@ class FitGrid(GridBox):
     inside = Any(default=None, help="the legends inside the cells: legends, rows, ncol, labels, title, title_fontsize, "
                                     "fontsize, min_fontsize (pt), max_height_fraction, and above, the legends above the "
                                     "cells where they do not fit")
+    look = Any(default=None, help="PHASE_5_7: the texts that become smaller with the plots: their fonts in pt (x, y, heading, label, "
+                                  "own_label, row_font), the smallest ones, for each row whether it has a heading, X numbers and axis "
+                                  "titles (rows), the cells, and the texts of the headings and of the common axis names")
     columns = Any(default=None, help="the columns of cells: n, the px left of the first plot, right of the last one and "
                                      "between two plots, and the spacing and margins that were asked for")

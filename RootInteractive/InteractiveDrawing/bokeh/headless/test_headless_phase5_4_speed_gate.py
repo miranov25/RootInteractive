@@ -50,7 +50,7 @@ FROZEN_MANIFEST = {
     "dashboards/phase5_4_known_answer.py":
         "5a98ea0419ccfad872b8e4c4d94f360cf9b1a4512139da40921d82405ef525b4",
     "dashboards/facet_grid_native.py":
-        "2397d06584e80df4039882d41cd40ceda8e38373de77e35cd1eeb9bb5137cfa5",
+        "8f1acbe13d22b72e216b0ba82eacbdb119c78f3fc65342c419df3f5bc4053b67",
     "dashboards/benchmark_pages.py":
         "df6c45453733b625c201baaac2cba8705c85576bc82d056038ad9ec4dd111927",
     "dashboards/invariance_oracle.py":
@@ -68,8 +68,10 @@ FROZEN_MANIFEST = {
     "conftest.py":
         "4dedaed09613f61c5176bcfcf4f1871e395093a537d32872313e4f08356d2446",
 }
-# version 4 (2026-12-17); version 3 was cd2f8e9266f4ad4f40a44aed5659f0c8f5ef65d5436094ae9b552645c9933165
-FROZEN_SHA256 = "9c702b373e6edef52876128e2033403c2df80fb08bf656a59820cad891473312"
+# version 5 (2027-01-01): in the reference of the calibration page, a cell with one row has no std and no sem (PHASE_5_7). The
+# measurement reads its entries, medians and means only, so nothing that is measured or checked changed. Version 4 (2026-12-17) was
+# 9c702b373e6edef52876128e2033403c2df80fb08bf656a59820cad891473312; version 3 was cd2f8e9266f4ad4f40a44aed5659f0c8f5ef65d5436094ae9b552645c9933165
+FROZEN_SHA256 = "cd0c71285532d9889783c6965e6bc8e79b7f2c659fa537c870527d9c4a8d5666"
 UNIT = pytest.mark.headless_unit
 
 

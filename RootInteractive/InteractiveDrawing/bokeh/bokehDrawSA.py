@@ -2,6 +2,8 @@ from bokeh.models import *
 from RootInteractive.InteractiveDrawing.bokeh.bokehTools import *
 from RootInteractive.InteractiveDrawing.bokeh.PageStates import PageStates, addSnapshotsTab, controlTabs, fillPageStates, pageOption
 from RootInteractive.InteractiveDrawing.bokeh.PagePerformance import PagePerformance, showPerformance
+from RootInteractive.InteractiveDrawing.bokeh.StyleTab import addStyleTab
+from RootInteractive.InteractiveDrawing.bokeh.styleSettings import PAGE_FIT, StyleReport, joinStyles, readStyle
 import logging
 
 
@@ -134,6 +136,14 @@ class bokehDrawSA(object):
 
         The page option snapshots (PHASE_5_6_1): True adds the tab "Snapshots", where the state of all controls is saved under a
         name and restored; a path or a dictionary gives saved states to the page. See PageStates.py.
+        The page option style (PHASE_5_7): the look, with dfdraw's names: {"profile.markersize": 8}, a file of dfdraw's save_style, or
+        a ready style ("presentation"). A figure's own option style changes only the names it gives. All names:
+        doc/RootInteractive_STYLE_SETTINGS.md.
+        The page option style_controls=True, with page_layout="window": the control tab "Style", which changes the look on the page.
+        With it comes the control tab "Statistics": mean or median, kind of the error bars, quantiles, minimum of entries,
+        the statistics box in the plots.
+        With it comes the control tab "Labels", which changes the texts: titles, plot headings, names of the legend; label_controls=False
+        leaves it out.
         The page option show_performance: the time of the last change and the memory of the data at the right end of the bar with the
         tabs of the controls; not given: as snapshots. See PagePerformance.py.
 
@@ -148,6 +158,23 @@ class bokehDrawSA(object):
         options.update(kwargs)
         snapshots = pageOption(options.pop("snapshots", None))
         withPerformance = showPerformance(options.pop("show_performance", None), snapshots)
+        if options.get("style") is not None:                   # PHASE_5_7: a dictionary, a file of dfdraw or a ready style
+            options["style"] = joinStyles(readStyle(options["style"]))
+        options["style_report"] = styleReport = StyleReport()
+        # PHASE_5_7: the page option style_controls: the control tab "Style"
+        styleControls = options.get("style_controls")
+        if styleControls not in (None, True, False):
+            raise ValueError(f"style_controls must be True or False; got {styleControls!r}")
+        if styleControls and options.get("page_layout") is None:
+            raise ValueError("style_controls is used with page_layout='window': the page then gives the plots and texts their sizes")
+        # the option label_controls: the control tab "Labels", which changes the texts; left out: with the tab "Style"
+        labelControls = options.pop("label_controls", None)
+        if labelControls not in (None, True, False):
+            raise ValueError(f"label_controls must be True or False; got {labelControls!r}")
+        if labelControls and not styleControls:
+            raise ValueError("label_controls is used with style_controls=True")
+        labelControls = bool(styleControls) and labelControls is not False
+        options["style_figures"] = styleFigures = []
         options["page_controls"] = pageControls = []          # filled by the page builder: every control with its name
         kwargs=options
         tmp=""
@@ -194,12 +221,21 @@ class bokehDrawSA(object):
             widgetList = _withLegendLine(widgetList, [v for k, v in self.plotDict.items() if k.startswith("ri_table_line:")])
         pageStates = PageStates()
         performance = PagePerformance(page_states=pageStates)
+        if styleControls:
+            figureTabs = self.figure if isinstance(self.figure, Tabs) else None
+            widgetList = addStyleTab(widgetList, styleFigures, figureTabs, pageControls, [t.child for t in figureTabs.tabs] if figureTabs else None,
+                                     labelControls)
         if snapshots is not None and snapshots.get("tab", True):
             widgetList = addSnapshotsTab(widgetList, pageStates, performance)
         if withPerformance:
             widgetList = controlTabs(widgetList)
             widgetList.performance = performance
         page_fit = pageFit(options)
+        styleReport.page = joinStyles(options.get("style"), *(readStyle(f["style"]) for f in figureArray if isinstance(f, dict) and
+                                                              f.get("style") is not None))
+        if page_fit is not None:
+            styleReport.used |= set(PAGE_FIT)
+        styleReport.tell()                          # the names that were changed and do nothing here, in one line
         if page_fit is not None:                    # PHASE_5_6 group C: figures and controls on one screen
             self.pAll = fitPage(self.figure, widgetList, page_fit)
         else:

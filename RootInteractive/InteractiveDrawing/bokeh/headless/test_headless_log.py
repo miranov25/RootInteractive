@@ -106,6 +106,14 @@ def standard(tmp_path_factory):
     return monitor.standard_page(tmp_path_factory.mktemp("log") / "page.html", 6000)
 
 
+def _check_number(rows):
+    """The check number of the places of the selected rows, as the page calculates it."""
+    h = 2166136261
+    for i in rows:
+        h = ((h ^ int(i)) * 16777619) & 0xffffffff
+    return h
+
+
 # ------------------------------------------------------------------ 1. what is written down
 
 @pytest.mark.browser_display
@@ -121,8 +129,9 @@ def test_l1_every_action_is_written_down(headless_session, standard):
     (step,) = page.new(seen)
     lo = step["changed"]["tgl"]["value"][0]
     assert step["action"] == "control" and list(step["changed"]) == ["tgl"] and step["changed"]["tgl"] == {"value": [lo, "max"], "state": "on"}
-    assert step["rows"] == [int((df["tgl"] >= lo).sum())] and step["rows"][0] < 6000
-    assert 0 < step["calculated_ms"] <= step["shown_ms"] and step["data_MB"] > 0 and step["tab"] == "profiles" and step["drawn"][0] > 100
+    keep = np.flatnonzero(df["tgl"] >= lo)
+    assert step["rows"] == [[len(keep), _check_number(keep)]] and len(keep) < 6000
+    assert 0 < step["calculated_ms"] <= step["shown_ms"] and step["data_MB"] > 0 and step["tab"] == "profiles" and step["drawn"]["n"] > 100 and len(step["drawn"]["figures"]) == 8
     # the mouse: many positions, only those that were calculated; the last one is the state of the page
     box = g.locator(".noUi-handle").nth(1).bounding_box()
     page.drag(box["x"] + 5, box["y"] + 5, -90, 0)
@@ -142,7 +151,7 @@ def test_l1_every_action_is_written_down(headless_session, standard):
     steps = page.new(seen)
     assert [s["action"] for s in steps] == ["tab", "restore"] and steps[0]["opened"] == {"control tabs": "Snapshots"} and "calculated_ms" not in steps[0]
     assert steps[1]["state"] == "one cut" and set(steps[1]["changed"]) == {"tgl", "part", "mult"}
-    assert steps[1]["rows"] == [int(df["tgl"].between(-.5, .5).sum())]
+    assert steps[1]["rows"][0][0] == int(df["tgl"].between(-.5, .5).sum())
     # a tab with figures: its opening is calculated and timed
     g.locator(".bk-tab", has_text="histograms").click()
     (step,) = page.new(seen)
@@ -320,12 +329,13 @@ def test_l2_a_wrong_number_is_noticed(headless_session, standard, tmp_path):
     page.steps()
     log = page.js("() => L.file()")
     assert page.replay(log)["differs"] == []
-    row = "const m = T.M().find(m => m.type === 'LazyIntersectionFilter'), f = L.rows.bind(L); L.rows = () => f().map(n => n + 1); window.back = () => { L.rows = f }"
+    row = "const m = T.M().find(m => m.type === 'LazyIntersectionFilter'), f = L.rows.bind(L); L.rows = () => f().map(([n, h]) => [n + 1, h]); window.back = () => { L.rows = f }"
     one = "const s = T.M().find(m => m.type === 'GlyphRenderer' && m.glyph.type === 'Scatter').data_source, f = s.get_column.bind(s); " \
           "s.get_column = k => { const a = Array.from(f(k)); if (k === 'mean') a[2] *= 1.00001; return a }; window.back = () => { s.get_column = f }"
     two = "const [a, b] = T.M().filter(m => m.type === 'GlyphRenderer' && m.glyph.type === 'Scatter').slice(0, 2); const [f, g] = [a.data_source, b.data_source]; " \
           "const swap = (x, y) => { a.data_source = x; b.data_source = y }; swap(g, f); window.back = () => swap(f, g)"
-    for fault, words in ((row, "rows selected"), (one, "other numbers are drawn"), (two, "numbers")):
+    place = row.replace("[n + 1, h]", "[n, h + 1]")
+    for fault, words in ((row, "rows selected"), (place, "other rows are selected"), (one, "other numbers are drawn"), (two, "numbers")):
         page.js(f"() => {{ {fault} }}")
         differs = page.replay(log)["differs"]
         assert differs and all(words in x for x in differs), (fault, differs)
@@ -359,7 +369,7 @@ def test_l3_save_load_and_replay_with_the_buttons(headless_session, standard, tm
     d.value.save_as(tmp_path / "log.json")
     assert d.value.suggested_filename == "standard_page_of_the_monitor_log.json"
     log = json.loads((tmp_path / "log.json").read_text())
-    assert (log["format"], log["version"], log["page"], log["data"]["rows"], len(log["steps"])) == (FORMAT, 1, page.js("() => T.S.page"), 6000, 3)
+    assert (log["format"], log["version"], log["page"], log["data"]["rows"], len(log["steps"])) == (FORMAT, 2, page.js("() => T.S.page"), 6000, 3)
     before = page.all()
     page.set({"tgl": {"value": [0, .1], "state": "on"}})
     page.page.locator(".ri-snap input[type=file]").last.set_input_files(tmp_path / "log.json")
@@ -401,9 +411,11 @@ def test_l3_damaged_files_and_program_text(headless_session, tmp_path):
     page.page.reload()
     page.ready()
     before = page.controls()
-    damaged = [("{", "no JSON file"), ("[]", "no log"), (dict(log, format="RootInteractive snapshots"), "no log"), (dict(log, version=2), "version"), (dict(log, steps=None), "steps are missing"),
+    damaged = [("{", "no JSON file"), ("[]", "no log"), (dict(log, format="RootInteractive snapshots"), "no log"), (dict(log, version=3), "version"), (dict(log, version=1), "record it again"), (dict(log, steps=None), "steps are missing"),
                (dict(log, first={}), "first state"), (dict(log, steps=[{"action": "control", "changed": {"tgl": 3}}]), "step 1 is damaged"),
-               (dict(log, steps=[log["steps"][0], {"action": "zoom", "zoom": {"a": {"x": [0, None]}}}]), "step 2 is damaged"), (dict(log, steps=[{"action": "tab", "opened": {"tabs": 1}}]), "step 1")]
+               (dict(log, steps=[log["steps"][0], {"action": "zoom", "zoom": {"a": {"x": [0, None]}}}]), "step 2 is damaged"), (dict(log, steps=[{"action": "tab", "opened": {"tabs": 1}}]), "step 1"),
+               *((dict(log, steps=[{**log["steps"][0], k: v}]), "step 1 is damaged") for k, v in (("rows", 3), ("rows", [5]), ("rows", [[5, -1]]), ("drawn", [1, 2, 3]),
+                 ("drawn", {"n": 5}), ("drawn", {"n": 5, "figures": [[0, 1]]}), ("drawn", {"n": 5, "figures": [[0, 1, 2, None]]}), ("calculated_ms", "3"), ("points", 1), ("state", 5)))]
     for file, words in damaged:
         said = page.js("t => L.load(t)", file if isinstance(file, str) else json.dumps(file))
         assert said and words in said, (said, words)
@@ -418,6 +430,24 @@ def test_l3_damaged_files_and_program_text(headless_session, tmp_path):
     result = page.replay()
     assert result["differs"] == [] and result["problems"] == []
     _same(wanted, page.all(), "with the text")
+    # a text among the parameters is a text of the file, too
+    page.js("() => { L.loaded = null }")
+    hidden = copy_of(log)
+    hidden["first"]["controls"].pop("query")
+    hidden["first"]["parameters"] = {"query": "window.ran = 1; return true"}
+    hidden["steps"] = []
+    result = page.replay(hidden)
+    assert page.js("() => [L.foreign, L.texts(), window.ran]") == [True, [["query", "window.ran = 1; return true"]], None] and any("not used" in x for x in result["problems"])
+    # another log cannot be loaded while one is replayed, and gives its text no permission
+    late = copy_of(log)
+    late["steps"] = [{"action": "control", "changed": {"nBins": {"value": 13}}}, {"action": "control", "changed": {"query": {"value": "window.ran = 1; return true", "state": "on"}}}]
+    page.js("t => L.load(t)", json.dumps(late))
+    page.js("() => { window.result = L.replay(300) }")
+    page.page.wait_for_function("() => L.playing?.step === 1")
+    assert "a replay is running" in page.js("t => L.load(t)", json.dumps(dict(log, steps=[])))
+    page.js("() => { L.loaded = null; L.foreign = false }")
+    page.js("() => result")
+    assert page.js("() => window.ran") is None
     # names that this page does not have
     other = copy_of(log)
     other["steps"] = [{"action": "tab", "opened": {"tabs": "no such tab"}}, {"action": "zoom", "zoom": {"figure 99": "reset"}}, {"action": "control", "changed": {"other": {"value": 1}}}]
@@ -428,6 +458,136 @@ def test_l3_damaged_files_and_program_text(headless_session, tmp_path):
 
 def copy_of(x):
     return json.loads(json.dumps(x))
+
+
+@pytest.mark.browser_display
+@FEATURE
+@_known
+def test_l3_the_page_does_not_move_at_the_first_step(headless_session, standard):
+    """The tab "Snapshots" has the lines of the log from the beginning, so its height, and with it the plots, stay as they are."""
+    _module()
+    page = Logged(headless_session, standard)
+    height = "() => [...Bokeh.index.query(v => v.model.type === 'SnapshotsTab')][0].el.getBoundingClientRect().height"
+    page.page.wait_for_timeout(200)
+    before = page.js(height)
+    assert before > 0 and page.js("() => L.steps.length") == 0
+    page.set({"tgl": {"value": [-.5, .5], "state": "on"}})
+    assert page.js(height) == before
+    page.tab()
+    assert "last step: tab Snapshots" in page.text() and page.js(height) == before
+    page.close()
+
+
+@pytest.mark.browser_display
+@FEATURE
+@_known
+def test_l3_an_incomplete_log_is_not_a_success(headless_session, standard):
+    """Steps without numbers are named as not checked; a control that the log does not have is named."""
+    monitor = _module()
+    page = Logged(headless_session, standard)
+    page.set({"tgl": {"value": [-.5, .5], "state": "on"}})
+    page.set({"rate": {"value": [5, 20], "state": "on"}})
+    log = page.js("() => L.file()")
+    assert page.replay(log)["unchecked"] == 0
+    for lost in (("rows", "drawn"), ("rows",), ("drawn",)):
+        part = copy_of(log)
+        for k in lost:
+            del part["steps"][0][k]
+        out = page.replay(part)
+        assert out["unchecked"] == 1 and out["differs"] == [], (lost, out)
+    nothing = copy_of(log)
+    nothing["steps"][0]["drawn"] = {"n": 0, "figures": []}
+    assert page.replay(nothing)["unchecked"] == 1
+    page.tab()
+    page.page.wait_for_timeout(100)
+    assert "2 of 2 steps replayed: 1 not checked, because the log has no numbers for it" in page.text() and "the same rows and" not in page.text()
+    less = copy_of(log)
+    del less["first"]["controls"]["rate"]
+    assert any("not in the log, the value of the code is used: rate" in x for x in page.replay(less)["problems"])
+    page.close()
+    out = monitor.measure(headless_session, standard, rounds=1, log=json.dumps(part))
+    assert len(out["not_checked"]) == 1 and "NOT CHECKED" in monitor.text(out) and "the same rows and" not in monitor.text(out)
+
+
+@pytest.mark.browser_display
+@FEATURE
+@_known
+def test_l3_a_query_with_an_error_is_replayed_as_it_was(headless_session, tmp_path):
+    """The user types an error and corrects it: at each step the replay has the same rows as the session."""
+    _module()
+    out = tmp_path / "page.html"
+    _write(out)
+    page = Logged(headless_session, out)
+    for text in ("return tgl > .25", "return tgl > ", "return tgl > nothing", "return tgl > .5"):
+        page.js("t => { T.get('query').models[0].value = t }", text)
+        page.steps()
+    log = page.js("() => L.file()")
+    assert len({s["rows"][0][0] for s in log["steps"]}) == 2 and len(log["steps"]) == 4
+    page.page.reload()
+    page.ready()
+    page.js("t => L.load(t)", json.dumps(log))
+    page.js("() => { L.foreign = false }")
+    for _ in range(2):
+        result = page.js("() => L.replay(0)")
+        assert result["differs"] == [] and result["unchecked"] == 0 and len(result["problems"]) == 2, result
+    page.close(errors=["cannot be built", "nothing is not defined"])
+
+
+def _profile(path, y, order=None, start=1.7e12):
+    """The mean of y in 60 bins of a time in ms, and a cut."""
+    import pandas as pd
+    import RootInteractive.InteractiveDrawing.bokeh.bokehDrawSA as sa
+    from bokeh.io import save
+    from bokeh.plotting import output_file
+    from bokeh.resources import INLINE
+    r = np.random.default_rng(1)
+    u, noise, cut = r.uniform(-1, 1, 6000), r.normal(0, .05, 6000), r.uniform(0, 1, 6000)
+    df = pd.DataFrame({"time": start + 3.6e6 * u, "dEdx": y(1 + .2 * u ** 2 + noise, u), "cut": cut})
+    df = df if order is None else df.iloc[order].reset_index(drop=True)
+    show, sa.show = sa.show, lambda *a, **k: None
+    try:
+        output_file(str(path))
+        out = sa.bokehDrawSA.fromArray(
+            df, None, [[["bin_center_1"], ["entries"], {"source": "h_0"}] if order is not None else [["bin_center_1"], ["mean"], {"source": "h_0"}], {"size": 5}],
+            [["range", ["cut"]]], layout=[[0]], widgetLayout=[[0]], snapshots={"name": "probe"},
+            histogramArray=[{"name": "h", "variables": ["dEdx", "time"], "nbins": [50, 60], "range": [[0, 4], [start - 3.6e6, start + 3.6e6]], "axis": [0],
+                             "unbinned_projections": True}])
+        save(out.pAll, filename=str(path), resources=INLINE, title="x")
+    finally:
+        sa.show = show
+    return path
+
+
+@pytest.mark.browser_display
+@FEATURE
+@_known
+@pytest.mark.parametrize("change", ["nothing", "Y + 0.001", "Y + 10 %", "one half", "two halves exchanged", "other rows"])
+def test_l2_a_wrong_y_beside_a_large_x_is_noticed(headless_session, tmp_path, change):
+    """X is a time in ms, about 1.7e12, and Y about 1: a small change of Y on the page of the replay is noticed, and which axis it is.
+    "other rows": the same table backwards draws the same numbers of entries, from other rows."""
+    _module()
+    change_y = {"nothing": lambda y, u: y, "Y + 0.001": lambda y, u: y + .001, "Y + 10 %": lambda y, u: 1.1 * y, "one half": lambda y, u: y + .5 * (u > 0),
+                "two halves exchanged": lambda y, u: y, "other rows": lambda y, u: y}[change]
+    rows = np.arange(6000) if change == "other rows" else None
+    page = Logged(headless_session, _profile(tmp_path / "a.html", lambda y, u: y, rows))
+    for cut in ([.2, .9], [.4, .6], [0, .5]):
+        page.js("v => { T.M().find(m => m.type === 'RangeSlider').value = v }", cut)
+        page.steps()
+    log = page.js("() => L.file()")
+    page.close()
+    assert len(log["steps"]) == 3
+    page = Logged(headless_session, _profile(tmp_path / "b.html", change_y, None if rows is None else rows[::-1]))
+    if change == "two halves exchanged":
+        page.js("""() => { const s = T.M().find(m => m.type === 'GlyphRenderer' && m.glyph.y?.field === 'mean').data_source, f = s.get_column.bind(s)
+            s.get_column = k => { const a = Array.from(f(k)); return k === 'mean' ? [...a.slice(30), ...a.slice(0, 30)] : a } }""")
+    out = page.replay(log)
+    page.close()
+    if change == "nothing":
+        assert out["differs"] == [] and out["unchecked"] == 0
+    elif change == "other rows":
+        assert len(out["differs"]) == 3 and all("other rows are selected than in the log, as many" in x for x in out["differs"]), out["differs"]
+    else:
+        assert len(out["differs"]) == 3 and all("other numbers are drawn than in the log: Y of figure 1" in x for x in out["differs"]), out["differs"]
 
 
 @pytest.mark.browser_display
@@ -485,7 +645,7 @@ def test_l4_the_monitor_plays_the_log(headless_session, standard, tmp_path):
     assert monitor.compare(first, again)[:2] == ([], [])
     # a number that was written down differently, and a file that is no log
     step = next(s for s in log["steps"] if s.get("rows"))
-    step["rows"][0] += 1
+    step["rows"][0][0] += 1
     wrong = monitor.measure(headless_session, standard, rounds=1, log=json.dumps(log))["differs_from_the_log"]
     assert len(wrong) == 1 and "rows selected" in wrong[0]
     with pytest.raises(SystemExit, match="cannot be played"):

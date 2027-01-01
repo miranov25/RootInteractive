@@ -140,7 +140,7 @@ export class SnapshotsTabView extends DivView {
   // what the table of times depends on
   private _measured(): string {
     const m = this.model.performance
-    return m == null ? "" : `${m.measuring}|${m.measured?.date ?? ""}|${m.log.steps.length + m.log.dropped}|${m.log.playing?.step ?? ""}|${m.log.loaded?.date ?? ""}|${m.log.foreign}`
+    return m == null ? "" : `${m.log.first != null}|${m.measuring}|${m.measured?.date ?? ""}|${m.log.steps.length + m.log.dropped}|${m.log.playing?.step ?? ""}|${m.log.loaded?.date ?? ""}|${m.log.foreign}`
   }
 
   // the log of what the user did: save, load, replay
@@ -177,21 +177,27 @@ export class SnapshotsTabView extends DivView {
         : this._button("Stop", () => log.stop(), {key: "Replay"}),
       this._button("Save log", () => download(JSON.stringify(log.file(), null, 1), `${fileName(s.page)}_log.json`, "application/json"),
                    {disabled: log.steps.length == 0, title: "the log of this page as a JSON file: it has the values of your cuts and texts, no data"}),
-      this._button("Load log", () => file.click(), {title: "a log from a file, to replay it here"}), file,
+      this._button("Load log", () => file.click(), {disabled: log.playing != null, title: "a log from a file, to replay it here"}), file,
       ...(log.loaded != null && log.playing == null ? [this._button("Close log", () => { log.loaded = null; log.result = null; this._draw() }, {title: "back to the log of this page"})] : [])))
     if (this._refused != "") line(this._refused, "ri-problem")
     if (log.loaded != null && !same(log.loaded.data, s.data)) line("The log was made with other data: other numbers are expected.", "ri-problem")
     if (log.loaded != null && log.foreign) {
-      line(`Program text of the file, not used: ${log.texts().map(([k, v]) => `${k} = ${v}`).join("; ")}. Read it, then press "Use text"`, "ri-problem")
-      out.push(this._line(this._button("Use text", () => { log.foreign = false; this._draw() }, {cls: "ri-use", key: "Use text of the log", title: "run the program text shown above in the replay"})))
+      const texts = log.texts()
+      line(`Program text of the file, not used: ${texts.map(([k, v]) => `${k} = ${v}`).join("; ")}. Read it, then press "Use text"`, "ri-problem")
+      out.push(this._line(this._button("Use text", () => { if (log.playing == null && same(texts, log.texts())) log.foreign = false; this._draw() }, {cls: "ri-use", key: "Use text of the log", title: "run the program text shown above in the replay"})))
     }
     if (log.playing != null) line(`replaying step ${log.playing.step} of ${log.playing.of}: ${log.playing.text}`, "ri-done")
     else if (log.result != null) {
-      const {steps: done, of, differs, problems, calculated_ms, recorded_ms} = log.result
-      line(`${done} of ${of} steps replayed: ${differs.length == 0 ? "the same rows and the same drawn numbers as in the log" : `${differs.length} difference${differs.length == 1 ? "" : "s"}`}; ` +
-           `calculated ${Math.round(calculated_ms)} ms in all, ${Math.round(recorded_ms)} ms in the log`, differs.length == 0 ? "ri-done" : "ri-problem")
+      const {steps: done, of, unchecked, differs, problems, calculated_ms, recorded_ms} = log.result
+      const found = differs.length > 0 ? `${differs.length} difference${differs.length == 1 ? "" : "s"}`
+        : unchecked > 0 ? "no difference in the others" : "the same rows and the same drawn numbers as in the log"
+      line(`${done} of ${of} steps replayed: ${unchecked > 0 ? `${unchecked} not checked, because the log has no numbers for ${unchecked == 1 ? "it" : "them"}; ` : ""}${found}; ` +
+           `calculated ${Math.round(calculated_ms)} ms in all, ${Math.round(recorded_ms)} ms in the log`, differs.length == 0 && unchecked == 0 ? "ri-done" : "ri-problem")
       for (const x of [...differs, ...problems].slice(0, 5)) line(x, "ri-problem")
-    } else if (log.loaded == null && log.steps.length > 0) line(`last step: ${stepText(log.steps[log.steps.length - 1])}`, "ri-done")
+    } else if (log.loaded == null) {
+      // always one line, so that the page does not move at the first step
+      line(log.steps.length > 0 ? `last step: ${stepText(log.steps[log.steps.length - 1])}` : "last step: none yet", "ri-done")
+    }
     return out
   }
 
@@ -282,7 +288,7 @@ export class SnapshotsTabView extends DivView {
       el.textContent = s.message
       all.append(el)
     }
-    if (texts) all.append(this._line(this._button("Use text", () => { void s.go(s.chosen!, true) }, {cls: "ri-use", title: "run the program text shown above"})))
+    if (texts) all.append(this._line(this._button("Use text", () => { void s.go(s.chosen!, s.last!.texts) }, {cls: "ri-use", title: "run the program text shown above"})))
     all.append(this._now())
     if (s.done != "") {
       const el = document.createElement("div")
