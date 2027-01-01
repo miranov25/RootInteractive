@@ -14,7 +14,7 @@ import pytest
 from .test_headless_display import template_page_file  # noqa: F401  (a fixture)
 from .test_headless_style_tab import GRIDS, Page, StylePage, _figure, _histogram, _write, HISTOGRAMS
 
-pytestmark = pytest.mark.feature("DISPLAY.nd_grid_style")
+pytestmark = [pytest.mark.browser_display, pytest.mark.feature("DISPLAY.nd_grid_style")]
 PT = 4 / 3
 
 LOOK = r"""() => { const f = Y.tab.figures[0], g = f.grid, c = g.look.cells[0][0], q = x => Math.round(parseFloat(x) * 75) / 100

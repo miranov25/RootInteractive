@@ -21,7 +21,7 @@ from RootInteractive.InteractiveDrawing.bokeh.LabelsTab import checkLabels
 from .test_headless_display import template_page_file  # noqa: F401  (a fixture)
 from .test_headless_style_tab import DEMO, GRIDS, WINDOW, _differ, _figure, _write, folder, pages  # noqa: F401  (two fixtures)
 
-pytestmark = pytest.mark.feature("DISPLAY.nd_grid_style")
+pytestmark = [pytest.mark.browser_display, pytest.mark.feature("DISPLAY.nd_grid_style")]
 
 JS = """() => { const tab = T.M().find(m => m.type === "LabelsTab"), f = n => Y.figure(n)
   Y.labels = tab

@@ -26,7 +26,7 @@ from RootInteractive.InteractiveDrawing.bokeh.StyleTab import CONTROLS, SUBTABS
 from .test_headless_display import template_page_file  # noqa: F401  (a fixture)
 from .test_headless_snapshots import Page
 
-pytestmark = pytest.mark.feature("DISPLAY.nd_grid_style")
+pytestmark = [pytest.mark.browser_display, pytest.mark.feature("DISPLAY.nd_grid_style")]
 ROWS = 8000
 
 

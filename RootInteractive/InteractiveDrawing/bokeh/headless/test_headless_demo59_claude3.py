@@ -14,6 +14,8 @@ from .test_headless_statistics import _figure, _lines, _plots, TABLE, folder, pa
 from .test_headless_display import template_page_file  # noqa: F401
 from .test_headless_style_tab import _differ
 
+pytestmark = pytest.mark.browser_display          # the test group of this file
+
 A, L, F = "statistics.algorithm", "statistics.quantiles", "quantile.mode"
 SNAPSHOT = """async () => { const S = T.M().find(m => m.type == 'PageStates'); const saved = JSON.parse(JSON.stringify(S.capture())); return saved }"""
 RESTORE = """async c => { const S = T.M().find(m => m.type == 'PageStates'); const r = await S.restore({name: 'x', controls: c.controls ?? c}); await T.idle(); return {failed: r.failed, problems: r.problems} }"""

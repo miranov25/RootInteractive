@@ -13,6 +13,8 @@ import pytest
 
 from .test_headless_snapshots import Page
 
+pytestmark = pytest.mark.browser_display          # the test group of this file
+
 DOC = Path(__file__).resolve().parents[1] / "doc"
 README = {name: (DOC / f"README{name}.md").read_text(encoding="utf-8") for name in ("facetGrid", "snapshots")}
 

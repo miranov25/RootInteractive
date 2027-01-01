@@ -27,7 +27,7 @@ from RootInteractive.InteractiveDrawing.bokeh.styleSettings import STATS_FIELDS
 from .test_headless_display import template_page_file  # noqa: F401  (a fixture)
 from .test_headless_style_tab import StylePage, _differ
 
-pytestmark = pytest.mark.feature("DISPLAY.nd_grid_style")
+pytestmark = [pytest.mark.browser_display, pytest.mark.feature("DISPLAY.nd_grid_style")]
 ROWS = 5000
 ALL = ["n", "mean", "std", "median", "mad", "min", "max", "mean_x", "std_x", "corr"]
 
