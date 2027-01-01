@@ -8,9 +8,9 @@ export type Entry = {label: string, color: string, dash: any, marker: string | n
 
 const MOST_PAIRS = 3, NEAR = 1e-12
 
-// levels closer than NEAR are one level
+// levels closer than NEAR are one level; those so close to 0.5 are 0.5, the median
 export const distinct = (levels: number[]): number[] =>
-  [...levels].sort((a, b) => a - b).reduce((out: number[], q) => out.length > 0 && q - out[out.length - 1] < NEAR ? out : [...out, q], [])
+  levels.map((q) => Math.abs(q - 0.5) < NEAR ? 0.5 : q).sort((a, b) => a - b).reduce((out: number[], q) => out.length > 0 && q - out[out.length - 1] < NEAR ? out : [...out, q], [])
 
 export function quantileLayout(levels: number[], mode: string, grouped: boolean): Layout {
   const qs = [...levels].sort((a, b) => a - b), rest = qs.filter((q) => Math.abs(q - 0.5) >= NEAR)

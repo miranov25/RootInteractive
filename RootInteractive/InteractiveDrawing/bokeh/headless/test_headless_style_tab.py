@@ -484,6 +484,7 @@ def test_g5_a_state_written_in_python(pages, headless_session, folder):
 
 RULES = [
     ("{", "no JSON"), ("[]", "no list of figures"), ('{"one": 3}', "no list of figures"), ('{"one": {"no.such": 3}}', "no setting no.such"),
+    *[('{"one": {"%s": 3}}' % name, f"no setting {name}") for name in ("constructor", "toString", "__proto__")],   # known to every object of JavaScript
     ('{"one": {"profile.markersize": "13"}}', "must be a number >= 0"), ('{"one": {"profile.markersize": -1}}', "must be a number >= 0"),
     ('{"one": {"grid.alpha": 2}}', "must be a number from 0 to 1"), ('{"one": {"legend.ncol": 1.5}}', "must be a whole number >= 1"),
     ('{"one": {"page.max_plot_height": 0}}', "must be a number >= 10"), ('{"one": {"page.min_fontsize": 0}}', "must be a number >= 1"),

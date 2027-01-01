@@ -974,6 +974,10 @@ def test_r5_what_is_left_out_is_told(demo):
     demo.choose("statistics.quantiles", FOUR_PAIRS), demo.choose("quantile.mode", "band")
     assert "only the three outer areas are drawn, not 0.35 to 0.65" in told()
     demo.choose("quantile.mode", "discrete")
+    assert "only the three" not in told()
+    demo.choose("quantile.mode", "error_bars")
+    assert "drawn as areas" in told() and "only the three outer areas are drawn, not 0.35 to 0.65" in told()
+    demo.choose("quantile.mode", "discrete")
     assert "only the three" not in told() and len(demo.js("() => Y.figure('a').description.legends").pop()["entries"]) == 9
     near = [.3, .3 + 5e-13, .5, .5 + 5e-13]
     demo.restore({"a": {"statistics.quantiles": near}})
@@ -982,11 +986,14 @@ def test_r5_what_is_left_out_is_told(demo):
     demo.choose("statistics.quantiles", near)
     assert demo.state() == {"a": {"statistics.quantiles": [.3, .5]}}
     from RootInteractive.InteractiveDrawing.bokeh.GridQuantiles import checkLevels
+    beside = [.3, .5 - 7.5e-13, .5 + 7.5e-13, .7]            # both are the median, although they are not near to each other
+    demo.restore({"a": {"statistics.quantiles": beside}})
+    assert demo.state() == {"a": {"statistics.quantiles": [.3, .5, .7]}} and checkLevels(beside) == [.3, .5, .7]
     assert checkLevels(near) == [.3, .5] and checkLevels(NEAR) == NEAR and demo.errors == []
 
 
 def test_r5_python_tells_it_too(tmp_path, caplog):
-    for levels, mode, told in ((FOUR_PAIRS, "band", True), (FOUR_PAIRS, "discrete", False), (LEVELS[4], "band", False)):
+    for levels, mode, told in ((FOUR_PAIRS, "band", True), (FOUR_PAIRS, "error_bars", True), (FOUR_PAIRS, "discrete", False), (LEVELS[4], "band", False)):
         caplog.clear()
         _write(tmp_path / "x.html", {"0": [_figure("a", style=None, quantiles=levels, quantile_mode=mode)]})
         assert ("only the three outer areas" in caplog.text) == told, (levels, mode)

@@ -24,7 +24,7 @@ def checkLevels(levels):
     if not good or len(levels) > MOST_LEVELS:
         raise ValueError(f"quantiles {levels!r}: a list of at most {MOST_LEVELS} numbers between 0 and 1, for example [0.16, 0.5, 0.84]")
     out = []
-    for q in sorted(float(q) for q in levels):
+    for q in sorted(.5 if abs(q - .5) < NEAR else float(q) for q in levels):      # so close to the median: the median
         if not out or q - out[-1] >= NEAR:
             out.append(q)
     return out

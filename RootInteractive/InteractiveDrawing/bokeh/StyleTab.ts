@@ -283,10 +283,10 @@ export class StyleTab extends Div {
       if (!f.used.includes("statistics.quantiles") || s["statistics.quantiles"].length == 0) continue
       const {form, fits, left_out} = quantileLayout(s["statistics.quantiles"], s["quantile.mode"], f.quantiles.grouped)
       const drawn: {[form: string]: string} = {discrete: "lines", band: "areas", error_bars: "error bars"}
-      const text = !fits ? `quantiles ${s["statistics.quantiles"].join(", ")}: no levels that belong together, drawn as ${drawn[form]}`
-        : s["quantile.mode"] == "error_bars" && form == "band" ? "with groups the quantiles are areas, not error bars"
-        : left_out.length > 0 ? `only the three outer areas are drawn, not ${left_out.map((pair) => pair.join(" to ")).join(", ")}` : ""
-      if (text != "" && !out.includes(text)) out.push(text)
+      const texts = [!fits ? `quantiles ${s["statistics.quantiles"].join(", ")}: no levels that belong together, drawn as ${drawn[form]}`
+        : s["quantile.mode"] == "error_bars" && form == "band" ? "with groups the quantiles are areas, not error bars" : "",
+        left_out.length > 0 ? `only the three outer areas are drawn, not ${left_out.map((pair) => pair.join(" to ")).join(", ")}` : ""]
+      for (const text of texts) if (text != "" && !out.includes(text)) out.push(text)
     }
     return out.join("; ")
   }
@@ -452,7 +452,8 @@ export class StyleTab extends Div {
 
   // why a value does not fit, or null: the rule of Python (styleSettings.py)
   private _wrong(name: string, v: any): string | null {
-    const c = this.controls[name] as Control | undefined
+    // only the settings of the page: a name such as "constructor" is known to every object of JavaScript
+    const c = Object.keys(this.controls).includes(name) ? this.controls[name] as Control : null
     if (c == null) return `there is no setting ${name}`
     if (c.kind == "slider") {
       const [low, high, above, whole] = c.limits ?? [null, null, false, false]
